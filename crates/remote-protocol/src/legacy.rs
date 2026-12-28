@@ -14,6 +14,8 @@ use serde_json::{Map, Value};
 use std::fmt;
 
 pub const MAX_COMMAND_BYTES: usize = 4096;
+/// Maximum output offset accepted by the legacy worker.
+pub const MAX_LEGACY_CURSOR: u64 = 1_048_576;
 
 /// Valid UTF-8 shell text. Preserve exact bytes; no shell interpretation.
 #[derive(Clone, PartialEq, Eq)]
@@ -49,8 +51,11 @@ impl fmt::Debug for ShellCommand {
 pub struct LegacyCursor(u64);
 
 impl LegacyCursor {
-    pub const fn new(value: u64) -> Self {
-        Self(value)
+    pub const fn new(value: u64) -> Result<Self, ProtocolError> {
+        if value > MAX_LEGACY_CURSOR {
+            return Err(ProtocolError::InvalidCursor);
+        }
+        Ok(Self(value))
     }
     pub const fn get(self) -> u64 {
         self.0
@@ -186,11 +191,11 @@ impl LegacyRequest {
             ShellCommand::new(value.to_owned())
         };
         let cursor = || {
-            fields
+            let offset = fields
                 .get("cursor")
                 .and_then(Value::as_u64)
-                .map(LegacyCursor::new)
-                .ok_or(ProtocolError::InvalidCursor)
+                .ok_or(ProtocolError::InvalidCursor)?;
+            LegacyCursor::new(offset)
         };
         let binding = || {
             let seconds = fields

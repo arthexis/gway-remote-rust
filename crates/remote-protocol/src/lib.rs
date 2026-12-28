@@ -15,7 +15,10 @@ pub use budget::{
 };
 pub use error::ProtocolError;
 pub use ids::{CommitSha, NodeId, RequestId, Sha256Digest};
-pub use legacy::{LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, ShellCommand};
+pub use legacy::{
+    LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, MAX_LEGACY_CURSOR,
+    ShellCommand,
+};
 
 /// Largest complete request body the legacy Linux receiver admits, in bytes.
 ///

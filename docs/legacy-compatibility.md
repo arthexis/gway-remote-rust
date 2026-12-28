@@ -64,6 +64,11 @@ JSON's last-wins behavior. The generic NodeId permits canonical lowercase
 host names but does not grant ownership, eligibility, shell access or
 support for a previously unknown node. The legacy Linux endpoint's exact
 identity/capability checks must be preserved by the authority and transport
-increments. Nonnegative offsets fit u64; out-of-range values are rejected,
-not truncated. Client-visible status/receipt shapes and provider/deploy
+increments. Internal output offsets must be 0..=1,048,576, matching the Python worker
+for both result and result_profile; out-of-range values are rejected, not
+truncated (including through the public LegacyCursor constructor). The
+canonical wire is UTF-8 JSON without a BOM (current Watchtower sender emits
+UTF-8). Python accepts additional encodings such as UTF-16/32 and a BOM;
+Rust deliberately rejects noncanonical encodings. Check actual consumers
+for this difference before cutover; do not introduce fallback dispatch. Client-visible status/receipt shapes and provider/deploy
 operations are planned next; this crate cannot dispatch anything.
