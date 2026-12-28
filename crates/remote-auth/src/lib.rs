@@ -248,3 +248,8 @@ pub fn authorize_core(
         access,
     })
 }
+
+#[cfg(unix)]
+mod legacy_registry;
+#[cfg(unix)]
+pub use legacy_registry::authorize_legacy_bearer;

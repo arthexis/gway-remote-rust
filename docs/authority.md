@@ -47,3 +47,38 @@ and differential migration evidence. The authority stays centralized; don't
 copy legacy per-operation gates into independent provider repos and don't
 weaken identity, integrity, existing restricted endpoints or resource limits.
 Former app permissions aren't reintroduced as duplicate operator approvals.
+
+## R2b: legacy read-only credential adapter
+
+The Linux gateway's protected installation configuration supplies the absolute
+registry path and expected writer UID; the API never takes these from an MCP
+request. Reuse the existing credential table and, where present, delegation
+and singleton operator tables. A single read-only SQLite transaction performs
+the lookup, SHA-256 digest check with constant-time comparison, and the pure
+R2a policy. No table creation, schema normalization, token issuance, grant
+rewrite, WAL replay override, or fallback to a different store. The adapter
+checks the immediate store directory and file owner/permissions, refuses links
+and opens with SQLite READONLY/NOFOLLOW. Connection-local query-only and
+trusted-schema settings do not alter the persisted registry. The service
+account and trusted configuration remain deployment responsibilities. In WAL
+mode normal SQLite read access requires valid sidecar access; never mark a
+changing registry immutable just to open it.
+
+The legacy credential uses the `gwr_` prefix, lowercase 24-hex identifier and
+ASCII secret. Preserve underscores in the secret. Accept bounded historical
+ASCII secret lengths (1–256 bytes); issued secrets are 43 bytes. Invalid or
+oversized inputs, missing rows, malformed digests, SQL failure, unexpected
+partially installed identity tables and invalid operator links do not grant
+anything. Dedicated service credentials remain outside core execution. Owner
+mapping must match the singleton operator record; older unmapped roots
+retain their stable identity. The legacy bridge's historical read-leaf
+identity projection is a separate compatibility concern for R4, not an
+alternate grant. The existing OAuth issue/refresh service remains responsible
+for credential creation and revocation until its own reviewed migration.
+
+The adapter is Unix-only, because the protected current registry is hosted on
+Linux; Windows builds still compile the pure authority and wire contracts.
+The lockfile pins the SQLite binding and bundled SQLite library, RustCrypto
+SHA-256 and subtle constant-time comparison. R2b exercises only synthetic
+local stores; no connection to production. Actual packaging, ABI,
+store permissions and service-account integration belong to the pilot gate.
