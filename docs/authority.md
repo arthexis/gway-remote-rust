@@ -120,3 +120,42 @@ This is pure authority policy and trusted adapter contract. No actual nodes,
 inventory files, keys, provider lookups or transport are used by this PR.
 The next adapter must use the protected existing enrollment and pin sources,
 validate their age and integrity, and preserve restricted-node boundaries.
+
+## R2d: read existing protected enrollment and pins
+
+The Linux compatibility adapter reads the current root-published inventory
+projection and private pin configuration from installation-owned paths.
+These are the existing canonical enrollment artifacts, not a newly issued
+approval. Both files are bounded, owner/mode checked on the opened descriptor,
+and opened read-only without following final symlinks. The existing source
+marker, active registration, identity verification, projection age (120 s
+with 60 s clock-skew tolerance), eligibility, and address agreement with the
+private pin remain required. A previously unverified or ineligible enrollment
+does not become attested. The legacy explicitly disabled configuration is
+respected during coexistence, not reintroduced as a Rust operation-level
+flag. No new credential or capability is created. Fresh reads are performed
+on resolution and pre-invocation recheck; actual fingerprint verification by
+the SSH adapter is R4.
+
+The existing single-pin and multi-node configuration shapes are supported.
+Only a legacy numbered managed node, the existing restricted relay identity,
+or an explicit valid Windows provider-only entry maps to its corresponding
+runtime boundary. Duplicate identities, malformed pins and identity/address
+contradictions fail closed. Provider names and application deployment
+allowlists are not embedded here; the migration adapters for those contracts
+must preserve restricted ceilings separately.
+
+**Deliberate change:** legacy reachability is a reported health observation,
+not a second authorization. An unknown contact does not grant or revoke
+identity, and the adapter allows the already authenticated transport to verify
+that actual peer rather than treating a stale health observation as a veto.
+The connection may still fail; no dispatch is claimed before authenticated
+delivery. Existing enabled/eligibility fields are only migration evidence;
+the canonical policy has one current enrollment state, no separate
+operation approvals. The actual legacy pin files (known_hosts, private key,
+account) are not opened by this adapter. R4 will validate the protected
+transport materials and preserve legacy identity and security options.
+
+All tests use synthetic files. No production paths or real node keys are read.
+The adapter is Unix-only; the common identity/ownership types also build on
+Windows.
