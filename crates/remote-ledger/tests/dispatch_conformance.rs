@@ -1,0 +1,599 @@
+use remote_auth::{RequestKind, RequestOwner};
+use remote_ledger::{
+    ClaimOutcome, DispatchClaim, DispatchEvidence, Ledger, LedgerError, LedgerState,
+    RequestBinding, RequestSnapshot, ReserveOutcome,
+};
+use remote_protocol::{RequestId, StartRejection};
+use rusqlite::{Connection, OpenFlags};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Barrier,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::thread;
+
+const PLAINTEXT: &str = "SYNTHETIC_LEDGER_PLAINTEXT_8fbc2a";
+const DIGEST: &str = "0dd93098e37e814446714f706a179b879b286d886b0cc622dca06589d8bd2647";
+const KEY: &str = "fd402ac7ad9a6773405d0b0137b47086e0088c1b345617b1cb15040aa70dcf4e";
+const ORDINARY: RequestKind = RequestKind::OrdinaryExecution;
+const PROFILED: RequestKind = RequestKind::ProfiledExecution;
+const DEPLOYMENT: RequestKind = RequestKind::Deployment;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let dir = std::env::temp_dir().join(format!(
+                "remote-ledger-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&dir) {
+                Ok(()) => return Self(dir),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create temporary fixture: {error}"),
+            }
+        }
+    }
+
+    fn ledger(&self) -> PathBuf {
+        self.0.join("ledger.sqlite")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture_binding(id: u8, kind: RequestKind) -> RequestBinding {
+    binding(id, 1, "test-node-a", KEY, kind, DIGEST)
+}
+
+fn binding(
+    id: u8,
+    principal: u8,
+    node: &str,
+    key: &str,
+    kind: RequestKind,
+    digest: &str,
+) -> RequestBinding {
+    RequestBinding::new(
+        RequestOwner::from_trusted_ledger(
+            format!("{id:032x}").parse().unwrap(),
+            format!("{principal:024x}").parse().unwrap(),
+            node.parse().unwrap(),
+            key.parse().unwrap(),
+            kind,
+        ),
+        digest.parse().unwrap(),
+    )
+}
+
+fn id(binding: &RequestBinding) -> RequestId {
+    binding.owner().request_id()
+}
+
+fn reserve(ledger: &mut Ledger, binding: &RequestBinding) -> RequestSnapshot {
+    match ledger.reserve(binding, 100, 200).unwrap() {
+        ReserveOutcome::Inserted(snapshot) => snapshot,
+        other => panic!("expected a fresh reservation, got {other:?}"),
+    }
+}
+
+fn claim(ledger: &mut Ledger, binding: &RequestBinding, now: i64) -> DispatchClaim {
+    match ledger.claim(binding, now).unwrap() {
+        ClaimOutcome::Claimed(claim) => claim,
+        other => panic!("expected one dispatch claim, got {other:?}"),
+    }
+}
+
+fn expect_prior(
+    ledger: &mut Ledger,
+    binding: &RequestBinding,
+    now: i64,
+    expected: &RequestSnapshot,
+) {
+    match ledger.claim(binding, now).unwrap() {
+        ClaimOutcome::Prior(snapshot) => assert_eq!(&snapshot, expected),
+        ClaimOutcome::Claimed(_) => panic!("a request already decided became dispatchable"),
+    }
+}
+
+fn probe(path: &Path) -> Connection {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+}
+
+#[test]
+fn create_reopen_and_duplicate_create_keep_identity_and_contents() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    assert!(Ledger::open_existing(&path).is_err());
+    assert!(!path.exists());
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let expected = reserve(&mut ledger, &binding);
+    drop(ledger);
+    let bytes = fs::read(&path).unwrap();
+    assert!(matches!(
+        Ledger::create_new(&path),
+        Err(LedgerError::AlreadyExists)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let reopened = Ledger::open_existing(&path).unwrap();
+    assert_eq!(reopened.get(id(&binding)).unwrap(), Some(expected));
+    let second = scratch.0.join("second.sqlite");
+    drop(Ledger::create_new(&second).unwrap());
+    let identity = |path: &Path| -> RequestId {
+        probe(path)
+            .query_row("SELECT id FROM ledger_identity", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert_ne!(identity(&path), identity(&second));
+}
+
+#[test]
+fn rejects_foreign_version_and_identity_without_overwriting_data() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    drop(Ledger::create_new(&path).unwrap());
+    let original = fs::read(&path).unwrap();
+    for sql in [
+        "PRAGMA application_id=0",
+        "PRAGMA user_version=99",
+        "DELETE FROM ledger_identity",
+        "UPDATE ledger_identity SET id='SYNTHETIC_LEDGER_PLAINTEXT_8fbc2a'",
+    ] {
+        fs::write(&path, &original).unwrap();
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let error = Ledger::open_existing(&path).err().unwrap();
+        assert_eq!(error, LedgerError::InvalidSchema);
+        assert!(!error.to_string().contains(PLAINTEXT));
+        assert!(!format!("{error:?}").contains(PLAINTEXT));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::write(&path, PLAINTEXT).unwrap();
+    let error = Ledger::open_existing(&path).err().unwrap();
+    assert!(!error.to_string().contains(PLAINTEXT));
+    assert!(!format!("{error:?}").contains(PLAINTEXT));
+    assert!(matches!(
+        Ledger::create_new(&path),
+        Err(LedgerError::AlreadyExists)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), PLAINTEXT.as_bytes());
+}
+
+#[test]
+fn every_independent_binding_mismatch_preserves_the_original_reservation() {
+    let scratch = Scratch::new();
+    let mut ledger = Ledger::create_new(&scratch.ledger()).unwrap();
+    let original = fixture_binding(1, ORDINARY);
+    let original_snapshot = reserve(&mut ledger, &original);
+    let other_hex = "55".repeat(32);
+    let variants = [
+        binding(1, 2, "test-node-a", KEY, ORDINARY, DIGEST),
+        binding(1, 1, "test-node-b", KEY, ORDINARY, DIGEST),
+        binding(1, 1, "test-node-a", &other_hex, ORDINARY, DIGEST),
+        fixture_binding(1, PROFILED),
+        fixture_binding(1, DEPLOYMENT),
+        binding(1, 1, "test-node-a", KEY, ORDINARY, &other_hex),
+    ];
+    for changed in variants {
+        assert_eq!(
+            ledger.reserve(&changed, 120, 400),
+            Err(LedgerError::BindingMismatch)
+        );
+        assert!(matches!(
+            ledger.claim(&changed, 120),
+            Err(LedgerError::BindingMismatch)
+        ));
+    }
+    assert_eq!(
+        ledger.reserve(&original, 250, 500).unwrap(),
+        ReserveOutcome::Prior(original_snapshot.clone())
+    );
+    assert_eq!(ledger.get(id(&original)).unwrap(), Some(original_snapshot));
+}
+
+#[test]
+fn two_connections_racing_for_same_request_insert_once_and_claim_once() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    drop(Ledger::create_new(&path).unwrap());
+    let barrier = Arc::new(Barrier::new(2));
+    let entries: Vec<_> = (0..2)
+        .map(|index| {
+            let mut ledger = Ledger::open_existing(&path).unwrap();
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                let binding = fixture_binding(1, ORDINARY);
+                barrier.wait();
+                let reservation = ledger.reserve(&binding, 100 + index, 200 + index);
+                barrier.wait();
+                let status = ledger.claim(&binding, 150);
+                (reservation.unwrap(), status.unwrap())
+            })
+        })
+        .collect();
+    let results: Vec<_> = entries
+        .into_iter()
+        .map(|entry| entry.join().unwrap())
+        .collect();
+    let inserted: Vec<_> = results
+        .iter()
+        .filter_map(|(reservation, _)| {
+            if let ReserveOutcome::Inserted(snapshot) = reservation {
+                Some(snapshot)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(inserted.len(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|(_, status)| matches!(status, ClaimOutcome::Claimed(_)))
+            .count(),
+        1
+    );
+    for (reserve, claim) in &results {
+        if let ReserveOutcome::Prior(prior) = reserve {
+            assert_eq!(prior, inserted[0]);
+        }
+        if let ClaimOutcome::Prior(prior) = claim {
+            assert_eq!(prior.state(), LedgerState::Dispatching);
+            assert_eq!(prior.expires_at(), inserted[0].expires_at());
+            assert_eq!(prior.updated_at(), 150);
+        }
+    }
+}
+
+#[test]
+fn losing_the_in_memory_claim_leaves_a_durable_non_replayable_state() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let binding = fixture_binding(1, ORDINARY);
+    {
+        let mut ledger = Ledger::create_new(&path).unwrap();
+        reserve(&mut ledger, &binding);
+        assert_eq!(claim(&mut ledger, &binding, 130).binding(), &binding);
+    }
+
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    let expected = reopened.get(id(&binding)).unwrap().unwrap();
+    assert_eq!(expected.state(), LedgerState::Dispatching);
+    assert_eq!(expected.updated_at(), 130);
+    expect_prior(&mut reopened, &binding, 300, &expected);
+    assert_eq!(
+        reopened.reserve(&binding, 300, 500).unwrap(),
+        ReserveOutcome::Prior(expected)
+    );
+}
+
+#[test]
+fn expiry_is_inclusive_before_claim_and_does_not_reclassify_a_prior_claim() {
+    let scratch = Scratch::new();
+    let mut ledger = Ledger::create_new(&scratch.ledger()).unwrap();
+    let before = fixture_binding(1, ORDINARY);
+    let boundary = fixture_binding(2, ORDINARY);
+    let after = fixture_binding(3, PROFILED);
+    assert_eq!(
+        ledger.reserve(&before, 100, 100),
+        Err(LedgerError::InvalidDeadline)
+    );
+    assert!(matches!(
+        ledger.claim(&before, 100),
+        Err(LedgerError::UnknownRequest)
+    ));
+    for binding in [&before, &boundary, &after] {
+        reserve(&mut ledger, binding);
+    }
+    assert!(matches!(
+        ledger.claim(&before, 99),
+        Err(LedgerError::InvalidDeadline)
+    ));
+    let _claim = claim(&mut ledger, &before, 199);
+    let dispatching = ledger.get(id(&before)).unwrap().unwrap();
+    expect_prior(&mut ledger, &before, 200, &dispatching);
+    for (binding, now) in [(&boundary, 200), (&after, 201)] {
+        let ClaimOutcome::Prior(expired) = ledger.claim(binding, now).unwrap() else {
+            panic!("an expired request acquired a dispatch claim");
+        };
+        assert_eq!(expired.state(), LedgerState::ExpiredBeforeDispatch);
+        assert_eq!(expired.updated_at(), now);
+        assert_eq!(expired.expires_at(), 200);
+        expect_prior(&mut ledger, binding, 199, &expired);
+    }
+}
+
+#[test]
+fn dispatch_evidence_preserves_confirmation_uncertainty_and_typed_rejection() {
+    let scratch = Scratch::new();
+    let mut ledger = Ledger::create_new(&scratch.ledger()).unwrap();
+    let capacity = StartRejection::CapacityExhausted;
+    let admission = StartRejection::CapacityOrAdmission;
+    let cases = [
+        (
+            ORDINARY,
+            DispatchEvidence::Confirmed,
+            Some(LedgerState::Dispatched),
+        ),
+        (
+            DEPLOYMENT,
+            DispatchEvidence::Uncertain,
+            Some(LedgerState::Uncertain),
+        ),
+        (
+            ORDINARY,
+            DispatchEvidence::Rejected(capacity),
+            Some(LedgerState::Rejected(capacity)),
+        ),
+        (
+            PROFILED,
+            DispatchEvidence::Rejected(admission),
+            Some(LedgerState::Rejected(admission)),
+        ),
+        (ORDINARY, DispatchEvidence::Rejected(admission), None),
+        (PROFILED, DispatchEvidence::Rejected(capacity), None),
+        (DEPLOYMENT, DispatchEvidence::Rejected(capacity), None),
+    ];
+    for (index, (kind, evidence, state)) in (1..).zip(cases) {
+        let binding = fixture_binding(index, kind);
+        reserve(&mut ledger, &binding);
+        let claim = claim(&mut ledger, &binding, 130);
+        let result = ledger.record_dispatch(claim, evidence, 125);
+        let observed = ledger.get(id(&binding)).unwrap().unwrap();
+        if let Some(state) = state {
+            assert_eq!(result.unwrap(), observed);
+            assert_eq!(observed.state(), state);
+        } else {
+            assert_eq!(result, Err(LedgerError::InvalidTransition));
+            assert_eq!(observed.state(), LedgerState::Dispatching);
+        }
+        assert_eq!(observed.updated_at(), 130);
+        expect_prior(&mut ledger, &binding, 140, &observed);
+    }
+}
+
+#[test]
+fn dispatch_claim_is_bound_to_the_persisted_ledger_instance() {
+    let scratch = Scratch::new();
+    let binding = fixture_binding(1, ORDINARY);
+    let path = scratch.ledger();
+    let mut source = Ledger::create_new(&path).unwrap();
+    let mut other = Ledger::create_new(&scratch.0.join("other.sqlite")).unwrap();
+    reserve(&mut source, &binding);
+    reserve(&mut other, &binding);
+    let source_claim = claim(&mut source, &binding, 130);
+    let other_claim = claim(&mut other, &binding, 130);
+    assert_eq!(
+        other.record_dispatch(source_claim, DispatchEvidence::Confirmed, 140),
+        Err(LedgerError::WrongLedger)
+    );
+    assert_eq!(
+        other.get(id(&binding)).unwrap().unwrap().state(),
+        LedgerState::Dispatching
+    );
+    assert_eq!(
+        source.get(id(&binding)).unwrap().unwrap().state(),
+        LedgerState::Dispatching
+    );
+    drop(source);
+    assert_eq!(
+        other
+            .record_dispatch(other_claim, DispatchEvidence::Confirmed, 140)
+            .unwrap()
+            .state(),
+        LedgerState::Dispatched
+    );
+
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    let second = fixture_binding(2, DEPLOYMENT);
+    reserve(&mut reopened, &second);
+    let receipt = claim(&mut reopened, &second, 130);
+    drop(reopened);
+    assert_eq!(
+        Ledger::open_existing(&path)
+            .unwrap()
+            .record_dispatch(receipt, DispatchEvidence::Confirmed, 140)
+            .unwrap()
+            .state(),
+        LedgerState::Dispatched
+    );
+}
+
+#[test]
+fn ledger_persists_the_digest_and_lookup_never_changes_the_file() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let binding = fixture_binding(1, ORDINARY);
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let expected = reserve(&mut ledger, &binding);
+    drop(ledger);
+    let original = fs::read(&path).unwrap();
+    let read_back = Ledger::open_existing(&path).unwrap();
+    let observer = probe(&path);
+    let version = |db: &Connection| {
+        db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version(&observer);
+    assert_eq!(read_back.get(id(&binding)).unwrap(), Some(expected));
+    assert_eq!(
+        read_back.get(id(&fixture_binding(2, ORDINARY))).unwrap(),
+        None
+    );
+    assert_eq!(version(&observer), before);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    let digest: String = observer
+        .query_row("SELECT payload_digest FROM requests", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(digest, DIGEST);
+    assert!(
+        !original
+            .windows(PLAINTEXT.len())
+            .any(|part| part == PLAINTEXT.as_bytes())
+    );
+}
+
+#[test]
+fn malformed_persisted_binding_fails_closed_without_exposing_row_contents() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let binding = fixture_binding(1, ORDINARY);
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    reserve(&mut ledger, &binding);
+    drop(ledger);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE requests SET payload_digest = ?1 WHERE request_id = ?2",
+            [PLAINTEXT, &id(&binding).to_string()],
+        )
+        .unwrap();
+
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let error = reopened.get(id(&binding)).unwrap_err();
+    assert_eq!(error, LedgerError::InvalidSchema);
+    for rendered in [error.to_string(), format!("{error:?}")] {
+        assert!(!rendered.contains(PLAINTEXT));
+        assert!(!rendered.contains(path.to_str().unwrap()));
+    }
+    assert_eq!(
+        reopened.reserve(&binding, 120, 300),
+        Err(LedgerError::InvalidSchema)
+    );
+    assert!(matches!(
+        reopened.claim(&binding, 130),
+        Err(LedgerError::InvalidSchema)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn separate_request_ids_can_claim_against_the_same_node() {
+    let scratch = Scratch::new();
+    let mut ledger = Ledger::create_new(&scratch.ledger()).unwrap();
+    let first = fixture_binding(1, ORDINARY);
+    let second = fixture_binding(2, ORDINARY);
+    reserve(&mut ledger, &first);
+    let _first = claim(&mut ledger, &first, 120);
+    reserve(&mut ledger, &second);
+    let _second = claim(&mut ledger, &second, 120);
+}
+
+#[test]
+fn opening_requires_requests_with_a_primary_key_even_with_valid_markers_and_identity() {
+    for leave_nonunique_table in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let mut ledger = Ledger::create_new(&path).unwrap();
+        reserve(&mut ledger, &fixture_binding(1, ORDINARY));
+        drop(ledger);
+
+        let db = Connection::open(&path).unwrap();
+        if leave_nonunique_table {
+            let ddl: String = db
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name='requests'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let nonunique_ddl = ddl.replacen("request_id TEXT PRIMARY KEY", "request_id TEXT", 1);
+            assert_ne!(nonunique_ddl, ddl);
+            db.execute_batch("ALTER TABLE requests RENAME TO original_requests;")
+                .unwrap();
+            db.execute_batch(&nonunique_ddl).unwrap();
+            db.execute_batch(
+                "INSERT INTO requests SELECT * FROM original_requests;
+                 INSERT INTO requests SELECT * FROM original_requests;
+                 DROP TABLE original_requests;",
+            )
+            .unwrap();
+        } else {
+            db.execute_batch("DROP TABLE requests;").unwrap();
+        }
+        drop(db);
+
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            Ledger::open_existing(&path).err(),
+            Some(LedgerError::InvalidSchema),
+            "incompatible schema (nonunique table: {leave_nonunique_table})",
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn opening_requires_exactly_one_valid_identity_row() {
+    for sql in [
+        "UPDATE ledger_identity SET singleton=2;",
+        "INSERT INTO ledger_identity SELECT 2,id FROM ledger_identity;",
+    ] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        drop(Ledger::create_new(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA ignore_check_constraints=ON; {sql}"))
+            .unwrap();
+
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            Ledger::open_existing(&path).err(),
+            Some(LedgerError::InvalidSchema),
+            "{sql}",
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn opening_a_valid_ledger_reads_without_acquiring_a_write_lock_or_modifying_the_file() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let binding = fixture_binding(1, ORDINARY);
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let expected = reserve(&mut ledger, &binding);
+    drop(ledger);
+
+    let original = fs::read(&path).unwrap();
+    let observer = probe(&path);
+    let version = |db: &Connection| {
+        db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version(&observer);
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    let opened = Ledger::open_existing(&path).unwrap();
+    assert_eq!(version(&observer), before);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    assert_eq!(opened.get(id(&binding)).unwrap(), Some(expected));
+    writer.execute_batch("ROLLBACK;").unwrap();
+}

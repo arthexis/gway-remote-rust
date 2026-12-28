@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/remote-protocol", "crates/remote-auth"]
+members = ["crates/remote-protocol", "crates/remote-auth", "crates/remote-ledger"]
 
 [workspace.package]
 edition = "2024"
