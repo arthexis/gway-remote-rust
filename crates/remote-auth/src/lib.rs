@@ -274,3 +274,8 @@ pub use node_authority::{
     NodeIntent, NodeRoute, ObservedPeer, PinnedEndpoint, RequestKind, RequestOwner,
     RuntimeBoundary, resolve_node_route,
 };
+
+#[cfg(unix)]
+mod legacy_enrollment;
+#[cfg(unix)]
+pub use legacy_enrollment::LegacyEnrollmentSource;
