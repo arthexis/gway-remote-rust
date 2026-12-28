@@ -1,8 +1,21 @@
 //! Shared, I/O-free wire contracts for GWay Remote.
 //!
-//! This initial crate records the legacy receiver frame boundary. Runtime,
-//! identity, transport, providers and persistence belong to later crates.
+//! OS randomness is only used when generating a fresh request ID. No network,
+//! shell, job ledger or provider logic is part of this crate.
 #![forbid(unsafe_code)]
+
+mod budget;
+mod error;
+mod ids;
+mod legacy;
+
+pub use budget::{
+    Bytes, ExecutionProfile, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS, Mebibytes,
+    ProfileBinding, ProfileWireVersion, Seconds,
+};
+pub use error::ProtocolError;
+pub use ids::{CommitSha, NodeId, RequestId, Sha256Digest};
+pub use legacy::{LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, ShellCommand};
 
 /// Largest complete request body the legacy Linux receiver admits, in bytes.
 ///

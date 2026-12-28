@@ -48,3 +48,22 @@ repaired. Do not treat JSON-RPC ID, receipt ID or Git SHA as request ID.
 - Confirm exact ledger, credentials and binding migrations; compare four
   Python/Rust peer combinations and test rollback on disposable fixtures.
 - Hosted build/checks are not node deployment or physical acceptance.
+
+## R1a: typed execution codec
+
+The first implemented subset is the eight scalar operations `submit`,
+`result`, `cancel`, `limits`, `runtime_profiles`, `submit_profile`,
+`result_profile`, `cancel_profile`. Other operations are explicitly
+unsupported until their typed, independently reviewed adapters are added.
+No decoder side effects, no node admission, and no provider-specific policy.
+Frame syntax is checked before transport; decoding errors have stable
+sanitized codes, not a proof of rejection by another server.
+
+Deliberate tightening: reject repeated top-level keys rather than Python
+JSON's last-wins behavior. The generic NodeId permits canonical lowercase
+host names but does not grant ownership, eligibility, shell access or
+support for a previously unknown node. The legacy Linux endpoint's exact
+identity/capability checks must be preserved by the authority and transport
+increments. Nonnegative offsets fit u64; out-of-range values are rejected,
+not truncated. Client-visible status/receipt shapes and provider/deploy
+operations are planned next; this crate cannot dispatch anything.
