@@ -128,3 +128,29 @@ ordered legacy/default/standard/extended candidate calculation. No unknown
 principal, caller-selected identity, implicit fallback, reservations or
 admission decision. Automatic/explicit-profile requests use the asynchronous
 contract. The body is bounded and duplicate keys at all levels are rejected.
+
+### R1d: public execution payloads
+
+`node_result` and `node_cancel` accept the original request ID; a result
+cursor is an integer byte offset (default zero, maximum 1,048,576). The
+caller cannot supply a principal, a node, or profile metadata to a follow-up.
+The observed binding is a separate value, not an authorization proof; the
+authenticated ledger must supply it on the serving side.
+
+A public start reply can be a bare gateway ledger snapshot, a proven typed
+rejection, an inline ordinary worker receipt, or a compact unavailable terminal
+observation. A ledger's terminal state is not proof that output is available.
+Correlate the node and request ID; for a profiled start correlate the profile,
+runtime/version and any advertised memory to the requested alternatives.
+Follow-ups validate the original binding and reuse the node receipt codec.
+Compact `node_result_unavailable` replies may lack profile fields, as the
+legacy gateway emits only the known ledger state with `result_available:false`.
+Do not treat this as cancellation, a lost job, or permission to retry.
+Capacity/admission and pre-claim deadline rejections require the exact known
+reason and matching profile evidence. Expired worker results remain distinct.
+
+This codec covers the correlated JSON payload inside MCP content, not the
+outer JSON-RPC/MCP envelope, signed bridge, diagnostic or recovery metadata.
+Opaque outer failures and invalid/unmatched payloads do not establish whether
+dispatch happened. The transport and ledger phases must preserve that
+uncertainty. No execution or authentication is implemented in R1d.
