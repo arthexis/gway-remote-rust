@@ -8,6 +8,7 @@ mod budget;
 mod capabilities;
 mod error;
 mod gateway;
+mod gateway_receipt;
 mod ids;
 mod legacy;
 mod receipt;
@@ -21,6 +22,11 @@ pub use capabilities::{
 };
 pub use error::ProtocolError;
 pub use gateway::{AutoMinima, BudgetCandidate, BudgetRequest, GatewayExecArgs, WaitSeconds};
+pub use gateway_receipt::{
+    GatewayCancelArgs, GatewayCancelObservation, GatewayJobBinding, GatewayRejection,
+    GatewayResultArgs, GatewayResultObservation, GatewayStartObservation, GatewayStartReceipt,
+    LedgerObservation,
+};
 pub use ids::{CommitSha, NodeId, RequestId, Sha256Digest};
 pub use legacy::{
     LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, MAX_LEGACY_CURSOR,
