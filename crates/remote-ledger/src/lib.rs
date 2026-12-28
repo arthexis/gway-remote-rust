@@ -235,24 +235,12 @@ impl Ledger {
 
     /// Opens exactly our schema; never creates or migrates an existing DB.
     pub fn open_existing(path: &Path) -> Result<Self, LedgerError> {
-        let db = open_file(path)?;
-        let app: i64 = db
-            .pragma_query_value(None, "application_id", |r| r.get(0))
-            .map_err(storage)?;
-        let version: i64 = db
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(storage)?;
-        if app != APPLICATION_ID || version != SCHEMA_VERSION {
-            return Err(LedgerError::InvalidSchema);
-        }
-        let identity: String = db
-            .query_row(
-                "SELECT id FROM ledger_identity WHERE singleton=1",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| LedgerError::InvalidSchema)?;
-        let identity = identity.parse().map_err(|_| LedgerError::InvalidSchema)?;
+        let mut db = open_file(path)?;
+        let tx = db.transaction().map_err(storage)?;
+        let identity = validate_schema(&tx)?;
+        // A read transaction ensures the marker, shape and identity come
+        // from one snapshot; no schema repair or write on open.
+        tx.commit().map_err(storage)?;
         Ok(Self { db, identity })
     }
 
@@ -386,6 +374,114 @@ impl Ledger {
     }
 }
 
+// Validate the actual table contract instead of trusting header markers.
+// A missing/nonunique requests table is not safe to serve even if the old
+// application ID survived. This does not migrate or recreate anything.
+fn validate_schema(db: &Connection) -> Result<RequestId, LedgerError> {
+    let invalid = |_| LedgerError::InvalidSchema;
+    let app: i64 = db
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(invalid)?;
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(invalid)?;
+    if app != APPLICATION_ID || version != SCHEMA_VERSION {
+        return Err(LedgerError::InvalidSchema);
+    }
+    validate_table(
+        db,
+        "requests",
+        true,
+        &[
+            ("request_id", "TEXT", 1, 1),
+            ("principal", "TEXT", 1, 0),
+            ("node", "TEXT", 1, 0),
+            ("host_key", "TEXT", 1, 0),
+            ("kind", "TEXT", 1, 0),
+            ("payload_digest", "TEXT", 1, 0),
+            ("state", "TEXT", 1, 0),
+            ("created_at", "INTEGER", 1, 0),
+            ("expires_at", "INTEGER", 1, 0),
+            ("updated_at", "INTEGER", 1, 0),
+        ],
+    )?;
+    validate_table(
+        db,
+        "ledger_identity",
+        false,
+        &[("singleton", "INTEGER", 0, 1), ("id", "TEXT", 1, 0)],
+    )?;
+    let mut statement = db
+        .prepare("SELECT singleton,id FROM ledger_identity")
+        .map_err(invalid)?;
+    let mut rows = statement.query([]).map_err(invalid)?;
+    let row = rows
+        .next()
+        .map_err(invalid)?
+        .ok_or(LedgerError::InvalidSchema)?;
+    let singleton: i64 = row.get(0).map_err(invalid)?;
+    let identity: String = row.get(1).map_err(invalid)?;
+    if singleton != 1 || rows.next().map_err(invalid)?.is_some() {
+        return Err(LedgerError::InvalidSchema);
+    }
+    identity.parse().map_err(|_| LedgerError::InvalidSchema)
+}
+fn validate_table(
+    db: &Connection,
+    table: &str,
+    strict: bool,
+    expected: &[(&str, &str, i64, i64)],
+) -> Result<(), LedgerError> {
+    let invalid = |_| LedgerError::InvalidSchema;
+    let shape = db
+        .query_row(
+            "SELECT type,ncol,wr,strict FROM pragma_table_list WHERE schema='main' AND name=?1",
+            [table],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .map_err(invalid)?;
+    if shape.0 != "table"
+        || shape.1 != expected.len() as i64
+        || shape.2 != 0
+        || shape.3 != i64::from(strict)
+    {
+        return Err(LedgerError::InvalidSchema);
+    }
+    let mut stmt = db.prepare(r#"SELECT name,type,"notnull",pk,hidden,dflt_value FROM pragma_table_xinfo(?1,'main') ORDER BY cid"#).map_err(invalid)?;
+    let mut rows = stmt.query([table]).map_err(invalid)?;
+    for &(name, ty, not_null, pk) in expected {
+        let row = rows
+            .next()
+            .map_err(invalid)?
+            .ok_or(LedgerError::InvalidSchema)?;
+        let field_name: String = row.get(0).map_err(invalid)?;
+        let field_type: String = row.get(1).map_err(invalid)?;
+        let field_not_null: i64 = row.get(2).map_err(invalid)?;
+        let field_pk: i64 = row.get(3).map_err(invalid)?;
+        let hidden: i64 = row.get(4).map_err(invalid)?;
+        let default: Option<String> = row.get(5).map_err(invalid)?;
+        if field_name != name
+            || field_type != ty
+            || field_not_null != not_null
+            || field_pk != pk
+            || hidden != 0
+            || default.is_some()
+        {
+            return Err(LedgerError::InvalidSchema);
+        }
+    }
+    if rows.next().map_err(invalid)?.is_some() {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(())
+}
 fn kind_storage(kind: RequestKind) -> &'static str {
     match kind {
         RequestKind::OrdinaryExecution => "ordinary",

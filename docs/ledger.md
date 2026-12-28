@@ -36,7 +36,9 @@ R3a; enforce a storage budget before production.
 Create a separate new database at a trusted installation-owned absolute path;
 exclusive creation, dedicated application ID, schema version and random
 ledger identity avoid silently initializing or overwriting a legacy database.
-Open existing requires the expected application ID and version. No migration
+Open existing requires the expected application ID, schema version, actual
+tables and strict request column/primary-key contract, and exactly one
+valid singleton identity, all in a single read snapshot. No migration
 or import of existing stores yet. Unique request IDs, strict SQLite schema,
 parameterized statements, immediate write transactions, synchronous FULL
 and monotonic observation timestamps. Lookup is read-only. The new database
