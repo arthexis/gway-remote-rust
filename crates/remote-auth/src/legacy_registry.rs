@@ -92,8 +92,24 @@ impl<'a> LegacySnapshot<'a> {
         let has_delegations = has_table("delegations")?;
         let has_identity = has_table("operator_identity")?;
         let has_credentials = has_table("operator_credentials")?;
-        if has_identity != has_credentials {
+        if has_identity != has_credentials || (has_identity && !has_delegations) {
             return Err(AuthError::RegistryUnavailable);
+        }
+        // Validate the schema used by this adapter before any identity
+        // selection. In particular an operator table that is present but
+        // malformed must not be mistaken for a healthy unmapped historical
+        // root. A credentials-only legacy registry remains supported.
+        tx.prepare("SELECT key_id,digest,scope,expires_at,revoked_at FROM credentials LIMIT 0")
+            .map_err(unavailable)?;
+        if has_delegations {
+            tx.prepare("SELECT key_id,parent_id FROM delegations LIMIT 0")
+                .map_err(unavailable)?;
+        }
+        if has_identity {
+            tx.prepare("SELECT singleton,principal FROM operator_identity LIMIT 0")
+                .map_err(unavailable)?;
+            tx.prepare("SELECT key_id,principal FROM operator_credentials LIMIT 0")
+                .map_err(unavailable)?;
         }
         Ok(Self {
             tx,
