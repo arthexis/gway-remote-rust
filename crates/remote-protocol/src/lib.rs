@@ -8,6 +8,7 @@ mod budget;
 mod error;
 mod ids;
 mod legacy;
+mod receipt;
 
 pub use budget::{
     Bytes, ExecutionProfile, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS, Mebibytes,
@@ -18,6 +19,12 @@ pub use ids::{CommitSha, NodeId, RequestId, Sha256Digest};
 pub use legacy::{
     LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, MAX_LEGACY_CURSOR,
     ShellCommand,
+};
+
+pub use receipt::{
+    ActiveState, CancelObservation, JobState, MAX_LEGACY_OUTPUT_CHUNK_BYTES,
+    MAX_LEGACY_REPLY_BYTES, NodeObservation, NodeReply, OutputChunk, Progress, ReceiptIdentity,
+    ResultObservation, StartObservation, StartRejection, TerminalState, Timestamp,
 };
 
 /// Largest complete request body the legacy Linux receiver admits, in bytes.

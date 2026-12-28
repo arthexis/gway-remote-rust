@@ -72,3 +72,41 @@ UTF-8). Python accepts additional encodings such as UTF-16/32 and a BOM;
 Rust deliberately rejects noncanonical encodings. Check actual consumers
 for this difference before cutover; do not introduce fallback dispatch. Client-visible status/receipt shapes and provider/deploy
 operations are planned next; this crate cannot dispatch anything.
+
+## R1b: correlated execution replies
+
+The pure node reply decoder takes the original validated request, requires its
+node, request ID and profile binding, and separates start, cancel and worker
+result. Rejection with the exact capacity/admission reason is represented
+separately from worker-readiness uncertainty. A cancellation acknowledgement
+is not terminal cancellation. Active results cannot carry process exit codes,
+terminal results carry optional exit/time evidence (available succeeded must
+have exit code zero), and expired result tombstones do not produce output or
+a complete receipt. Decoder failure after send never means not sent. A received
+node snapshot is not independently verified application completion. Transport
+authentication and durable evidence are R2–R4 responsibilities.
+
+This increment targets canonical worker reply shapes for the six
+submit/result/cancel operations; limits/capabilities, external gateway start
+and unavailable-result shapes, provider/deploy receipts and other operations
+remain separate typed adapters. Queued launch failure is a valid transition:
+worker source sets failed from queued on launch failure, despite the older pure
+transition table omitting it. Preserve canonical RFC3339 timestamp text,
+decimal bounded cursor and byte-bounded output; Python accepts some
+noncanonical timestamp/offset/extension forms. Detect them in corpus/consumer
+inventory rather than interpreting an unrecognized remote reply as successful.
+
+### Output and correlation corrections
+
+The raw worker output slice is 16,384 bytes. Python decodes malformed UTF-8
+with replacement; a 16,384-byte slice can legitimately expand to 49,152
+decoded UTF-8 bytes. The codec bounds the minimum possible source bytes
+(decoded UTF-8 bytes minus two per replacement character) plus diagnostics,
+and retains the reply frame cap. This is a conservative
+syntax bound, not evidence of original bytes. Cursor values are offsets
+in the original byte stream, not the decoded text. Never advance from text
+length. Validate next/resume offsets against the request; the resume offset
+cannot regress or exceed both the requested offset and the reported
+available bytes, and a present next cursor must match progress resume.
+A request past the current end remains valid. Reject duplicate object keys
+at every nesting level; do not accept a last-wins progress value.
