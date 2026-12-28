@@ -1,0 +1,11 @@
+{"operation":"submit","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","command":"  printf 'café'  "}
+{"operation":"result","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","cursor":17}
+{"operation":"cancel","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef"}
+{"operation":"limits","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef"}
+{"operation":"runtime_profiles","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef"}
+{"operation":"submit_profile","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","command":"printf ok","profile":"standard","profile_version":2,"runtime_seconds":300}
+{"operation":"submit_profile","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","command":"printf ok","profile":"extended","profile_version":3,"runtime_seconds":900,"memory_max_bytes":1073741824}
+{"operation":"result_profile","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","cursor":0,"profile_version":2,"runtime_seconds":900}
+{"operation":"result_profile","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","cursor":1048576,"profile_version":3,"runtime_seconds":300,"memory_max_bytes":536870912}
+{"operation":"cancel_profile","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","profile_version":2,"runtime_seconds":300}
+{"operation":"cancel_profile","node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","profile_version":3,"runtime_seconds":900,"memory_max_bytes":1073741824}
