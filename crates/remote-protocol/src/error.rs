@@ -27,6 +27,8 @@ pub enum ProtocolError {
     InvalidTimestamp,
     InvalidOutput,
     InvalidTransition,
+    InvalidWait,
+    InvalidCapabilities,
 }
 
 impl ProtocolError {
@@ -53,6 +55,8 @@ impl ProtocolError {
             Self::InvalidTimestamp => "invalid_timestamp",
             Self::InvalidOutput => "invalid_output",
             Self::InvalidTransition => "invalid_transition",
+            Self::InvalidWait => "invalid_wait",
+            Self::InvalidCapabilities => "invalid_capabilities",
         }
     }
 }

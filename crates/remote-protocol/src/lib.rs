@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 mod budget;
+mod capabilities;
 mod error;
+mod gateway;
 mod ids;
 mod legacy;
 mod receipt;
@@ -14,7 +16,11 @@ pub use budget::{
     Bytes, ExecutionProfile, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS, Mebibytes,
     ProfileBinding, ProfileWireVersion, Seconds,
 };
+pub use capabilities::{
+    CapabilityObservation, CapabilityReply, MemoryProfileOffers, ProfileOffer, SlotCosts,
+};
 pub use error::ProtocolError;
+pub use gateway::{AutoMinima, BudgetCandidate, BudgetRequest, GatewayExecArgs, WaitSeconds};
 pub use ids::{CommitSha, NodeId, RequestId, Sha256Digest};
 pub use legacy::{
     LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, MAX_LEGACY_CURSOR,
