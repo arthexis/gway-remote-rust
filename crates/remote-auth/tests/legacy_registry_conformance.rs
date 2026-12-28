@@ -264,6 +264,7 @@ fn operator_mapping_survives_rotation_and_preserves_read_leaf_scope() {
 #[test]
 fn mismatched_or_dangling_operator_mapping_cannot_be_historical_fallback() {
     let (store, writer) = Registry::create(CREDENTIALS);
+    writer.execute_batch(DELEGATIONS).unwrap();
     writer.execute_batch(OPERATOR_TABLES).unwrap();
     insert(&writer, ROOT, ROOT_DIGEST, "gway:execute");
     writer.pragma_update(None, "foreign_keys", false).unwrap();
@@ -302,6 +303,36 @@ fn mismatched_or_dangling_operator_mapping_cannot_be_historical_fallback() {
     assert_eq!(
         store.authorize(ROOT, ROOT_SECRET, CoreAccess::Read),
         Err(AuthError::InvalidOperatorBinding)
+    );
+}
+
+#[test]
+fn operator_tables_without_delegations_do_not_allow_historical_fallback() {
+    let (store, writer) = Registry::create(CREDENTIALS);
+    writer.execute_batch(OPERATOR_TABLES).unwrap();
+    insert(&writer, ROOT, ROOT_DIGEST, "gway:execute");
+
+    assert_eq!(
+        store.authorize(ROOT, ROOT_SECRET, CoreAccess::Execute),
+        Err(AuthError::RegistryUnavailable)
+    );
+}
+
+#[test]
+fn incomplete_operator_identity_is_rejected_even_without_a_mapping() {
+    let (store, writer) = Registry::create(CREDENTIALS);
+    writer.execute_batch(DELEGATIONS).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE operator_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1));
+             CREATE TABLE operator_credentials (key_id TEXT PRIMARY KEY, principal TEXT NOT NULL)",
+        )
+        .unwrap();
+    insert(&writer, ROOT, ROOT_DIGEST, "gway:execute");
+
+    assert_eq!(
+        store.authorize(ROOT, ROOT_SECRET, CoreAccess::Execute),
+        Err(AuthError::RegistryUnavailable)
     );
 }
 
