@@ -341,3 +341,86 @@ fn public_args_reject_internal_fields_noncanonical_identity_and_incomplete_budge
         Err(ProtocolError::DuplicateField)
     );
 }
+
+#[test]
+fn runtime_offer_must_fit_the_weighted_slots_in_v2_and_v3() {
+    for (profile, seconds, cost) in [("standard", 300, 2), ("extended", 900, 3)] {
+        for name in ["v2_projection", "full_v3"] {
+            let case = fixture(name);
+            let original = request(&case);
+            let mut reply = case["reply"].clone();
+            reply["profiles"] = json!({(profile): seconds});
+            if name == "full_v3" {
+                reply["profile_memory_bytes"] = json!({});
+            }
+            for slots in [cost - 1, cost] {
+                reply["concurrent_jobs_per_node"] = json!(slots);
+                if name == "full_v3" {
+                    reply["slot_capacity"] = json!(slots);
+                }
+                let decoded = capability(&original, &reply);
+                if slots == cost {
+                    let answer = decoded.unwrap();
+                    let CapabilityObservation::RuntimeProfiles { profiles, .. } =
+                        answer.observation()
+                    else {
+                        panic!("expected runtime profile offers");
+                    };
+                    assert_eq!(profiles.len(), 1);
+                    assert_eq!(profiles[0].profile().wire_name(), profile);
+                    assert_eq!(profiles[0].advertised_memory(), None);
+                } else {
+                    assert_eq!(
+                        decoded,
+                        Err(ProtocolError::InvalidCapabilities),
+                        "{name}: {profile} with {slots} slots"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn advertised_memory_reserves_default_headroom_only_with_a_spare_slot() {
+    let case = fixture("full_v3");
+    let original = request(&case);
+    for (profile, seconds, cost, memory) in [
+        ("standard", 300, 2, 536_870_912_u64),
+        ("extended", 900, 3, 1_073_741_824_u64),
+    ] {
+        for (slots, required_capacity) in [(cost, memory), (cost + 1, memory + 134_217_728)] {
+            let mut reply = case["reply"].clone();
+            reply["profiles"] = json!({(profile): seconds});
+            reply["profile_memory_bytes"] = json!({(profile): memory});
+            reply["slot_capacity"] = json!(slots);
+            reply["concurrent_jobs_per_node"] = json!(slots);
+
+            reply["memory_capacity_bytes"] = json!(required_capacity);
+            let at_limit = capability(&original, &reply).unwrap();
+            let CapabilityObservation::RuntimeProfiles { profiles, .. } = at_limit.observation()
+            else {
+                panic!("expected runtime profile offers");
+            };
+            assert_eq!(profiles[0].advertised_memory().unwrap().get(), memory);
+
+            reply["memory_capacity_bytes"] = json!(required_capacity - 1);
+            assert_eq!(
+                capability(&original, &reply),
+                Err(ProtocolError::InvalidCapabilities),
+                "{profile}: {slots} slots and one byte below {required_capacity}"
+            );
+
+            reply["profile_memory_bytes"] = json!({});
+            let runtime_only = capability(&original, &reply).unwrap();
+            let CapabilityObservation::RuntimeProfiles { profiles, .. } =
+                runtime_only.observation()
+            else {
+                panic!("expected runtime profile offers");
+            };
+            assert_eq!(profiles.len(), 1);
+            assert_eq!(profiles[0].profile().wire_name(), profile);
+            assert_eq!(profiles[0].advertised_memory(), None);
+        }
+    }
+}
