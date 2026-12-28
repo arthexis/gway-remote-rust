@@ -316,7 +316,7 @@
       },
       "cancel": {
         "conditional_required_fields": {},
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "node",
           "operation",
@@ -329,7 +329,7 @@
             "memory_max_bytes"
           ]
         },
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "node",
           "operation",
@@ -450,7 +450,7 @@
       },
       "limits": {
         "conditional_required_fields": {},
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "node",
           "operation",
@@ -628,7 +628,7 @@
       },
       "result": {
         "conditional_required_fields": {},
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "cursor",
           "node",
@@ -642,7 +642,7 @@
             "memory_max_bytes"
           ]
         },
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "cursor",
           "node",
@@ -654,7 +654,7 @@
       },
       "runtime_profiles": {
         "conditional_required_fields": {},
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "node",
           "operation",
@@ -663,7 +663,7 @@
       },
       "submit": {
         "conditional_required_fields": {},
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "command",
           "node",
@@ -677,7 +677,7 @@
             "memory_max_bytes"
           ]
         },
-        "implementation": "pending",
+        "implementation": "pure_codec_no_dispatch",
         "required_fields": [
           "command",
           "node",

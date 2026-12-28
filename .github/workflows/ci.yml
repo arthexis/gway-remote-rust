@@ -30,6 +30,8 @@ jobs:
           persist-credentials: false
       - name: Independent legacy inventory oracle
         run: python3 -B tests/legacy_inventory_test.py legacy-baseline
+      - name: Independent legacy execution differential
+        run: python3 -B tests/legacy_execution_parity_test.py legacy-baseline
   test:
     name: test (${{ matrix.target }})
     strategy:
