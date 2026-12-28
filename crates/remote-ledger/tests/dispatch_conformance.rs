@@ -502,3 +502,98 @@ fn separate_request_ids_can_claim_against_the_same_node() {
     reserve(&mut ledger, &second);
     let _second = claim(&mut ledger, &second, 120);
 }
+
+#[test]
+fn opening_requires_requests_with_a_primary_key_even_with_valid_markers_and_identity() {
+    for leave_nonunique_table in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let mut ledger = Ledger::create_new(&path).unwrap();
+        reserve(&mut ledger, &fixture_binding(1, ORDINARY));
+        drop(ledger);
+
+        let db = Connection::open(&path).unwrap();
+        if leave_nonunique_table {
+            let ddl: String = db
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name='requests'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let nonunique_ddl = ddl.replacen("request_id TEXT PRIMARY KEY", "request_id TEXT", 1);
+            assert_ne!(nonunique_ddl, ddl);
+            db.execute_batch("ALTER TABLE requests RENAME TO original_requests;")
+                .unwrap();
+            db.execute_batch(&nonunique_ddl).unwrap();
+            db.execute_batch(
+                "INSERT INTO requests SELECT * FROM original_requests;
+                 INSERT INTO requests SELECT * FROM original_requests;
+                 DROP TABLE original_requests;",
+            )
+            .unwrap();
+        } else {
+            db.execute_batch("DROP TABLE requests;").unwrap();
+        }
+        drop(db);
+
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            Ledger::open_existing(&path).err(),
+            Some(LedgerError::InvalidSchema),
+            "incompatible schema (nonunique table: {leave_nonunique_table})",
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn opening_requires_exactly_one_valid_identity_row() {
+    for sql in [
+        "UPDATE ledger_identity SET singleton=2;",
+        "INSERT INTO ledger_identity SELECT 2,id FROM ledger_identity;",
+    ] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        drop(Ledger::create_new(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA ignore_check_constraints=ON; {sql}"))
+            .unwrap();
+
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            Ledger::open_existing(&path).err(),
+            Some(LedgerError::InvalidSchema),
+            "{sql}",
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn opening_a_valid_ledger_reads_without_acquiring_a_write_lock_or_modifying_the_file() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let binding = fixture_binding(1, ORDINARY);
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let expected = reserve(&mut ledger, &binding);
+    drop(ledger);
+
+    let original = fs::read(&path).unwrap();
+    let observer = probe(&path);
+    let version = |db: &Connection| {
+        db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version(&observer);
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    let opened = Ledger::open_existing(&path).unwrap();
+    assert_eq!(version(&observer), before);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    assert_eq!(opened.get(id(&binding)).unwrap(), Some(expected));
+    writer.execute_batch("ROLLBACK;").unwrap();
+}
