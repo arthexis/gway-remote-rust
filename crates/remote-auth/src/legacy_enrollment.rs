@@ -67,15 +67,16 @@ impl EnrollmentSnapshot for LegacyEnrollmentSource {
         if !row.identity_verified || !row.execute_eligible {
             return Ok(Some(NodeEnrollment::RegisteredOnly));
         }
-        let Some((endpoint, class)) = pins.get(node) else {
+        let Some(pin) = pins.get(node.as_str()) else {
             return Ok(Some(NodeEnrollment::RegisteredOnly));
         };
+        let (endpoint, class) = pin.validate_endpoint(node)?;
         if endpoint.address() != row.address {
             return Err(AuthError::PeerMismatch);
         }
         Ok(Some(NodeEnrollment::Attested {
-            endpoint: endpoint.clone(),
-            class: *class,
+            endpoint,
+            class,
             identity_valid_until: valid_until,
         }))
     }
@@ -221,23 +222,23 @@ struct MultiplePins {
 struct SinglePin {
     enabled: bool,
     node: String,
-    address: Ipv4Addr,
+    address: serde_json::Value,
     ssh_host_alias: String,
-    known_hosts: PathBuf,
-    identity_file: PathBuf,
-    host_key_sha256: String,
-    remote_user: String,
+    known_hosts: serde_json::Value,
+    identity_file: serde_json::Value,
+    host_key_sha256: serde_json::Value,
+    remote_user: serde_json::Value,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PinEntry {
     node: String,
-    address: Ipv4Addr,
+    address: serde_json::Value,
     ssh_host_alias: String,
-    known_hosts: PathBuf,
-    identity_file: PathBuf,
-    host_key_sha256: String,
-    remote_user: String,
+    known_hosts: serde_json::Value,
+    identity_file: serde_json::Value,
+    host_key_sha256: serde_json::Value,
+    remote_user: serde_json::Value,
     #[serde(default, deserialize_with = "present_bool")]
     windows_providers: Option<bool>,
 }
@@ -246,7 +247,7 @@ fn present_bool<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<bool>, D::Error> {
     bool::deserialize(deserializer).map(Some)
 }
-type PinMap = BTreeMap<NodeId, (PinnedEndpoint, NodeClass)>;
+type PinMap = BTreeMap<String, PinEntry>;
 impl PinConfig {
     fn validate(self) -> Result<Option<PinMap>, AuthError> {
         let (enabled, entries) = match self {
@@ -271,46 +272,64 @@ impl PinConfig {
         if !(1..=32).contains(&entries.len()) {
             return Err(AuthError::EnrollmentUnavailable);
         }
+        // Structural errors, duplicate node names and conflicting aliases
+        // invalidate the shared configuration, as in the legacy reader.
+        // A malformed endpoint detail belongs only to its selected node.
         let mut pins = BTreeMap::new();
         for entry in entries {
-            let node: NodeId = entry.node.parse().map_err(unavailable)?;
-            let class = match entry.windows_providers {
-                Some(true)
-                    if legacy_device_name(&node)
-                        && node.as_str().len() <= 15
-                        && node.as_str() != LEGACY_RELAY_ONLY
-                        && !node.as_str().strip_prefix("gway-").is_some_and(|s| {
-                            !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-                        }) =>
-                {
-                    NodeClass::ProviderOnly
-                }
-                None if node.as_str() == LEGACY_RELAY_ONLY => NodeClass::RestrictedRelay,
-                None if managed_name(&node) => NodeClass::Managed,
-                _ => return Err(AuthError::EnrollmentUnavailable),
-            };
-            let user = entry.remote_user.as_bytes();
-            if entry.ssh_host_alias != node.as_str()
-                || !entry.known_hosts.is_absolute()
-                || !entry.identity_file.is_absolute()
-                || user.is_empty()
-                || user.len() > 32
-                || !(user[0].is_ascii_lowercase() || user[0] == b'_')
-                || !user.iter().all(|c| {
-                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')
-                })
+            if entry.ssh_host_alias != entry.node
+                || entry.windows_providers == Some(false)
+                || pins.insert(entry.node.clone(), entry).is_some()
             {
-                return Err(AuthError::EnrollmentUnavailable);
-            }
-            // Pin files themselves and remote account proof are R4's
-            // authenticated transport responsibility. No key material read.
-            let fingerprint: HostKeyFingerprint =
-                entry.host_key_sha256.parse().map_err(unavailable)?;
-            let endpoint = PinnedEndpoint::new(node.clone(), entry.address, fingerprint)?;
-            if pins.insert(node, (endpoint, class)).is_some() {
                 return Err(AuthError::EnrollmentUnavailable);
             }
         }
         Ok(Some(pins))
+    }
+}
+
+impl PinEntry {
+    fn validate_endpoint(&self, node: &NodeId) -> Result<(PinnedEndpoint, NodeClass), AuthError> {
+        let class = match self.windows_providers {
+            Some(true)
+                if legacy_device_name(node)
+                    && node.as_str().len() <= 15
+                    && node.as_str() != LEGACY_RELAY_ONLY
+                    && !node.as_str().strip_prefix("gway-").is_some_and(|s| {
+                        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+                    }) =>
+            {
+                NodeClass::ProviderOnly
+            }
+            None if node.as_str() == LEGACY_RELAY_ONLY => NodeClass::RestrictedRelay,
+            None if managed_name(node) => NodeClass::Managed,
+            _ => return Err(AuthError::EnrollmentUnavailable),
+        };
+        let text = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(AuthError::EnrollmentUnavailable)
+        };
+        let user_text = text(&self.remote_user)?;
+        let user = user_text.as_bytes();
+        if !Path::new(&text(&self.known_hosts)?).is_absolute()
+            || !Path::new(&text(&self.identity_file)?).is_absolute()
+            || user.is_empty()
+            || user.len() > 32
+            || !(user[0].is_ascii_lowercase() || user[0] == b'_')
+            || !user
+                .iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+        {
+            return Err(AuthError::EnrollmentUnavailable);
+        }
+        // Pin files themselves and remote account proof are R4's
+        // authenticated transport responsibility. No key material read.
+        let fingerprint: HostKeyFingerprint =
+            text(&self.host_key_sha256)?.parse().map_err(unavailable)?;
+        let address: Ipv4Addr = text(&self.address)?.parse().map_err(unavailable)?;
+        let endpoint = PinnedEndpoint::new(node.clone(), address, fingerprint)?;
+        Ok((endpoint, class))
     }
 }

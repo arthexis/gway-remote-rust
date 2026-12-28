@@ -140,8 +140,11 @@ the SSH adapter is R4.
 The existing single-pin and multi-node configuration shapes are supported.
 Only a legacy numbered managed node, the existing restricted relay identity,
 or an explicit valid Windows provider-only entry maps to its corresponding
-runtime boundary. Duplicate identities, malformed pins and identity/address
-contradictions fail closed. Provider names and application deployment
+runtime boundary. Duplicate identities and conflicting aliases invalidate the shared pin set.
+Individual endpoint details (address, account, paths, fingerprint, class) are
+validated only for the selected node; a malformed unrelated pin must not
+block healthy routes. The selected malformed pin or identity/address
+contradiction fails closed. Provider names and application deployment
 allowlists are not embedded here; the migration adapters for those contracts
 must preserve restricted ceilings separately.
 
