@@ -1,6 +1,6 @@
 use remote_protocol::{
-    CommitSha, ExecutionProfile, LegacyOperation, LegacyRequest, Mebibytes, NodeId, ProfileBinding,
-    ProfileWireVersion, ProtocolError, RequestId, Seconds, Sha256Digest,
+    CommitSha, ExecutionProfile, LegacyCursor, LegacyOperation, LegacyRequest, Mebibytes, NodeId,
+    ProfileBinding, ProfileWireVersion, ProtocolError, RequestId, Seconds, Sha256Digest,
 };
 use serde_json::{Value, json};
 
@@ -164,12 +164,11 @@ fn syntactic_node_names_are_preserved_even_outside_legacy_admission() {
 }
 
 #[test]
-fn cursor_requires_a_nonnegative_wire_integer() {
-    for operation in ["result", "result_profile"] {
-        let mut frame = request(operation);
-        if operation == "result_profile" {
-            frame["profile_version"] = json!(2);
-            frame["runtime_seconds"] = json!(300);
+fn cursor_requires_a_wire_integer_in_the_legacy_worker_range() {
+    for line in FIXTURES.lines() {
+        let mut frame: Value = serde_json::from_str(line).unwrap();
+        if frame.get("cursor").is_none() {
+            continue;
         }
         for offset in [0, 1_048_576] {
             frame["cursor"] = json!(offset);
@@ -187,6 +186,8 @@ fn cursor_requires_a_nonnegative_wire_integer() {
             json!(null),
             json!("1"),
             json!(1.0),
+            json!(1_048_577),
+            json!(u64::MAX),
             json!(1e30),
         ] {
             frame["cursor"] = invalid;
@@ -334,4 +335,40 @@ fn frames_reject_duplicate_decoded_keys_malformed_input_and_oversize() {
         LegacyRequest::decode(&padded),
         Err(ProtocolError::FrameTooLarge)
     );
+}
+
+#[test]
+fn cursor_constructor_enforces_the_legacy_worker_limit() {
+    assert_eq!(LegacyCursor::new(0).unwrap().get(), 0);
+    assert_eq!(LegacyCursor::new(1_048_576).unwrap().get(), 1_048_576);
+    for invalid in [1_048_577, u64::MAX] {
+        assert_eq!(
+            LegacyCursor::new(invalid),
+            Err(ProtocolError::InvalidCursor)
+        );
+    }
+}
+
+#[test]
+fn codec_accepts_utf8_without_a_bom_and_rejects_noncanonical_encodings() {
+    let body = FIXTURES.lines().next().unwrap();
+    assert!(LegacyRequest::decode(body.as_bytes()).is_ok());
+
+    let utf8_bom = [b"\xEF\xBB\xBF", body.as_bytes()].concat();
+    let utf16 = body.encode_utf16().flat_map(u16::to_le_bytes);
+    let utf16_bom: Vec<u8> = [0xFF, 0xFE].into_iter().chain(utf16).collect();
+    let utf32 = body.chars().map(u32::from).flat_map(u32::to_be_bytes);
+    let utf32_bom: Vec<u8> = [0x00, 0x00, 0xFE, 0xFF].into_iter().chain(utf32).collect();
+
+    for (encoding, frame) in [
+        ("UTF-8 with BOM", utf8_bom),
+        ("UTF-16LE with BOM", utf16_bom),
+        ("UTF-32BE with BOM", utf32_bom),
+    ] {
+        assert_eq!(
+            LegacyRequest::decode(&frame),
+            Err(ProtocolError::InvalidJson),
+            "{encoding}"
+        );
+    }
 }
