@@ -10,6 +10,8 @@ deployment or shell execution exists in this repository yet. Do not install
 this version on a node or point it at Watchtower.
 
 - [Architecture and boundaries](docs/architecture.md)
+- [Contract ownership and corpus](docs/contract-map.md)
+- [Vocabulary](docs/glossary.md)
 - [Legacy compatibility baseline](docs/legacy-compatibility.md)
 - [Incremental migration and work packages](docs/migration.md)
 - [Epic #1](https://github.com/arthexis/gway-remote-rust/issues/1)
