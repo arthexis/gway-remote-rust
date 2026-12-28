@@ -1,0 +1,704 @@
+{
+  "baseline": {
+    "commit": "0731157f7281f8be82d7766f3c5ebc1bc39cd50f",
+    "repository": "arthexis/gway-remote"
+  },
+  "observed_client_bindings": {
+    "groups": {
+      "aeon_score": [
+        "artifact",
+        "cancel",
+        "instruments",
+        "profiles",
+        "reference_render",
+        "release",
+        "render",
+        "render_uploaded",
+        "status",
+        "upload_abort",
+        "upload_begin",
+        "upload_chunk"
+      ],
+      "agentops": [
+        "assignment_candidates",
+        "daily_health_cancel",
+        "daily_health_create",
+        "daily_health_pause",
+        "daily_health_resume",
+        "daily_health_status",
+        "issues",
+        "observe",
+        "preview",
+        "recurring_cancel",
+        "recurring_create",
+        "recurring_get",
+        "recurring_list",
+        "recurring_pause",
+        "recurring_resume",
+        "report",
+        "reservation_cancel",
+        "schedule",
+        "schedule_cancel",
+        "scheduled_get",
+        "scheduled_list",
+        "status",
+        "submit",
+        "task_cancel",
+        "task_list",
+        "task_start",
+        "task_status",
+        "workspace_session_close",
+        "workspace_session_open",
+        "workspace_session_renew",
+        "workspace_session_status"
+      ],
+      "android": [
+        "capture",
+        "key",
+        "navigation_model",
+        "release_status",
+        "scenario_preview",
+        "scenario_reconcile",
+        "scenario_result",
+        "scenario_run",
+        "scenario_status",
+        "status",
+        "swipe",
+        "tap",
+        "tap_target",
+        "text",
+        "ui_tree",
+        "wait_ui"
+      ],
+      "arthexis": [
+        "arthexis_browser_authenticate",
+        "arthexis_dependency_affected",
+        "arthexis_dependency_capture",
+        "arthexis_dependency_cycles",
+        "arthexis_dependency_impact",
+        "arthexis_dependency_inspect",
+        "arthexis_dependency_list",
+        "arthexis_drive_abandon",
+        "arthexis_drive_checkpoint",
+        "arthexis_drive_context",
+        "arthexis_drive_history",
+        "arthexis_drive_inspect",
+        "arthexis_drive_prepare",
+        "arthexis_drive_preview",
+        "arthexis_drive_release_train_bind",
+        "arthexis_drive_release_train_binding_preview",
+        "arthexis_drive_release_train_checkpoint",
+        "arthexis_drive_release_train_checkpoint_reference",
+        "arthexis_drive_release_train_context",
+        "arthexis_drive_release_train_declare",
+        "arthexis_drive_release_train_describe",
+        "arthexis_drive_release_train_inspect",
+        "arthexis_drive_release_train_prepare_merge",
+        "arthexis_drive_release_train_reconcile",
+        "arthexis_drive_release_train_refresh",
+        "arthexis_drive_release_train_track_effect",
+        "arthexis_financial_evidence_review",
+        "arthexis_financial_evidence_verify",
+        "arthexis_observation_plan",
+        "arthexis_observation_refresh",
+        "arthexis_webhook_disable",
+        "arthexis_webhook_enable",
+        "arthexis_webhook_status"
+      ],
+      "artifact": [
+        "collect",
+        "delete",
+        "download",
+        "info",
+        "list",
+        "preview"
+      ],
+      "browser": [
+        "click",
+        "scenario_run",
+        "snapshot",
+        "status"
+      ],
+      "core": [
+        "mcp_catalog_inspect",
+        "mcp_source_status",
+        "node_cancel",
+        "node_capabilities",
+        "node_deploy",
+        "node_deploy_discovery",
+        "node_deploy_preview",
+        "node_deploy_status",
+        "node_exec",
+        "node_exec_diagnostic",
+        "node_exec_preview",
+        "node_file_download",
+        "node_inspect",
+        "node_list",
+        "node_metadata_set",
+        "node_result",
+        "workspace_inspect"
+      ],
+      "desktop": [
+        "capture"
+      ],
+      "feed": [
+        "get",
+        "list",
+        "publish",
+        "summary"
+      ],
+      "gway_002_ocpp": [
+        "charger_list",
+        "charger_status",
+        "connector_list",
+        "event_list",
+        "transaction_list"
+      ],
+      "gway_003_ocpp": [
+        "charger_list",
+        "charger_status",
+        "connector_list",
+        "event_list",
+        "transaction_list"
+      ],
+      "lcd_sound": [
+        "lcd",
+        "sound"
+      ],
+      "liturgia": [
+        "analytics",
+        "books",
+        "readings",
+        "search",
+        "translations",
+        "verse"
+      ],
+      "ocpp": [
+        "charger_list",
+        "charger_status",
+        "connector_list",
+        "event_list",
+        "transaction_list"
+      ],
+      "odoo": [
+        "blog_post_create",
+        "blog_post_create_status",
+        "blog_post_finalize_apply",
+        "blog_post_finalize_preview",
+        "blog_post_finalize_rollback",
+        "blog_post_finalize_status",
+        "blog_post_get",
+        "blog_post_manual_attach",
+        "blog_post_manual_publish",
+        "blog_post_manual_rollback",
+        "blog_post_manual_status",
+        "blog_post_preview",
+        "blog_post_search",
+        "contadigital_company_list",
+        "contadigital_invoice_download",
+        "contadigital_invoice_get",
+        "contadigital_invoice_search",
+        "crm_opportunity_create",
+        "crm_opportunity_get",
+        "crm_opportunity_search",
+        "crm_opportunity_stage_move",
+        "crm_opportunity_update",
+        "crm_receipt_status",
+        "crm_stage_list",
+        "crm_team_list",
+        "currency_list",
+        "customer_create",
+        "customer_get",
+        "customer_search",
+        "customer_update",
+        "customer_vehicle_batch_apply",
+        "porsche_template9_preview",
+        "pricelist_list",
+        "product_create",
+        "product_get",
+        "product_search",
+        "product_update",
+        "quotation_create",
+        "quotation_get",
+        "quotation_mark_sent",
+        "quotation_pdf",
+        "quotation_preview",
+        "quotation_search",
+        "quotation_update",
+        "tax_list",
+        "uom_list",
+        "vehicle_create",
+        "vehicle_create_status",
+        "vehicle_get",
+        "vehicle_search",
+        "vehicle_update"
+      ],
+      "repo": [
+        "checks",
+        "code",
+        "context",
+        "files",
+        "github_branch_effective_rules",
+        "github_commit_checks",
+        "github_workflow_cancel",
+        "github_workflow_dispatch",
+        "github_workflow_errors",
+        "github_workflow_health",
+        "github_workflow_list",
+        "github_workflow_runs",
+        "github_workflow_status",
+        "impact",
+        "issue",
+        "map",
+        "pr",
+        "prs",
+        "relations",
+        "reviews",
+        "symbols",
+        "workflows"
+      ],
+      "webos": [
+        "capture",
+        "execute",
+        "read"
+      ]
+    },
+    "source": "architecture inventory 2026-12-28 (client registry, not live tools/list)"
+  },
+  "receiver": {
+    "max_request_bytes": 65536,
+    "operations": {
+      "agentops_coordination_apply": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "decisions",
+          "epoch",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "agentops_coordination_snapshot": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "epoch",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "agentops_receipt_apply": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "epoch",
+          "node",
+          "operation",
+          "receipt",
+          "request_id",
+          "spec_digest",
+          "watch_id"
+        ]
+      },
+      "agentops_receipt_query": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "epoch",
+          "node",
+          "operation",
+          "request_id",
+          "spec_digest",
+          "watch_id"
+        ]
+      },
+      "cancel": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "cancel_profile": {
+        "conditional_required_fields": {
+          "profile_version=3": [
+            "memory_max_bytes"
+          ]
+        },
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "profile_version",
+          "request_id",
+          "runtime_seconds"
+        ]
+      },
+      "deployment_discovery": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "deployment_preview": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "application",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "deployment_run": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "application",
+          "expected_revision",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "deployment_status": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "application",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "feed_provision_install": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "credential",
+          "node",
+          "operation",
+          "principal",
+          "request_id"
+        ]
+      },
+      "feed_provision_status": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "file_read": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "filename",
+          "node",
+          "offset",
+          "operation",
+          "request_id"
+        ]
+      },
+      "file_upload": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "key",
+          "node",
+          "operation",
+          "request_id",
+          "upload"
+        ]
+      },
+      "health_probe_result": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "health_probe_submit": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "lcd_sound_event": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "event",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "limits": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "observer_provision_install": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "credential",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "observer_provision_status": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "periodic_health_result": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "periodic_health_submit": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "power_summary": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "probe_provision_install": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "credential",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "probe_provision_replace": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "credential",
+          "expected_parent",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "probe_provision_status": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "probe_renewal_status": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "provider_call": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "arguments",
+          "node",
+          "operation",
+          "provider",
+          "request_id",
+          "tool"
+        ]
+      },
+      "provider_list": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "provider_owner_execute": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "arguments",
+          "arguments_sha256",
+          "issued_at",
+          "node",
+          "operation",
+          "principal",
+          "provider",
+          "request_id",
+          "tool"
+        ]
+      },
+      "provider_owner_read": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "arguments",
+          "arguments_sha256",
+          "issued_at",
+          "node",
+          "operation",
+          "principal",
+          "provider",
+          "request_id",
+          "tool"
+        ]
+      },
+      "provider_read": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "arguments",
+          "node",
+          "operation",
+          "provider",
+          "request_id",
+          "tool"
+        ]
+      },
+      "provider_select": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "providers",
+          "request_id"
+        ]
+      },
+      "provider_select_tool": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "providers",
+          "request_id",
+          "tool"
+        ]
+      },
+      "result": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "cursor",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "result_profile": {
+        "conditional_required_fields": {
+          "profile_version=3": [
+            "memory_max_bytes"
+          ]
+        },
+        "implementation": "pending",
+        "required_fields": [
+          "cursor",
+          "node",
+          "operation",
+          "profile_version",
+          "request_id",
+          "runtime_seconds"
+        ]
+      },
+      "runtime_profiles": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "submit": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "command",
+          "node",
+          "operation",
+          "request_id"
+        ]
+      },
+      "submit_profile": {
+        "conditional_required_fields": {
+          "profile_version=3": [
+            "memory_max_bytes"
+          ]
+        },
+        "implementation": "pending",
+        "required_fields": [
+          "command",
+          "node",
+          "operation",
+          "profile",
+          "profile_version",
+          "request_id",
+          "runtime_seconds"
+        ]
+      },
+      "workspace_inspect": {
+        "conditional_required_fields": {},
+        "implementation": "pending",
+        "required_fields": [
+          "node",
+          "operation",
+          "repository",
+          "request_id"
+        ]
+      }
+    }
+  },
+  "scope": "source-declared receiver operations and historical observed client bindings; not runtime eligibility"
+}

@@ -1,0 +1,42 @@
+# Work packages and migration
+
+Track in [epic #1](https://github.com/arthexis/gway-remote-rust/issues/1).
+
+| Package | Deliverable | Exit gate |
+|---|---|---|
+| R0 | workspace, hosted CI, baseline inventory | reviewed source and initial contract map |
+| R1 | pure typed protocol, errors, strict legacy codec | malformed IDs, field sets, profiles, bounds, round trips |
+| R2 | initial enrollment / canonical authority, auth adapters | same principal/scope/issuer, revocation and peer binding |
+| R3 | durable ledger, dedupe, cancellation | crash/lost ACK, unchanged polling, migrator and rollback |
+| R4 | existing authenticated transport | both mixed pairings in isolated tests |
+| R5 | CLI and public API compatibility | validate legacy scripts and clients |
+| R6/R7 | Linux and Windows runtime | real process lifecycle, profiles, limits and cleanup |
+| R8 | transfer, artifacts | bounded offsets/digests, ownership, TTL |
+| R9 | federation | synthetic provider added without changing/rebuilding gateway |
+| R10 | generic provider deployment | exact revision, real conflicting resources, rollback/evidence |
+| R11 | Watchtower API/routing | read-only shadow against existing clients/nodes |
+| R12 | core release lifecycle | reproducible package, journal and recovery |
+| R13 | four-pair lab matrix / quality-node pilot | no unsafe fallback, full rollback proof |
+| R14 | canary node | only after backup and idle/health check |
+| R15 | Watchtower | **explicit operator approval**, same endpoint/trust, single writer |
+| R16 | provider extraction | conformance evidence before deleting legacy responsibilities |
+| R17 | fleet rollout | per-node authorization and health, one destination at a time |
+| R18 | retire legacy | no remaining consumers, preserve receipts, compare CI and footprint |
+
+The initial four pairings must be verified for all applicable operations:
+Python gateway/Python node (baseline), Python gateway/Rust node,
+Rust gateway/Python node, Rust gateway/Rust node. These are targets, not yet
+proven compatibility. Existing clients and providers are independent of node
+implementation. Start with read-only shadow and disposable test environments.
+Only a designated quality node may receive the first physical pilot; the
+normal production canary waits for verified backup completion. Offline nodes
+can retain the previous implementation. Watchtower activation always requires
+explicit owner approval.
+
+Before switching a writer, reconcile live/in-doubt requests, verify state
+migration (pins, identity, credentials, immutable request bindings, receipts
+and artifact references), designate one writer and preserve rollback. Never run
+two gateways dispatching mutations or two workers executing the same request.
+Do not restore an older ledger over newly committed receipts. Provider and
+legacy adapters remain until independent compatibility evidence permits
+retirement.
