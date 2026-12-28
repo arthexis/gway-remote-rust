@@ -66,6 +66,12 @@ impl ExecutionProfile {
             Self::Extended => 900,
         }
     }
+    pub const fn slot_cost(self) -> u8 {
+        match self {
+            Self::Standard => 2,
+            Self::Extended => 3,
+        }
+    }
     pub const fn memory_bytes(self) -> Bytes {
         match self {
             Self::Standard => Bytes::new(512 * 2_u64.pow(20)),

@@ -110,3 +110,21 @@ cannot regress or exceed both the requested offset and the reported
 available bytes, and a present next cursor must match progress resume.
 A request past the current end remains valid. Reject duplicate object keys
 at every nesting level; do not accept a last-wins progress value.
+
+## R1c: capabilities and public execution arguments
+
+The two remaining scalar request types (limits and runtime_profiles) now have
+a correlated observational reply codec. Recognize canonical profile v2
+offers and the complete optional v3 memory group, exact named profile
+runtime/memory combinations, bounded slot counts and identity. A capability
+snapshot is not evidence of authority, availability, actual current capacity
+or permission to start work. New wire versions must be negotiated before
+dispatch and are not interpreted as known versions.
+
+Public node_exec arguments are parsed separately from internal receiver
+requests, using strict field sets, a 0..10-second inline wait, typed positive
+minima for auto, no minima on explicit/ordinary requests, and the exact
+ordered legacy/default/standard/extended candidate calculation. No unknown
+principal, caller-selected identity, implicit fallback, reservations or
+admission decision. Automatic/explicit-profile requests use the asynchronous
+contract. The body is bounded and duplicate keys at all levels are rejected.
