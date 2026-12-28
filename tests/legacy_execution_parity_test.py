@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from bearer_authority_oracle import BearerAuthorityOracleTest
 from execution_capability_oracle import ExecutionCapabilityOracleTest
 from gateway_receipt_oracle import GatewayReceiptOracleTest
 from legacy_receipt_oracle import LegacyReceiptOracleTest
