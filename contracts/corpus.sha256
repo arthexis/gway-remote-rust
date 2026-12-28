@@ -1,2 +1,3 @@
 8d971a5c44c263338c9567f6674835c46259177ef3c1c356741f9a81aa0c6106  contracts/legacy-inventory.json
 8007f71797373cb3cdfda3e4fd33e74483a42eeba334c3e155f5efe3c6cce687  crates/remote-protocol/tests/fixtures/legacy_exec_requests.jsonl
+c942b54e9d92f2fbae904e9cd416e6c0bc739a4132bf6d3f2217d8a6b1c26c61  crates/remote-protocol/tests/fixtures/legacy_execution_receipts.jsonl

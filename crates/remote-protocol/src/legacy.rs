@@ -8,7 +8,7 @@ use crate::{
     ExecutionProfile, LEGACY_MAX_REQUEST_BYTES, NodeId, ProfileBinding, ProfileWireVersion,
     ProtocolError, RequestId,
 };
-use serde::de::{MapAccess, Visitor};
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -276,34 +276,82 @@ impl LegacyRequest {
     }
 }
 
-struct StrictObject {
-    fields: Map<String, Value>,
+// Reject duplicate object keys throughout the bounded frame, including
+// nested response progress. Do not deserialize nested values through a
+// last-wins JSON map before duplicate detection.
+struct StrictValue {
+    value: Value,
     duplicates: bool,
 }
 
-impl<'de> Deserialize<'de> for StrictObject {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor;
+impl StrictValue {
+    fn scalar(value: Value) -> Self {
+        Self {
+            value,
+            duplicates: false,
+        }
+    }
+}
 
-        impl<'de> Visitor<'de> for ObjectVisitor {
-            type Value = StrictObject;
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrictVisitor;
+
+        impl<'de> Visitor<'de> for StrictVisitor {
+            type Value = StrictValue;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a legacy request object")
+                formatter.write_str("a JSON value")
             }
-
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(StrictValue::scalar(Value::Null))
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(StrictValue::scalar(v.into()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(StrictValue::scalar(v.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(StrictValue::scalar(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                let n =
+                    serde_json::Number::from_f64(v).ok_or_else(|| E::custom("invalid number"))?;
+                Ok(StrictValue::scalar(Value::Number(n)))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(StrictValue::scalar(v.into()))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(StrictValue::scalar(v.into()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                let mut duplicates = false;
+                while let Some(item) = seq.next_element::<StrictValue>()? {
+                    duplicates |= item.duplicates;
+                    values.push(item.value);
+                }
+                Ok(StrictValue {
+                    value: Value::Array(values),
+                    duplicates,
+                })
+            }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut fields = Map::new();
                 let mut duplicates = false;
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    if fields.insert(key, value).is_some() {
-                        duplicates = true;
-                    }
+                while let Some((key, item)) = map.next_entry::<String, StrictValue>()? {
+                    duplicates |= item.duplicates;
+                    duplicates |= fields.insert(key, item.value).is_some();
                 }
-                Ok(StrictObject { fields, duplicates })
+                Ok(StrictValue {
+                    value: Value::Object(fields),
+                    duplicates,
+                })
             }
         }
-        deserializer.deserialize_map(ObjectVisitor)
+        deserializer.deserialize_any(StrictVisitor)
     }
 }
 
@@ -311,10 +359,13 @@ pub(crate) fn decode_object(raw: &[u8], limit: usize) -> Result<Map<String, Valu
     if raw.len() > limit {
         return Err(ProtocolError::FrameTooLarge);
     }
-    let object: StrictObject =
+    let parsed: StrictValue =
         serde_json::from_slice(raw).map_err(|_| ProtocolError::InvalidJson)?;
-    if object.duplicates {
+    if parsed.duplicates {
         return Err(ProtocolError::DuplicateField);
     }
-    Ok(object.fields)
+    match parsed.value {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(ProtocolError::InvalidJson),
+    }
 }

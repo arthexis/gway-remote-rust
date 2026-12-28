@@ -246,8 +246,8 @@ impl NodeReply {
                 };
                 NodeObservation::Cancel(value)
             }
-            LegacyOperation::Result { .. } | LegacyOperation::ResultProfile { .. } => {
-                NodeObservation::Result(result(&mut fields, status.parse()?)?)
+            LegacyOperation::Result { cursor } | LegacyOperation::ResultProfile { cursor, .. } => {
+                NodeObservation::Result(result(&mut fields, status.parse()?, *cursor)?)
             }
             _ => return Err(ProtocolError::UnsupportedOperation),
         };
@@ -335,13 +335,21 @@ fn start(
 fn result(
     fields: &mut Map<String, Value>,
     state: JobState,
+    requested_cursor: LegacyCursor,
 ) -> Result<ResultObservation, ProtocolError> {
     if integer(fields, "schema")? != 1 {
         return Err(ProtocolError::InvalidReceipt);
     }
     let stdout = string(fields, "stdout")?;
     let stderr = string(fields, "stderr")?;
-    if stdout.len() + stderr.len() > MAX_LEGACY_OUTPUT_CHUNK_BYTES {
+    // The worker slices the original byte stream at 16 KiB, then decodes
+    // invalid UTF-8 with replacement. A single invalid byte can expand to
+    // a three-byte replacement character. Bound the minimum possible
+    // source bytes, not the rendered UTF-8 length alone. Do not infer an
+    // exact source length or cursor from text: replacement is lossy.
+    let replacements = stdout.chars().filter(|&c| c == '\u{fffd}').count();
+    let minimum_source_bytes = stdout.len() - 2 * replacements;
+    if minimum_source_bytes + stderr.len() > MAX_LEGACY_OUTPUT_CHUNK_BYTES {
         return Err(ProtocolError::InvalidOutput);
     }
     let truncated = boolean(fields, "truncated")?;
@@ -354,6 +362,9 @@ fn result(
             LegacyCursor::new(value)
         })
         .transpose()?;
+    if next_cursor.is_some_and(|next| next.get() < requested_cursor.get()) {
+        return Err(ProtocolError::MismatchedReceipt);
+    }
     let output = OutputChunk {
         stdout,
         stderr,
@@ -388,6 +399,19 @@ fn result(
             })
         })
         .transpose()?;
+    if let Some(progress) = progress {
+        let resume = progress.resume_cursor.get();
+        let requested = requested_cursor.get();
+        let available_bytes = progress.available_bytes.get();
+        // A caller may request past the currently available end, so a
+        // resume cursor equal to that request is valid even beyond EOF.
+        if resume < requested
+            || resume > available_bytes.max(requested)
+            || output.next_cursor.is_some_and(|next| next.get() != resume)
+        {
+            return Err(ProtocolError::MismatchedReceipt);
+        }
+    }
     if !available {
         if let JobState::Terminal(state) = state
             && reason.as_deref() == Some("result_expired")

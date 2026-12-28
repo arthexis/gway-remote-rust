@@ -95,3 +95,18 @@ transition table omitting it. Preserve canonical RFC3339 timestamp text,
 decimal bounded cursor and byte-bounded output; Python accepts some
 noncanonical timestamp/offset/extension forms. Detect them in corpus/consumer
 inventory rather than interpreting an unrecognized remote reply as successful.
+
+### Output and correlation corrections
+
+The raw worker output slice is 16,384 bytes. Python decodes malformed UTF-8
+with replacement; a 16,384-byte slice can legitimately expand to 49,152
+decoded UTF-8 bytes. The codec bounds the minimum possible source bytes
+(decoded UTF-8 bytes minus two per replacement character) plus diagnostics,
+and retains the reply frame cap. This is a conservative
+syntax bound, not evidence of original bytes. Cursor values are offsets
+in the original byte stream, not the decoded text. Never advance from text
+length. Validate next/resume offsets against the request; the resume offset
+cannot regress or exceed both the requested offset and the reported
+available bytes, and a present next cursor must match progress resume.
+A request past the current end remains valid. Reject duplicate object keys
+at every nesting level; do not accept a last-wins progress value.
