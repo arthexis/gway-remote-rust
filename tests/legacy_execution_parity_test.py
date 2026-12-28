@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from legacy_receipt_oracle import LegacyReceiptOracleTest
+
 BASELINE = "0731157f7281f8be82d7766f3c5ebc1bc39cd50f"
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = ROOT / "crates/remote-protocol"
