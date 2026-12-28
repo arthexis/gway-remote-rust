@@ -2,8 +2,8 @@
 //! policy override, or substitute for current authenticated admission.
 use crate::legacy::decode_object;
 use crate::{
-    Bytes, ExecutionProfile, LegacyOperation, LegacyRequest, MAX_LEGACY_REPLY_BYTES, NodeId,
-    ProtocolError, RequestId,
+    Bytes, ExecutionProfile, LEGACY_MEMORY_BYTES, LegacyOperation, LegacyRequest,
+    MAX_LEGACY_REPLY_BYTES, NodeId, ProtocolError, RequestId,
 };
 use serde_json::{Map, Value};
 
@@ -107,6 +107,9 @@ fn parse_profiles(
             if runtime.as_u64() != Some(u64::from(profile.runtime_seconds())) {
                 return Err(ProtocolError::InvalidProfile);
             }
+            if profile.slot_cost() > slots {
+                return Err(ProtocolError::InvalidCapabilities);
+            }
             offers.push(ProfileOffer {
                 profile,
                 memory: None,
@@ -141,8 +144,8 @@ fn parse_profiles(
             || slot_costs
                 != (SlotCosts {
                     legacy: 1,
-                    standard: 2,
-                    extended: 3,
+                    standard: ExecutionProfile::Standard.slot_cost(),
+                    extended: ExecutionProfile::Extended.slot_cost(),
                 })
         {
             return Err(ProtocolError::InvalidCapabilities);
@@ -155,7 +158,17 @@ fn parse_profiles(
         for offer in &mut offers {
             if let Some(value) = profile_memory.remove(offer.profile.wire_name()) {
                 let memory = offer.profile.memory_bytes();
-                if value.as_u64() != Some(memory.get()) || memory > memory_capacity {
+                // Runtime-only offers may lack memory negotiation. When
+                // memory is advertised, keep the legacy worker's reserved
+                // default-job headroom if another weighted slot remains.
+                let headroom = if offer.profile.slot_cost() < slot_capacity {
+                    LEGACY_MEMORY_BYTES.get()
+                } else {
+                    0
+                };
+                if value.as_u64() != Some(memory.get())
+                    || memory.get() + headroom > memory_capacity.get()
+                {
                     return Err(ProtocolError::InvalidCapabilities);
                 }
                 offer.memory = Some(memory);

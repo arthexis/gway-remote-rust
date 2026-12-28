@@ -386,3 +386,115 @@ fn worker_transitions_include_queued_launch_failure_and_never_reopen_terminal_wo
         }
     }
 }
+
+#[test]
+fn duplicate_keys_are_rejected_in_progress_and_inside_arrays() {
+    let case = fixture("active");
+    let request = original(&case);
+    let frame = serde_json::to_string(&case["reply"]).unwrap();
+    let nested_duplicate = frame.replace(
+        r#""cancel_requested":true"#,
+        r#""cancel_requested":false,"\u0063ancel_requested":true"#,
+    );
+    assert_ne!(nested_duplicate, frame);
+    assert_eq!(
+        NodeReply::decode_for(&request, nested_duplicate.as_bytes()),
+        Err(ProtocolError::DuplicateField)
+    );
+
+    let frame_end = frame.strip_suffix('}').unwrap();
+    for (array, expected) in [
+        (
+            r#"[{"details":[{"sample":0,"sample":1}]}]"#,
+            ProtocolError::DuplicateField,
+        ),
+        (
+            r#"[{"details":[{"sample":0},{"sample":1}]}]"#,
+            ProtocolError::InvalidReceipt,
+        ),
+    ] {
+        let frame = format!(r#"{frame_end},"extension":{array}}}"#);
+        assert_eq!(
+            NodeReply::decode_for(&request, frame.as_bytes()),
+            Err(expected)
+        );
+    }
+}
+
+#[test]
+fn result_offsets_are_correlated_with_the_requested_byte_position() {
+    let mut active = fixture("active");
+    active["request"]["cursor"] = json!(17);
+    let request = original(&active);
+    for (next, resume, available, valid) in [
+        (Some("18"), 18, 31, true),
+        (Some("16"), 17, 31, false),
+        (None, 16, 31, false),
+        (Some("19"), 18, 31, false),
+        (None, 20, 19, false),
+        (None, 17, 12, true), // Python preserves a poll offset past the current end.
+        (None, 18, 12, false),
+    ] {
+        let mut reply = active["reply"].clone();
+        reply["cursor"] = json!(next);
+        reply["progress"]["resume_cursor"] = json!(resume);
+        reply["progress"]["available_bytes"] = json!(available);
+        if available < 17 {
+            reply["stdout"] = json!("");
+        }
+        let observation = decode(&request, &reply);
+        if valid {
+            let decoded = observation.unwrap();
+            let NodeObservation::Result(ResultObservation::Active {
+                progress: Some(progress),
+                ..
+            }) = decoded.observation()
+            else {
+                panic!("expected active observation");
+            };
+            assert_eq!(progress.resume_cursor.get(), resume);
+        } else {
+            assert_eq!(observation, Err(ProtocolError::MismatchedReceipt));
+        }
+    }
+
+    let mut terminal = fixture("succeeded");
+    terminal["request"]["cursor"] = json!(17);
+    terminal["reply"]["cursor"] = json!("16");
+    assert_eq!(
+        decode(&original(&terminal), &terminal["reply"]),
+        Err(ProtocolError::MismatchedReceipt)
+    );
+}
+
+#[test]
+fn byte_budget_accepts_python_lossy_expansion_and_counts_mixed_output_and_diagnostics() {
+    let case = fixture("active");
+    let request = original(&case);
+    let mut reply = case["reply"].clone();
+    reply["stdout"] = json!("\u{fffd}".repeat(16_384));
+    reply["cursor"] = json!("16384");
+    reply["progress"]["resume_cursor"] = json!(16_384);
+    reply["progress"]["available_bytes"] = json!(16_385);
+    let decoded = decode(&request, &reply).unwrap();
+    let NodeObservation::Result(ResultObservation::Active { output, .. }) = decoded.observation()
+    else {
+        panic!("expected active result");
+    };
+    assert_eq!(output.stdout().len(), 49_152);
+    assert_eq!(output.next_cursor().unwrap().get(), 16_384);
+
+    for oversized in ["x".repeat(49_152), "\u{fffd}".repeat(16_385)] {
+        reply["stdout"] = json!(oversized);
+        assert_eq!(decode(&request, &reply), Err(ProtocolError::InvalidOutput));
+    }
+
+    // 4,000 valid two-byte characters, 4,000 replacements and 4,000 ASCII bytes.
+    reply["stdout"] = json!("é\u{fffd}".repeat(4_000) + &"x".repeat(4_000));
+    reply["stderr"] = json!("d".repeat(384));
+    assert!(decode(&request, &reply).is_ok());
+
+    // Diagnostics are UTF-8 text and their replacement characters count in full.
+    reply["stderr"] = json!("d".repeat(382) + "\u{fffd}");
+    assert_eq!(decode(&request, &reply), Err(ProtocolError::InvalidOutput));
+}

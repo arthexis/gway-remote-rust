@@ -362,7 +362,9 @@ fn result(
             LegacyCursor::new(value)
         })
         .transpose()?;
-    if next_cursor.is_some_and(|next| next.get() < requested_cursor.get()) {
+    let requested = requested_cursor.get();
+    let maximum_next = requested + MAX_LEGACY_OUTPUT_CHUNK_BYTES as u64;
+    if next_cursor.is_some_and(|next| next.get() < requested || next.get() > maximum_next) {
         return Err(ProtocolError::MismatchedReceipt);
     }
     let output = OutputChunk {
@@ -401,11 +403,11 @@ fn result(
         .transpose()?;
     if let Some(progress) = progress {
         let resume = progress.resume_cursor.get();
-        let requested = requested_cursor.get();
         let available_bytes = progress.available_bytes.get();
         // A caller may request past the currently available end, so a
         // resume cursor equal to that request is valid even beyond EOF.
         if resume < requested
+            || resume > maximum_next
             || resume > available_bytes.max(requested)
             || output.next_cursor.is_some_and(|next| next.get() != resume)
         {
