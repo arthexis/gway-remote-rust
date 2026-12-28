@@ -1,0 +1,10 @@
+[package]
+name = "remote-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
