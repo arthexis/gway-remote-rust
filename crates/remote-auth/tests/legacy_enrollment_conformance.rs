@@ -460,3 +460,99 @@ fn unknown_reachability_allows_routing_but_peer_recheck_reads_both_files_again()
         Err(AuthError::PeerMismatch)
     );
 }
+
+#[test]
+fn malformed_endpoint_details_only_reject_the_selected_pin() {
+    let files = Files::new();
+    let other_address = "10.254.99.8";
+    files.write_inventory(&projection(vec![
+        row(MANAGED, ADDRESS),
+        row(OTHER, other_address),
+    ]));
+    let healthy = files.pin(MANAGED, ADDRESS);
+    let valid_other = files.pin(OTHER, other_address);
+    files.write_pins(&json!({"enabled": true, "nodes": [healthy, valid_other]}));
+    let expected = files.resolve(MANAGED).unwrap();
+    assert!(matches!(expected, Some(NodeEnrollment::Attested { .. })));
+    assert!(matches!(
+        files.resolve(OTHER),
+        Ok(Some(NodeEnrollment::Attested { .. }))
+    ));
+
+    for (field, invalid, error) in [
+        (
+            "host_key_sha256",
+            json!("malformed"),
+            AuthError::EnrollmentUnavailable,
+        ),
+        (
+            "address",
+            json!("not-an-ip"),
+            AuthError::EnrollmentUnavailable,
+        ),
+        ("address", json!(123), AuthError::EnrollmentUnavailable),
+        ("address", json!("192.0.2.7"), AuthError::InvalidEndpoint),
+        (
+            "identity_file",
+            json!("relative-fixture-path"),
+            AuthError::EnrollmentUnavailable,
+        ),
+        (
+            "remote_user",
+            json!(false),
+            AuthError::EnrollmentUnavailable,
+        ),
+        (
+            "windows_providers",
+            json!(true),
+            AuthError::EnrollmentUnavailable,
+        ),
+    ] {
+        let mut malformed = valid_other.clone();
+        malformed[field] = invalid;
+        files.write_pins(&json!({"enabled": true, "nodes": [malformed, healthy]}));
+        assert_eq!(
+            files.resolve(MANAGED),
+            Ok(expected.clone()),
+            "unselected {field}"
+        );
+        assert_eq!(files.resolve(OTHER), Err(error), "selected {field}");
+    }
+}
+
+#[test]
+fn alias_conflicts_and_duplicate_node_names_still_reject_the_shared_config() {
+    let files = Files::new();
+    let other_address = "10.254.99.8";
+    files.write_inventory(&projection(vec![
+        row(MANAGED, ADDRESS),
+        row(OTHER, other_address),
+    ]));
+    let healthy = files.pin(MANAGED, ADDRESS);
+    let other = files.pin(OTHER, other_address);
+    let mut alias_conflict = other.clone();
+    alias_conflict["ssh_host_alias"] = json!(MANAGED);
+    let mut invalid_provider_shape = other.clone();
+    invalid_provider_shape["windows_providers"] = json!(false);
+
+    for (label, pins) in [
+        ("conflicting alias", vec![healthy.clone(), alias_conflict]),
+        (
+            "duplicate node",
+            vec![healthy.clone(), other.clone(), other],
+        ),
+        (
+            "invalid provider flag shape",
+            vec![healthy, invalid_provider_shape],
+        ),
+    ] {
+        files.write_pins(&json!({"enabled": true, "nodes": pins}));
+        for node in [MANAGED, OTHER] {
+            assert_eq!(
+                files.resolve(node),
+                Err(AuthError::EnrollmentUnavailable),
+                "{label}: {node}"
+            );
+        }
+    }
+}
