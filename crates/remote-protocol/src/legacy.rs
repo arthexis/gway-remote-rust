@@ -99,7 +99,7 @@ impl LegacyOperation {
             Self::CancelProfile { .. } => "cancel_profile",
         }
     }
-    fn binding(&self) -> Option<ProfileBinding> {
+    pub(crate) fn binding(&self) -> Option<ProfileBinding> {
         match *self {
             Self::SubmitProfile { binding, .. }
             | Self::ResultProfile { binding, .. }
@@ -137,15 +137,7 @@ impl LegacyRequest {
     /// Parse a complete frame. Unknown keys and duplicate top-level keys
     /// are rejected. The initially supported operations have scalar fields.
     pub fn decode(raw: &[u8]) -> Result<Self, ProtocolError> {
-        if raw.len() > LEGACY_MAX_REQUEST_BYTES {
-            return Err(ProtocolError::FrameTooLarge);
-        }
-        let object: StrictObject =
-            serde_json::from_slice(raw).map_err(|_| ProtocolError::InvalidJson)?;
-        if object.duplicates {
-            return Err(ProtocolError::DuplicateField);
-        }
-        let fields = object.fields;
+        let fields = decode_object(raw, LEGACY_MAX_REQUEST_BYTES)?;
         let op = fields
             .get("operation")
             .and_then(Value::as_str)
@@ -313,4 +305,16 @@ impl<'de> Deserialize<'de> for StrictObject {
         }
         deserializer.deserialize_map(ObjectVisitor)
     }
+}
+
+pub(crate) fn decode_object(raw: &[u8], limit: usize) -> Result<Map<String, Value>, ProtocolError> {
+    if raw.len() > limit {
+        return Err(ProtocolError::FrameTooLarge);
+    }
+    let object: StrictObject =
+        serde_json::from_slice(raw).map_err(|_| ProtocolError::InvalidJson)?;
+    if object.duplicates {
+        return Err(ProtocolError::DuplicateField);
+    }
+    Ok(object.fields)
 }

@@ -21,6 +21,12 @@ pub enum ProtocolError {
     InvalidProfile,
     InvalidBudget,
     RandomUnavailable,
+    InvalidReceipt,
+    MismatchedReceipt,
+    InvalidStatus,
+    InvalidTimestamp,
+    InvalidOutput,
+    InvalidTransition,
 }
 
 impl ProtocolError {
@@ -41,6 +47,12 @@ impl ProtocolError {
             Self::InvalidProfile => "invalid_profile",
             Self::InvalidBudget => "invalid_budget",
             Self::RandomUnavailable => "random_unavailable",
+            Self::InvalidReceipt => "invalid_receipt",
+            Self::MismatchedReceipt => "mismatched_receipt",
+            Self::InvalidStatus => "invalid_status",
+            Self::InvalidTimestamp => "invalid_timestamp",
+            Self::InvalidOutput => "invalid_output",
+            Self::InvalidTransition => "invalid_transition",
         }
     }
 }
