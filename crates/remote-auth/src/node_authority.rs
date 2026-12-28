@@ -8,6 +8,12 @@ use std::{fmt, net::Ipv4Addr, str::FromStr};
 /// SSH host-key SHA-256 is not a command digest or Git revision.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HostKeyFingerprint(Sha256Digest);
+impl HostKeyFingerprint {
+    /// Persist the fingerprint in trusted request ownership records; not a private key.
+    pub const fn storage_digest(self) -> Sha256Digest {
+        self.0
+    }
+}
 impl FromStr for HostKeyFingerprint {
     type Err = AuthError;
     fn from_str(value: &str) -> Result<Self, Self::Err> {

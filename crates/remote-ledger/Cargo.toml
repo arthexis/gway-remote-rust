@@ -1,0 +1,15 @@
+[package]
+name = "remote-ledger"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+remote-protocol = { path = "../remote-protocol" }
+remote-auth = { path = "../remote-auth" }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }

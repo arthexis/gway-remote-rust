@@ -199,6 +199,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "remote-ledger"
+version = "0.1.0"
+dependencies = [
+ "remote-auth",
+ "remote-protocol",
+ "rusqlite",
+]
+
+[[package]]
 name = "remote-protocol"
 version = "0.1.0"
 dependencies = [
