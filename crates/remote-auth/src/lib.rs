@@ -17,6 +17,13 @@ pub enum AuthError {
     LineageDenied,
     RegistryUnavailable,
     InvalidOperatorBinding,
+    InvalidEndpoint,
+    EnrollmentUnavailable,
+    NodeNotEnrolled,
+    NodeIdentityExpired,
+    NodeRouteDenied,
+    PeerMismatch,
+    RequestOwnershipMismatch,
 }
 impl AuthError {
     pub const fn code(self) -> &'static str {
@@ -29,6 +36,13 @@ impl AuthError {
             Self::LineageDenied => "lineage_denied",
             Self::RegistryUnavailable => "registry_unavailable",
             Self::InvalidOperatorBinding => "invalid_operator_binding",
+            Self::InvalidEndpoint => "invalid_endpoint",
+            Self::EnrollmentUnavailable => "enrollment_unavailable",
+            Self::NodeNotEnrolled => "node_not_enrolled",
+            Self::NodeIdentityExpired => "node_identity_expired",
+            Self::NodeRouteDenied => "node_route_denied",
+            Self::PeerMismatch => "peer_mismatch",
+            Self::RequestOwnershipMismatch => "request_ownership_mismatch",
         }
     }
 }
@@ -253,3 +267,10 @@ pub fn authorize_core(
 mod legacy_registry;
 #[cfg(unix)]
 pub use legacy_registry::authorize_legacy_bearer;
+
+mod node_authority;
+pub use node_authority::{
+    AuthenticatedNodeCall, EnrollmentSnapshot, HostKeyFingerprint, NodeClass, NodeEnrollment,
+    NodeIntent, NodeRoute, ObservedPeer, PinnedEndpoint, RequestKind, RequestOwner,
+    RuntimeBoundary, resolve_node_route,
+};
