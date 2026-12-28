@@ -82,3 +82,41 @@ The lockfile pins the SQLite binding and bundled SQLite library, RustCrypto
 SHA-256 and subtle constant-time comparison. R2b exercises only synthetic
 local stores; no connection to production. Actual packaging, ABI,
 store permissions and service-account integration belong to the pilot gate.
+
+## R2c: current enrollment, peer binding and request ownership
+
+The gateway's canonical enrollment source provides the current attested node,
+private endpoint, host-key fingerprint, identity validity, and installed
+runtime boundary. The old eligibility projection is a migration input, not a
+new flag to authorize each tool; an unverified, expired, revoked or previously
+ineligible enrollment is not promoted merely because a syntactic node name
+exists. Live reachability and resource reservations are not new human approval
+gates. The selected route is computed from the already authenticated
+principal's core access and the node's actual class.
+
+- Managed endpoint: generic execution and supported routes. The restricted
+  relay retains ordinary *unprivileged relay* execution, not managed
+  administration or profiled execution. Its provider and deployment routing
+  remain subject to the existing restricted ceilings in R9/R10. A provider-only
+  endpoint (legacy Windows integration) routes providers only.
+- A prospective route carries the trusted node endpoint and fingerprint, not
+  a caller-supplied address. Immediately before invocation the transport must
+  supply actually authenticated peer evidence and check that the current
+  enrollment still matches. This is verification of the existing trust
+  relationship, not a second node enrollment or approval. R4 must implement
+  the cryptographic transport boundary; the pure types do not assert that a
+  handshake occurred. No provider invocation or deployment is authorized by
+  routing alone.
+- Request ownership binds request ID, stable authenticated principal, node,
+  enrolled host-key fingerprint and request family. Follow-up result/cancel
+  or deployment status checks these against the current authenticated route.
+  The existing durable identity is independent of an authorized address
+  change; a changed fingerprint is a mismatch even at the same address. R3
+  adds the immutable payload digest and actual request state, distinguishing
+  ownership from permission to replay and preserving the original runtime.
+  Return the exact persisted binding; do not reconstruct missing ownership.
+
+This is pure authority policy and trusted adapter contract. No actual nodes,
+inventory files, keys, provider lookups or transport are used by this PR.
+The next adapter must use the protected existing enrollment and pin sources,
+validate their age and integrity, and preserve restricted-node boundaries.

@@ -9,6 +9,9 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+remote-protocol = { path = "../remote-protocol" }
+
 [target.'cfg(unix)'.dependencies]
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 sha2 = "0.11"
