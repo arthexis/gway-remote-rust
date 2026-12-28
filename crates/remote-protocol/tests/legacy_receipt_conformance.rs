@@ -498,3 +498,52 @@ fn byte_budget_accepts_python_lossy_expansion_and_counts_mixed_output_and_diagno
     reply["stderr"] = json!("d".repeat(382) + "\u{fffd}");
     assert_eq!(decode(&request, &reply), Err(ProtocolError::InvalidOutput));
 }
+
+#[test]
+fn result_cursors_cannot_advance_more_than_one_worker_page() {
+    let requested = 17;
+    for (name, has_next, has_progress) in [
+        ("succeeded", true, false),
+        ("active", true, true),
+        ("active", false, true),
+    ] {
+        let mut case = fixture(name);
+        case["request"]["cursor"] = json!(requested);
+        let request = original(&case);
+        for (advance, valid) in [(16_383, true), (16_384, true), (16_385, false)] {
+            let offset = requested + advance;
+            let mut reply = case["reply"].clone();
+            reply["stdout"] = json!("x".repeat(advance.min(16_384)));
+            reply["cursor"] = if has_next {
+                json!(offset.to_string())
+            } else {
+                Value::Null
+            };
+            if has_progress {
+                reply["progress"]["resume_cursor"] = json!(offset);
+                reply["progress"]["available_bytes"] =
+                    json!(if has_next { 50_000 } else { offset });
+            }
+            let result = decode(&request, &reply);
+            if valid {
+                assert!(
+                    result.is_ok(),
+                    "{name}, next={has_next}, advance={advance}: {result:?}"
+                );
+            } else {
+                assert_eq!(
+                    result,
+                    Err(ProtocolError::MismatchedReceipt),
+                    "{name}, next={has_next}, advance={advance}"
+                );
+            }
+        }
+    }
+
+    let mut last_page = fixture("active");
+    last_page["request"]["cursor"] = json!(1_048_575);
+    last_page["reply"]["stdout"] = json!("x");
+    last_page["reply"]["progress"]["resume_cursor"] = json!(1_048_576);
+    last_page["reply"]["progress"]["available_bytes"] = json!(1_048_576);
+    assert!(decode(&original(&last_page), &last_page["reply"]).is_ok());
+}
