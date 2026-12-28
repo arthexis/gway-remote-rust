@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from execution_capability_oracle import ExecutionCapabilityOracleTest
 from legacy_receipt_oracle import LegacyReceiptOracleTest
 
 BASELINE = "0731157f7281f8be82d7766f3c5ebc1bc39cd50f"
