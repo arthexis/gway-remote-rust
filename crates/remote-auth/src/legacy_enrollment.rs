@@ -17,6 +17,9 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+mod ssh;
+pub use ssh::LegacySshTarget;
+
 const PIN_LIMIT: usize = 4_096;
 const INVENTORY_LIMIT: usize = 131_072;
 const MAX_AGE_SECONDS: i64 = 120;
@@ -92,6 +95,19 @@ fn read_json<T: serde::de::DeserializeOwned>(
     forbidden_mode: u32,
     limit: usize,
 ) -> Result<T, AuthError> {
+    let file = protected_file(path, owner, forbidden_mode, limit)?;
+    let bytes = read_bounded(file, limit)?;
+    // Derived DTOs reject duplicated relevant fields. Unrelated operational
+    // metadata is not an authority source and is deliberately ignored.
+    serde_json::from_slice(&bytes).map_err(unavailable)
+}
+
+fn protected_file(
+    path: &Path,
+    owner: u32,
+    forbidden_mode: u32,
+    limit: usize,
+) -> Result<fs::File, AuthError> {
     if !path.is_absolute() {
         return Err(AuthError::EnrollmentUnavailable);
     }
@@ -119,6 +135,10 @@ fn read_json<T: serde::de::DeserializeOwned>(
     {
         return Err(AuthError::EnrollmentUnavailable);
     }
+    Ok(file)
+}
+
+fn read_bounded(file: fs::File, limit: usize) -> Result<Vec<u8>, AuthError> {
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
@@ -126,9 +146,7 @@ fn read_json<T: serde::de::DeserializeOwned>(
     if bytes.len() > limit {
         return Err(AuthError::EnrollmentUnavailable);
     }
-    // Derived DTOs reject duplicated relevant fields. Unrelated operational
-    // metadata is not an authority source and is deliberately ignored.
-    serde_json::from_slice(&bytes).map_err(unavailable)
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]

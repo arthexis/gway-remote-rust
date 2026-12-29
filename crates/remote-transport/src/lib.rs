@@ -187,3 +187,8 @@ impl ReceivedFollowup {
         Ok((snapshot, self.reply))
     }
 }
+
+#[cfg(unix)]
+mod openssh;
+#[cfg(unix)]
+pub use openssh::OpenSshPlan;
