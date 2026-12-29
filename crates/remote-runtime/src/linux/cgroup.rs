@@ -239,6 +239,43 @@ impl CgroupTree {
     pub fn kill(&self) -> io::Result<()> {
         self.control("cgroup.kill", OFlags::WRONLY)?.write_all(b"1")
     }
+
+    /// Wait for this verified group to drain. A recovered supervisor has
+    /// no child wait status even when it observes the group becoming empty.
+    pub fn wait_empty(
+        &self,
+        deadline: Instant,
+        cancel: &Cancel,
+    ) -> io::Result<Option<StopRequest>> {
+        let mut events = self.control("cgroup.events", OFlags::RDONLY)?;
+        let mut stop_requested = None;
+        while populated(&mut events)? {
+            if stop_requested.is_some() {
+                let mut fds = [PollFd::new(&events, PollFlags::PRI)];
+                match poll(&mut fds, None) {
+                    Ok(_) | Err(Errno::INTR) => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let mut fds = [
+                PollFd::new(&events, PollFlags::PRI),
+                PollFd::new(&*cancel.0, PollFlags::IN),
+            ];
+            let timeout = Timespec::try_from(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| io::ErrorKind::InvalidInput)?;
+            let reason = match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => StopRequest::Deadline,
+                Ok(_) if fds[1].revents().contains(PollFlags::IN) => StopRequest::Cancellation,
+                Ok(_) | Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if populated(&mut events)? {
+                self.kill()?;
+                stop_requested = Some(reason);
+            }
+        }
+        Ok(stop_requested)
+    }
 }
 
 fn read_small(reader: impl Read) -> io::Result<String> {
@@ -305,33 +342,7 @@ impl SupervisedTree {
         self.child.identity()
     }
     pub fn wait(mut self, deadline: Instant, cancel: &Cancel) -> io::Result<ObservedExit> {
-        let mut events = self.tree.control("cgroup.events", OFlags::RDONLY)?;
-        let mut stop_requested = None;
-        while populated(&mut events)? {
-            if stop_requested.is_some() {
-                let mut fds = [PollFd::new(&events, PollFlags::PRI)];
-                match poll(&mut fds, None) {
-                    Ok(_) | Err(Errno::INTR) => continue,
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            let mut fds = [
-                PollFd::new(&events, PollFlags::PRI),
-                PollFd::new(&*cancel.0, PollFlags::IN),
-            ];
-            let timeout = Timespec::try_from(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| io::ErrorKind::InvalidInput)?;
-            let reason = match poll(&mut fds, Some(&timeout)) {
-                Ok(0) => StopRequest::Deadline,
-                Ok(_) if fds[1].revents().contains(PollFlags::IN) => StopRequest::Cancellation,
-                Ok(_) | Err(Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            };
-            if populated(&mut events)? {
-                self.tree.kill()?;
-                stop_requested = Some(reason);
-            }
-        }
+        let stop_requested = self.tree.wait_empty(deadline, cancel)?;
         let status = self.child.child.wait()?;
         self.child.reaped = true;
         self.finished = true;

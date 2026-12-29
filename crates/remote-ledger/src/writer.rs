@@ -476,4 +476,6 @@ const REMAINING_EVENTS: &str = "
 #[cfg(target_os = "linux")]
 mod native_linux;
 #[cfg(target_os = "linux")]
-pub use native_linux::{CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError};
+pub use native_linux::{
+    CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot,
+};

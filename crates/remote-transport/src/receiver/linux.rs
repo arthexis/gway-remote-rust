@@ -1,16 +1,15 @@
-//! Laboratory bridge for one direct Linux child. No shell construction or
-//! external service activation.
+//! Durable Linux execution for a trusted node-local receiver.
 use super::*;
 use remote_auth::{PinnedEndpoint, PrincipalId, RequestKind, RequestOwner};
 use remote_ledger::{
-    ClaimOutcome, DispatchEvidence, LedgerError, LedgerState, LinuxRecovery, LinuxRuntimeError,
-    RequestBinding, WorkerEvidence, WriterSession,
+    ClaimOutcome, CompletedLinuxExecution, DispatchEvidence, LedgerError, LedgerState,
+    LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot, RequestBinding, WorkerEvidence, WriterSession,
 };
 use remote_protocol::{
     ActiveState, CancelObservation, LEGACY_RUNTIME_SECONDS, OutputChunk, ProfileBinding,
     ResultObservation, ShellCommand, StartObservation, StartRejection,
 };
-use remote_runtime::linux::Cancel;
+use remote_runtime::linux::{Cancel, CgroupRoot};
 use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -29,9 +28,32 @@ struct State {
     shutting_down: bool,
 }
 
+#[derive(Clone)]
+enum Mode {
+    Direct,
+    Contained {
+        root: Arc<CgroupRoot>,
+        account: (u32, u32),
+    },
+}
+
+impl Mode {
+    fn recover(
+        &self,
+        writer: &mut WriterSession,
+        id: RequestId,
+        now: i64,
+    ) -> Result<LinuxRecovery, LinuxRuntimeError> {
+        match self {
+            Self::Direct => writer.recover_linux(id, now),
+            Self::Contained { root, .. } => writer.recover_linux_tree(root, id, now),
+        }
+    }
+}
+
 /// Keep this backend across calls in one trusted receiver process. The
-/// prepared-command callback must select authorized direct canary children
-/// with no descendants. It supplies a positive execution duration and
+/// prepared-command callback must select the authorized command and, in
+/// direct mode, restrict it to a child with no descendants. It supplies a positive execution duration and
 /// leaves cwd, environment and account settings under installation control.
 /// Stdio is discarded for this increment. No durable output is retained.
 pub struct LinuxCanaryBackend<F> {
@@ -39,6 +61,7 @@ pub struct LinuxCanaryBackend<F> {
     worker: Option<JoinHandle<()>>,
     endpoint: PinnedEndpoint,
     principal: PrincipalId,
+    mode: Mode,
     prepare: F,
 }
 
@@ -61,8 +84,66 @@ where
             worker: None,
             endpoint,
             principal,
+            mode: Mode::Direct,
             prepare,
         }
+    }
+
+    /// Construct inside the trusted broker with a protected cgroup root
+    /// and a dedicated ledger. The root and workload account are installation
+    /// configuration. They are never selected by an incoming request.
+    pub fn new_contained(
+        writer: WriterSession,
+        endpoint: PinnedEndpoint,
+        principal: PrincipalId,
+        root: CgroupRoot,
+        account: (u32, u32),
+        prepare: F,
+    ) -> Result<Self, DurableExecutionError> {
+        use DurableExecutionError::{Ledger, Runtime};
+        if account.0 == 0 || account.1 == 0 {
+            return Err(Runtime);
+        }
+        let slot = writer.linux_tree_slot(&root).map_err(Ledger)?;
+        let mut backend = Self::new(writer, endpoint, principal, prepare);
+        backend.mode = Mode::Contained {
+            root: Arc::new(root),
+            account,
+        };
+        if let LinuxTreeSlot::Active {
+            id,
+            group,
+            expires_at,
+            cancel_requested,
+        } = slot
+        {
+            let now = utc_now()?;
+            let remaining = u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0);
+            let deadline = Instant::now()
+                .checked_add(Duration::from_micros(remaining))
+                .ok_or(Runtime)?;
+            let cancel = Cancel::new().map_err(|_| Runtime)?;
+            if cancel_requested {
+                cancel.request().map_err(|_| Runtime)?;
+            }
+            let shared = Arc::clone(&backend.shared);
+            let mut state = shared.lock().map_err(|_| Runtime)?;
+            let group = Arc::new(group);
+            let recovery_group = Arc::clone(&group);
+            let stop = cancel.clone();
+            let worker = spawn_worker(&shared, &backend.mode, id, move || {
+                if recovery_group.wait_empty(deadline, &stop).is_err() {
+                    let _ = recovery_group.kill();
+                }
+                None
+            })
+            .inspect_err(|_| {
+                let _ = group.kill();
+            })?;
+            backend.worker = Some(worker);
+            state.active = Some(Active { id, cancel });
+        }
+        Ok(backend)
     }
 
     fn owner(&self, id: RequestId, profile: Option<ProfileBinding>) -> RequestOwner {
@@ -109,8 +190,10 @@ where
                 LedgerState::Dispatching | LedgerState::Dispatched | LedgerState::Uncertain => {
                     if state.active.as_ref().is_some_and(|job| job.id == id)
                         || matches!(
-                            state.writer.recover_linux(id, now).map_err(backend_error)?,
-                            LinuxRecovery::Active(_)
+                            self.mode
+                                .recover(&mut state.writer, id, now)
+                                .map_err(backend_error)?,
+                            LinuxRecovery::Active(_) | LinuxRecovery::ActiveTree(_)
                         )
                     {
                         Ok(accepted())
@@ -125,7 +208,14 @@ where
             profile.map_or(LEGACY_RUNTIME_SECONDS, ProfileBinding::runtime_seconds),
         ));
         let occupied = state.active.is_some()
-            || (profile.is_none() && state.writer.linux_slot_occupied().map_err(Ledger)?);
+            || (profile.is_none()
+                && match &self.mode {
+                    Mode::Direct => state.writer.linux_slot_occupied().map_err(Ledger)?,
+                    Mode::Contained { root, .. } => !matches!(
+                        state.writer.linux_tree_slot(root).map_err(Ledger)?,
+                        LinuxTreeSlot::Empty
+                    ),
+                });
         let prepared = if !occupied && profile.is_none() {
             (self.prepare)(request)
         } else {
@@ -136,8 +226,19 @@ where
             return Err(Runtime);
         }
         let cancel = Cancel::new().map_err(|_| Runtime)?;
+        let duration = prepared
+            .as_ref()
+            .map_or(maximum, |(_, duration)| (*duration).min(maximum));
         let now = utc_now()?;
-        let expires = now.checked_add(maximum.as_micros() as i64).ok_or(Runtime)?;
+        let admitted = Instant::now();
+        let persisted_duration = match self.mode {
+            Mode::Direct => maximum,
+            Mode::Contained { .. } => duration,
+        };
+        let micros = i64::try_from(persisted_duration.as_micros())
+            .map_err(|_| Runtime)?
+            .max(1);
+        let expires = now.checked_add(micros).ok_or(Runtime)?;
         let ClaimOutcome::Claimed(claim) = state
             .writer
             .reserve_and_claim(&binding, now, expires)
@@ -145,7 +246,7 @@ where
         else {
             return Err(Uncertain);
         };
-        let Some((mut command, duration)) = prepared else {
+        let Some((mut command, _)) = prepared else {
             let reason = if profile.is_some() {
                 StartRejection::CapacityOrAdmission
             } else {
@@ -157,39 +258,27 @@ where
                 .map_err(Ledger)?;
             return Ok(NodeObservation::Start(StartObservation::Rejected(reason)));
         };
-        let deadline = Instant::now() + duration.min(maximum);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let execution = state
-            .writer
-            .launch_linux(claim, &mut command, now)
-            .map_err(backend_error)?;
+        let deadline = match self.mode {
+            Mode::Direct => Instant::now(),
+            Mode::Contained { .. } => admitted,
+        } + duration;
+        let execution = match &self.mode {
+            Mode::Direct => {
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                state.writer.launch_linux(claim, &mut command, now)
+            }
+            Mode::Contained { root, account } => state
+                .writer
+                .launch_linux_tree(claim, root, &command, *account, now),
+        }
+        .map_err(backend_error)?;
         let stop = cancel.clone();
-        let worker_state = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("gway-direct-child".into())
-            .spawn(move || {
-                let exit = execution.wait(deadline, &stop);
-                if let Ok(mut state) = worker_state.lock() {
-                    if let Ok(now) = utc_now() {
-                        // Shutdown signals are local cleanup, not a legacy
-                        // cancellation observation. Keep the consumed claim.
-                        if !state.shutting_down
-                            && let Ok(completed) = exit
-                        {
-                            if completed.persist(&mut state.writer, now).is_err() {
-                                let _ = state.writer.recover_linux(id, now);
-                            }
-                        } else {
-                            let _ = state.writer.recover_linux(id, now);
-                        }
-                    }
-                    state.active = None;
-                }
-            })
-            .map_err(|_| Uncertain)?;
+        let worker = spawn_worker(&shared, &self.mode, id, move || {
+            execution.wait(deadline, &stop).ok()
+        })?;
         state.active = Some(Active { id, cancel });
         self.worker = Some(worker);
         Ok(accepted())
@@ -227,19 +316,31 @@ where
             && let Some(active) = state.active.as_ref().filter(|job| job.id == id)
         {
             if cancel {
-                active.cancel.request().map_err(|_| Uncertain)?;
+                let signal = active.cancel.clone();
+                if matches!(self.mode, Mode::Contained { .. }) {
+                    record_cancel(&mut state.writer, request, prior.binding())?;
+                }
+                signal.request().map_err(|_| Uncertain)?;
                 return Ok(NodeObservation::Cancel(CancelObservation::Requested));
             }
             return Ok(running());
         }
-        let recovery = state
-            .writer
-            .recover_linux(id, utc_now()?)
+        let recovery = self
+            .mode
+            .recover(&mut state.writer, id, utc_now()?)
             .map_err(backend_error)?;
         if cancel {
+            if let LinuxRecovery::ActiveTree(group) = recovery {
+                record_cancel(&mut state.writer, request, prior.binding())?;
+                group.kill().map_err(|_| Uncertain)?;
+                return Ok(NodeObservation::Cancel(CancelObservation::Requested));
+            }
             return Err(Uncertain);
         }
-        if matches!(recovery, LinuxRecovery::Active(_)) {
+        if matches!(
+            recovery,
+            LinuxRecovery::Active(_) | LinuxRecovery::ActiveTree(_)
+        ) {
             return Ok(running());
         }
         recovery
@@ -294,6 +395,50 @@ where
             )),
         }
     }
+}
+
+fn record_cancel(
+    writer: &mut WriterSession,
+    request: &LegacyRequest,
+    binding: &RequestBinding,
+) -> Result<(), DurableExecutionError> {
+    let observation = NodeObservation::Cancel(CancelObservation::Requested);
+    let frame =
+        NodeReply::encode_for(request, &observation).map_err(DurableExecutionError::Wire)?;
+    let reply = NodeReply::decode_for(request, &frame).map_err(DurableExecutionError::Wire)?;
+    writer
+        .reconcile_local(binding, &reply, utc_now()?)
+        .map_err(DurableExecutionError::Ledger)?;
+    Ok(())
+}
+
+fn spawn_worker(
+    shared: &Arc<Mutex<State>>,
+    mode: &Mode,
+    id: RequestId,
+    wait: impl FnOnce() -> Option<CompletedLinuxExecution> + Send + 'static,
+) -> Result<JoinHandle<()>, DurableExecutionError> {
+    let shared = Arc::clone(shared);
+    let mode = mode.clone();
+    thread::Builder::new()
+        .name("gway-linux-supervisor".into())
+        .spawn(move || {
+            let completion = wait();
+            if let Ok(mut state) = shared.lock() {
+                if let Ok(now) = utc_now() {
+                    // Local shutdown and recovered groups supply no new
+                    // terminal outcome for the original request.
+                    let stored = !state.shutting_down
+                        && completion
+                            .is_some_and(|exit| exit.persist(&mut state.writer, now).is_ok());
+                    if !stored {
+                        let _ = mode.recover(&mut state.writer, id, now);
+                    }
+                }
+                state.active = None;
+            }
+        })
+        .map_err(|_| DurableExecutionError::Uncertain)
 }
 
 fn backend_error(error: LinuxRuntimeError) -> DurableExecutionError {
