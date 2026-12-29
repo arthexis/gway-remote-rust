@@ -1,6 +1,7 @@
 //! Linux-only offline adapter for an authenticated custody handoff.
 use super::{IMAGE_BYTES, LedgerError, legacy_snapshot_report, offline};
 use fs2::FileExt;
+use remote_protocol::Sha256Digest;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -34,7 +35,7 @@ struct Manifest {
     cutoff: OffsetDateTime,
     backup_ref: String,
     bytes: u64,
-    digest: String,
+    digest: Sha256Digest,
 }
 
 impl Manifest {
@@ -61,7 +62,10 @@ impl Manifest {
             .filter(|n| (1..=IMAGE_BYTES).contains(n))
             .ok_or(RunnerError::Manifest)?;
         let backup_ref = lower_hex(&value["backup_ref"], 32)?;
-        let digest = lower_hex(&value["snapshot_sha256"], 64)?;
+        let digest = value["snapshot_sha256"]
+            .as_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or(RunnerError::Manifest)?;
         Ok(Self {
             cutoff,
             backup_ref,
@@ -151,7 +155,7 @@ fn validate_snapshot(path: &Path, manifest: &Manifest) -> Result<(), RunnerError
         read += count as u64;
         hash.update(&buffer[..count]);
     }
-    if read != n || format!("{:x}", hash.finalize()) != manifest.digest {
+    if read != n || Sha256Digest::from_bytes(hash.finalize().into()) != manifest.digest {
         return Err(RunnerError::Snapshot);
     }
     Ok(())

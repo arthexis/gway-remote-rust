@@ -42,7 +42,7 @@ fn snapshot(dir: &Path) -> (std::path::PathBuf, Manifest) {
     .unwrap();
     drop(db);
     let bytes = fs::read(&source).unwrap();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = Sha256Digest::from_bytes(Sha256::digest(&bytes).into());
     let metadata = json!({
         "version": 1,
         "source_schema": SCHEMA,
@@ -73,7 +73,7 @@ fn demand_audit_runner_commits_only_closed_output_and_reconciles_retry() {
     let json: Value = serde_json::from_str(&value).unwrap();
     assert_eq!(json["audit"]["reducibility"]["stop_candidate"], 1);
     assert!(!value.contains("private-argument"));
-    assert!(!value.contains(&manifest.digest));
+    assert!(!value.contains(&manifest.digest.to_string()));
     assert_eq!(fs::metadata(&result).unwrap().mode() & 0o077, 0);
     assert_eq!(fs::read(&source).unwrap(), bytes);
     let mut pending = OpenOptions::new()
@@ -136,7 +136,7 @@ fn demand_audit_runner_bad_window_hash_or_busy_never_publishes() {
         Err(RunnerError::Busy)
     );
     drop(directory);
-    manifest.digest = "0".repeat(64);
+    manifest.digest = Sha256Digest::from_bytes([0; 32]);
     assert_eq!(
         execute(&manifest, &source, &output.0, start, end),
         Err(RunnerError::Snapshot)
