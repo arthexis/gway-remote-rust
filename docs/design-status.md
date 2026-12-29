@@ -34,7 +34,7 @@ Base integrada en main: `308795180640d854342c26095a71e069c2a824cb`.
 ## Preview y límites de la evidencia
 
 [PR #19](https://github.com/arthexis/gway-remote-rust/pull/19) revisa el esquema
-9 desde el commit de implementación `ac00d388690331ea43f138375eb62e1f61941ec0`.
+9 desde el commit de implementación `5195b0ba6043da055ca371761f0b7c21f06d876c`.
 `node_exec` acepta `cwd` y `envs` como datos privados tipados. Sólo un
 contexto no vacío añade un sufijo JSON versionado al digest; omitir ambos
 campos o enviar sólo `envs={}` conserva la identidad histórica. La ruta
@@ -42,9 +42,12 @@ administrada existente es requisito para usar contexto. El esquema guarda
 `context_json` junto al comando privado. Las vistas sólo muestran
 `context_requested`; la lectura explícita comprueba owner y digest.
 
-El tipo conserva bytes y reconoce rutas absolutas. La orientación de la ruta
-y su validación en el sistema operativo pertenecen al contrato previo a
-lanzamiento. La ruta legacy y el claim actual rechazan un contexto no vacío.
+El tipo conserva el texto de la ruta absoluta y distingue `Posix` de
+`WindowsDrive`. Una ruta POSIX rechaza barras inversas, incluidos los prefijos
+mixtos de UNC/dispositivo. Una ruta Windows requiere unidad absoluta y
+admite ambos separadores internos. El runtime deberá comprobar que el estilo
+coincida con el sistema operativo destino y verificar el directorio antes
+del lanzamiento. La ruta legacy y el claim actual rechazan un contexto no vacío.
 SQL, apertura y lectura limitan esos IDs a reserva o vencimiento sin despacho.
 Consultar [los checks de la PR](https://github.com/arthexis/gway-remote-rust/pull/19/checks)
 para el head exacto de revisión.

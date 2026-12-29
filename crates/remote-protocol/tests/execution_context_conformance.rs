@@ -146,3 +146,52 @@ fn execution_context_limits_use_utf8_count_and_encoded_json_size() {
         Err(ProtocolError::InvalidEnvironment)
     );
 }
+
+#[test]
+fn mixed_unc_device_prefixes_and_posix_backslashes_are_rejected() {
+    for path in [
+        r"/\server\share\repo",
+        r"/\?\C:\repo",
+        r"/\.\C:\repo",
+        r"\/server/share/repo",
+        r"/fixture/dir\literal",
+    ] {
+        let options = json!({"cwd":path});
+        assert_eq!(
+            args(options.clone()),
+            Err(ProtocolError::InvalidWorkingDirectory),
+            "{path}"
+        );
+        assert_eq!(
+            ExecutionContext::decode_private(&serde_json::to_vec(&options).unwrap()),
+            Err(ProtocolError::InvalidWorkingDirectory),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn cwd_classifies_absolute_paths_and_preserves_their_exact_spelling() {
+    use remote_protocol::WorkingDirectoryStyle::{Posix, WindowsDrive};
+    for (path, style) in [
+        ("/", Posix),
+        ("/fixture/./dir/../leaf", Posix),
+        (r"D:\", WindowsDrive),
+        (r"c:/fixture\mixed/../leaf", WindowsDrive),
+        (r"C:\fixture/mixed\leaf", WindowsDrive),
+    ] {
+        let parsed = args(json!({"cwd":path})).unwrap();
+        let cwd = parsed.context().cwd().unwrap();
+        assert_eq!(cwd.style(), style);
+        assert_eq!(cwd.as_str().as_bytes(), path.as_bytes());
+        let stored = serde_json::to_vec(&parsed.context().canonical_value()).unwrap();
+        assert_eq!(
+            ExecutionContext::decode_private(&stored).unwrap().cwd(),
+            Some(cwd)
+        );
+        assert_eq!(
+            parsed.require_legacy_compatible(),
+            Err(ProtocolError::UnsupportedExecutionContext)
+        );
+    }
+}

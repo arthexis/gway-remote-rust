@@ -259,8 +259,11 @@ before the ledger can record an elevated dispatch.
 `cwd` is an optional absolute working directory. `envs` is an optional
 map of portable names and exact UTF-8 values. The decoder rejects invalid
 types, duplicate keys, case collisions, NUL and oversized data. It preserves
-path and value bytes; the target OS must verify path and environment
-semantics before any future launch. `pwd` is not an input field.
+path and value bytes. Path style is typed as `Posix` or `WindowsDrive`.
+POSIX rejects backslashes, including mixed UNC/device spellings. Absolute
+Windows drive paths retain either internal separator. The future runtime must
+match its OS to the path style and verify the actual directory and environment
+before launch. `pwd` is not an input field.
 
 Schema 9 adds `context_requested` to the binding and views and a private
 `context_json` column alongside the payload. Nonempty context is canonical

@@ -252,6 +252,8 @@ context-related field in the two views. `request_payloads.context_json`
 contains private canonical JSON for a nonempty context; empty context is NULL.
 The one-to-one payload relationship checks marker presence on insertion and
 at startup. Explicit private reads validate syntax, canonical bytes and
-binding digest. They do not authorize a launch. The current schema restricts
+binding digest, including revalidating the stored working-directory style.
+Canonical JSON stores the exact path spelling; its inferred style is derived
+on read and adds no digest field. A private lookup does not authorize launch. The current schema restricts
 contextual histories to reservation or expiry before dispatch. Schema 8
 remains the integrated baseline and is not upgraded in place by this preview.

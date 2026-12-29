@@ -255,3 +255,70 @@ fn contextual_history_rejects_restored_worker_evidence_and_version_eight() {
         Some(LedgerError::InvalidSchema)
     );
 }
+
+#[test]
+fn windows_style_round_trips_privately_and_exact_separators_affect_the_digest() {
+    use remote_protocol::WorkingDirectoryStyle;
+
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let original_path = r"d:/fixture\mixed/../leaf";
+    let input = args(json!({"cwd":original_path}));
+    let caller = ordinary_peer();
+    let binding = RequestBinding::authenticated_execution(&caller, &input, None).unwrap();
+    let other_input = args(json!({"cwd":r"d:\fixture\mixed\..\leaf"}));
+    let equivalent_spelling =
+        RequestBinding::authenticated_execution(&caller, &other_input, None).unwrap();
+    assert_ne!(
+        binding.payload_digest(),
+        equivalent_spelling.payload_digest()
+    );
+
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let snapshot = reserve(&mut ledger, &binding);
+    drop(ledger);
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    let private = reopened.private_payload(&caller, id(&binding)).unwrap();
+    let cwd = private.context().cwd().unwrap();
+    assert_eq!(cwd.style(), WorkingDirectoryStyle::WindowsDrive);
+    assert_eq!(cwd.as_str(), original_path);
+    assert_eq!(reopened.get(id(&binding)).unwrap(), Some(snapshot));
+    assert!(matches!(
+        reopened.claim(&binding, 120),
+        Err(LedgerError::ExecutionContextUnsupported)
+    ));
+}
+
+#[test]
+fn stored_mixed_device_path_is_rejected_even_with_its_old_digest() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let caller = ordinary_peer();
+    let args = args(json!({"cwd":r"C:\fixture"}));
+    let binding = RequestBinding::authenticated_execution(&caller, &args, None).unwrap();
+    let rid = id(&binding);
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    reserve(&mut ledger, &binding);
+    drop(ledger);
+
+    // The previous decoder accepted this spelling. Supply its matching
+    // digest so the test isolates ingress validation on the persisted path.
+    let db = Connection::open(&path).unwrap();
+    corrupt_fixture(
+        &db,
+        "request_payloads_no_update",
+        r#"UPDATE request_payloads SET context_json='{"cwd":"/\\?\\C:\\fixture"}'"#,
+    );
+    corrupt_fixture(
+        &db,
+        "requests_no_update",
+        "UPDATE requests SET payload_digest='068e15d68aa70901259a8ca1a8a22d29cffd2534cb9a2981572d421f893a6cf4'",
+    );
+    drop(db);
+
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    assert_eq!(
+        reopened.private_payload(&caller, rid),
+        Err(LedgerError::InvalidSchema)
+    );
+}
