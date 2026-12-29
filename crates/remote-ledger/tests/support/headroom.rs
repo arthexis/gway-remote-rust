@@ -9,7 +9,60 @@ use remote_ledger::{
 };
 use remote_protocol::{ShellCommand, StartRejection};
 use rusqlite::Connection;
-use std::fs;
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+
+// This fixture has already dropped its writer. An unrelated child in the
+// test process can still briefly retain a duplicated lease before exec.
+fn reopen_dropped_fixture_writer(
+    mut open: impl FnMut() -> Result<WriterSession, LedgerError>,
+) -> Result<WriterSession, LedgerError> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match open() {
+            Err(LedgerError::WriterBusy) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fixture_reopen_waits_for_a_duplicated_writer_lease_to_close() {
+    let dir = initial();
+    let path = dir.ledger();
+    let caps = budget(512 * 1024, 1024 * 1024);
+    let lease = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_file_name(".remote-ledger-writer.lock"))
+        .unwrap();
+    lease.try_lock().unwrap();
+    let mut inherited = Some(lease.try_clone().unwrap());
+    drop(lease);
+
+    let mut attempts = 0;
+    let writer = reopen_dropped_fixture_writer(|| {
+        attempts += 1;
+        let outcome = WriterSession::open_bounded(&path, RECORDS, caps);
+        if let Some(lease) = inherited.take() {
+            assert!(matches!(outcome, Err(LedgerError::WriterBusy)));
+            drop(lease);
+        }
+        outcome
+    })
+    .unwrap();
+    assert!(attempts >= 2);
+    assert!(matches!(
+        WriterSession::open_bounded(&path, RECORDS, caps),
+        Err(LedgerError::WriterBusy)
+    ));
+    drop(writer);
+}
 
 fn repack(dir: &Scratch, page: u32) {
     let db = Connection::open(dir.ledger()).unwrap();
@@ -180,7 +233,9 @@ fn interleaved_claims_drain_after_restart_with_mixed_payload_and_page_sizes() {
                 .unwrap();
         }
         drop(writer);
-        let mut writer = WriterSession::open_bounded(&path, RECORDS, caps).unwrap();
+        let mut writer =
+            reopen_dropped_fixture_writer(|| WriterSession::open_bounded(&path, RECORDS, caps))
+                .unwrap();
         let call = ordinary_peer();
         for (index, req) in jobs.iter().enumerate().rev() {
             let rid = id(req);
