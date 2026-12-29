@@ -99,6 +99,7 @@ fn persisted_identity_only_reattaches_to_matching_live_task() {
         ("pid", serde_json::json!(-1)),
         ("start_ticks", serde_json::json!(u64::MAX)),
         ("namespace_inode", serde_json::json!(u64::MAX)),
+        ("namespace_device", serde_json::json!(u64::MAX)),
     ] {
         let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         record[field] = bad;
@@ -110,4 +111,72 @@ fn persisted_identity_only_reattaches_to_matching_live_task() {
     drop(child);
     assert!(handle.exited().unwrap());
     assert!(restored.reattach(id).unwrap().is_none());
+}
+
+#[test]
+fn stale_identity_with_another_live_pid_does_not_reattach_or_stop_it() {
+    let first_id = RequestId::generate().unwrap();
+    let first = SupervisedChild::spawn(first_id, &mut sleep()).unwrap();
+    let mut stored = serde_json::to_value(first.identity()).unwrap();
+    let first_handle = first.identity().reattach(first_id).unwrap().unwrap();
+    drop(first);
+    assert!(first_handle.exited().unwrap());
+
+    // Linux procfs exposes start time in USER_HZ ticks. Leave a gap so the
+    // second child represents a distinct start even on a fast runner.
+    thread::sleep(Duration::from_millis(30));
+    let second_id = RequestId::generate().unwrap();
+    let second = SupervisedChild::spawn(second_id, &mut sleep()).unwrap();
+    let second_record = serde_json::to_value(second.identity()).unwrap();
+    assert_ne!(stored["start_ticks"], second_record["start_ticks"]);
+    stored["pid"] = second_record["pid"].clone();
+    let stale: ProcessIdentity = serde_json::from_value(stored).unwrap();
+    assert!(stale.reattach(first_id).unwrap().is_none());
+    assert!(
+        !second
+            .identity()
+            .reattach(second_id)
+            .unwrap()
+            .unwrap()
+            .exited()
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_waitable_exit_wins_over_pending_cancel_and_elapsed_deadline() {
+    let id = RequestId::generate().unwrap();
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "exit 23"]);
+    let child = SupervisedChild::spawn(id, &mut command).unwrap();
+    // A quick child can become waitable before reattachment.
+    if let Some(handle) = child.identity().reattach(id).unwrap() {
+        let latest = Instant::now() + Duration::from_secs(5);
+        while !handle.exited().unwrap() {
+            assert!(Instant::now() < latest, "synthetic child failed to exit");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let cancel = Cancel::new().unwrap();
+    cancel.request().unwrap();
+    let exit = child.wait(Instant::now(), &cancel).unwrap();
+    assert_eq!(exit.code, Some(23));
+    assert_eq!(exit.signal, None);
+    assert_eq!(exit.stop_requested, None);
+}
+
+#[test]
+fn spontaneous_signal_is_observed_without_a_supervisor_stop() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", r#"kill -TERM "$$""#]);
+    let child = SupervisedChild::spawn(RequestId::generate().unwrap(), &mut command).unwrap();
+    let exit = child
+        .wait(
+            Instant::now() + Duration::from_secs(5),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(exit.code, None);
+    assert_eq!(exit.signal, Some(15));
+    assert_eq!(exit.stop_requested, None);
 }

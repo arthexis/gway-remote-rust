@@ -150,10 +150,17 @@ and cancel against the Rust receiver with a synthetic job backend.
 Production forced-command configuration, worker durability, profile
 admission and actual process cancellation await service integration.
 
-## Durable receiver loopback (PR #30 preview)
+## Durable receiver loopback (integrated in #30)
 
 The pinned Python sender made 15 OpenSSH calls covering ordinary, v2 and
 v3 submissions, duplicates, results and cancellation. The local synthetic
 runtime counted three starts across separate receiver processes. This
 exercises persistent deduplication. Process restart, signalling and retention
 need a runtime with verifiable process identity.
+
+## Linux supervisor prerequisites (PR #31 preview)
+
+Use compatible pidfd and eventfd support, trusted procfs in the current
+PID namespace and exclusive responsibility for reaping the child. Before
+activation, add process-group or cgroup containment, bounded private
+output retention and service recovery for the existing durable claim.

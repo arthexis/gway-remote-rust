@@ -425,3 +425,10 @@ The expired wire form carries empty output and a null exit code. Reopening
 the ledger preserves both expiry and the internal code. A duplicate submit
 returns the prior acceptance without another start. The receiver regression
 exercises ordinary, runtime-only v2 and runtime-and-memory v3 requests.
+
+## Direct child evidence (PR #31 preview)
+
+A future runtime can persist the observed exit code or signal separately
+from the local stop request. Reattachment observes a live task. Durable
+claim binding, persistence of process evidence, recovery of exit status
+after restart and descendant cleanup require runtime integration.

@@ -329,10 +329,18 @@ It validates the encoded observation using the gateway reply decoder before
 writing any bytes. Backend errors and incompatible observations yield no
 receipt. The receiver introduces no durable storage schema.
 
-## Node-side durable state (PR #30 preview)
+## Node-side durable state (integrated in #30)
 
 The existing schema stores immutable identity, command and events.
 Reservation and claim commit atomically before the local start. A fault
 before commit can leave no identity. If acknowledgement persistence fails
 after invocation, the consumed claim survives and protects against replay.
 The process outcome must be recovered through the runtime.
+
+## Local process identity (PR #31 preview)
+
+The serializable record contains request ID, PID, boot ID, start ticks,
+and PID namespace device and inode. Node-owned storage must bind it to
+the original request. A fresh pidfd can observe a matching live task.
+A missing or mismatched task leaves the outcome unresolved. The record
+holds no wait status, output or authorization and is not in schema 9.
