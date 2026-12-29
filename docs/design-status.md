@@ -1,20 +1,19 @@
-# GWay Remote Rust — corte de diseño posterior a #17
+# GWay Remote Rust — corte de diseño posterior a #18
 
-Base integrada en main: `1e2cb6d560b100094c753e7f04e69a4a30ff073a`.
-[PR #17](https://github.com/arthexis/gway-remote-rust/pull/17),
-[CI de revisión 52423275991](https://github.com/arthexis/gway-remote-rust/actions/runs/52423275991):
-4/4 en verde (lint, Linux x64 y ARM64, Windows x64), 134 pruebas del workspace
-en Linux. [CI del commit integrado 52423790242](https://github.com/arthexis/gway-remote-rust/actions/runs/52423790242):
-4/4 en verde. Baseline Python: `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
+Base integrada en main: `308795180640d854342c26095a71e069c2a824cb`.
+[PR #18](https://github.com/arthexis/gway-remote-rust/pull/18) y
+[CI del commit integrado 52427437457](https://github.com/arthexis/gway-remote-rust/actions/runs/52427437457):
+4/4 en verde y 140 pruebas. Baseline Python:
+`0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
 
 - R0–R2d incorporan contratos tipados, codecs compatibles, política de autoridad,
   adaptadores Unix de lectura, enrollment y pins. El transporte aún debe
   verificar el peer real. Un tipo `AuthenticatedNodeCall` no sustituye ese paso.
-- R3a–R3c.2a más #16 y #17 consolidan reserva, claim de despacho único,
+- R3a–R3c.2a más #16–#18 consolidan reserva, claim de despacho único,
   reconciliación, recuperación por cursor y proyección histórica pura. El
-  esquema 7 está integrado y sin despliegue. Conserva el payload completo
+  esquema 8 está integrado y sin despliegue. Conserva el payload completo
   privado y su digest SHA-256. El acceso explícito comprueba identidad actual
   y digest. Consultas ordinarias y vistas públicas del modelo excluyen el texto.
 - `node_exec.become` es opcional y estrictamente booleano, con valor por defecto
@@ -27,24 +26,28 @@ en Linux. [CI del commit integrado 52423790242](https://github.com/arthexis/gway
   puede cumplir. V2 sigue siendo válido con 240 s/128 MiB. Esta comprobación
   no mide la capacidad disponible del nodo.
 
+- El esquema 8 añade `legacy_exit_code`, i32 opcional obtenido de resultados
+  terminales legados correlacionados. No inventa código histórico ni lo
+  borra por expiración. La intención elevada sólo puede quedar reservada o
+  vencida antes del despacho, con controles en SQL, apertura y lectura.
+
 ## Preview y límites de la evidencia
 
-[PR #18](https://github.com/arthexis/gway-remote-rust/pull/18) is the schema 8
-preview at implementation commit `7b30cff09fa0417d05f92113d8555f92ee51dde7`.
-It adds nullable `legacy_exit_code` to events and both nonmaterialized views.
-Only a correlated legacy terminal result can introduce an observed signed
-32-bit code in the Rust API. Missing code, cancellation status, expiry, and
-legacy import cannot invent or erase one; contradictory codes are rejected.
-Code availability is independent of terminal evidence rank. This field does
-not encode a termination reason, a verified process identity, or a future
-platform-native outcome. See the [PR checks](https://github.com/arthexis/gway-remote-rust/pull/18/checks)
-for the exact review head.
+[PR #19](https://github.com/arthexis/gway-remote-rust/pull/19) revisa el esquema
+9 desde el commit de implementación `ac00d388690331ea43f138375eb62e1f61941ec0`.
+`node_exec` acepta `cwd` y `envs` como datos privados tipados. Sólo un
+contexto no vacío añade un sufijo JSON versionado al digest; omitir ambos
+campos o enviar sólo `envs={}` conserva la identidad histórica. La ruta
+administrada existente es requisito para usar contexto. El esquema guarda
+`context_json` junto al comando privado. Las vistas sólo muestran
+`context_requested`; la lectura explícita comprueba owner y digest.
 
-En el esquema 8 en revisión, `become=true` sólo admite `reserved` y
-`expired_before_dispatch`. El trigger SQL, la verificación al reabrir y la
-lectura de estado aplican este límite. Una reserva elevada puede vencer sin
-claim; el vencimiento no aporta código de salida ni evidencia de ejecución.
-R4/R6 deberán acreditar elevación efectiva antes de ampliar este contrato.
+El tipo conserva bytes y reconoce rutas absolutas. La orientación de la ruta
+y su validación en el sistema operativo pertenecen al contrato previo a
+lanzamiento. La ruta legacy y el claim actual rechazan un contexto no vacío.
+SQL, apertura y lectura limitan esos IDs a reserva o vencimiento sin despacho.
+Consultar [los checks de la PR](https://github.com/arthexis/gway-remote-rust/pull/19/checks)
+para el head exacto de revisión.
 
 El ledger permite pruebas sintéticas de lifecycle y el proyector histórico
 conserva sólo evidencia aportada por su entrada validada. Falta el adaptador
@@ -64,13 +67,16 @@ Rust, SSH real ni corte de producción en este punto.
   legacy `standard` continues to mean 300 s, with 512 MiB in v3 or 128 MiB in
   v2. Never reinterpret the historical label or a stored digest. This
   vocabulary and negotiation are future design.
-- **Host control (evaluation only)**. Evaluate `node_control` for generic
-  systemd operations with a bounded verb and target contract, current
-  authority, ownership rules and outcome evidence. Provider-specific
-  lifecycle remains with the provider. Evaluate `node_py` through the same
-  executor, budgets and lifecycle. Refine the conservative unclassified
-  category before making a feature or ownership decision. Keep raw histories
-  and operational figures private.
+- **Operaciones genéricas en evaluación**. Priorizar consultas de sólo
+  lectura de systemd en `node_control`, con verbos tipados y ownership
+  explícito; las operaciones de proveedor tienen su propio contrato.
+  `node_py` reutilizaría ejecución, presupuesto y autoridad.
+  `node_sql` empezaría por un piloto SQLite parametrizado de sólo lectura,
+  limitado a bases registradas y resultados acotados.
+  `node_proxy` evaluaría encaminamiento a destinos registrados, verificables
+  y correlacionados con el request, con el mismo contrato y autoridad.
+  Evidencia privada podrá orientar el diseño; las cifras e historiales
+  permanecerán fuera del repo.
 - **Proceso y tiempo (R6/R7)**. El nodo verifica la identidad del proceso
   (Linux PID/boot/start o unidad/invocation y pidfd mientras viva; Windows
   handle/Job Object y PID/creación/sesión) antes de atribuir una señal o

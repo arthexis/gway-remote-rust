@@ -236,7 +236,7 @@ runtime evidence exist; the existing Python decoder is explicitly
 incompatible with true. No auth or sudoers changes. See data-model.md for
 canonical digest and compatibility details.
 
-## Legacy exit code (schema 8 preview, PR #18)
+## Legacy exit code (schema 8 integrated, PR #18)
 
 `legacy_exit_code` records an actual signed 32-bit code from a
 correlated terminal legacy result. Current and historical views expose it
@@ -248,8 +248,24 @@ not write. Event append groups status, evidence, cancel flag, code and origin
 in one typed observation. The platform-native outcome, verified process
 identity, and reasons such as deadline, cancellation and OOM are R6/R7 work.
 
-In schema 8 preview, `become_requested=true` can only be `reserved` or
+In schema 8, `become_requested=true` can only be `reserved` or
 `expired_before_dispatch`. SQL appends, startup validation and current
 lookup enforce this invariant. A reservation can expire at its deadline
 without a claim or worker code. R4/R6 peer and runtime evidence is required
 before the ledger can record an elevated dispatch.
+
+## Private execution context (schema 9 preview, PR #19)
+
+`cwd` is an optional absolute working directory. `envs` is an optional
+map of portable names and exact UTF-8 values. The decoder rejects invalid
+types, duplicate keys, case collisions, NUL and oversized data. It preserves
+path and value bytes; the target OS must verify path and environment
+semantics before any future launch. `pwd` is not an input field.
+
+Schema 9 adds `context_requested` to the binding and views and a private
+`context_json` column alongside the payload. Nonempty context is canonical
+JSON with a versioned digest suffix. Missing context and an empty environment
+alone have the same legacy digest. The private read rechecks the authenticated
+owner and the digest. Legacy request/receipt/claim paths do not support the
+typed context. SQL append, startup and current lookup restrict contextual
+requests to reserved or expired before dispatch. R4/R6 remain pending.
