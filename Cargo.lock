@@ -306,6 +306,7 @@ dependencies = [
  "remote-protocol",
  "remote-runtime",
  "rusqlite",
+ "rustix",
  "serde_json",
  "sha2",
  "time",

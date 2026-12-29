@@ -98,23 +98,28 @@ pins the artifact revision and digest and records both in its job receipt.
 
     gway-node-exec-demand-audit --custody MANIFEST SNAPSHOT PRIVATE_OUTPUT_DIR START_UTC END_UTC_EXCLUSIVE
 
-The job stages the standalone snapshot in a stable private directory. The
-runner checks its byte length and digest before and after the read and
-requires the manifest cutoff to cover the requested end date. The job
-provides one stable private output directory per backup, window and artifact.
-Every writer to that directory must obey the same Linux directory lock.
-No process outside the approved job may alter the staged paths. Read-only
-mounts and pinned path ownership belong to the deployment configuration.
+The job stages the standalone snapshot in a stable private directory.
+Custody must keep its bytes, pathname, inode and ancestor paths immutable
+through the entire analysis and publication. Use a read-only mount or
+equivalent enforced protection. The runner checks the source length and
+digest before and after the read, and requires the manifest cutoff to
+cover the requested end date. These checks cannot establish immutability
+across separate opens. The job provides one stable private output directory
+per backup, window and artifact. Every writer to it must obey the same
+Linux directory lock. The runner rejects source paths or inodes that
+alias either reserved output name before reading the snapshot.
 
 The runner writes nothing to stdout in custody mode. It syncs a private
-temporary file, renames it to `report.json` and syncs the directory. The
-report contains the closed audit JSON, the opaque backup reference and
-the verified cutoff. The input digest and command text stay in custody.
-On retry it removes its own incomplete staging file under the same lock,
-reconciles a byte-identical published report, and rejects conflicting
-output. A directory-sync failure can leave a complete visible file with
-an uncertain commit. The owner job must treat that attempt as failed
-until it is reconciled. Job registration and live execution remain pending.
+temporary file, renames it to `report.json` without replacement and syncs
+the locked directory. The report contains the closed audit JSON, the opaque
+backup reference and the verified cutoff. The input digest and command text
+stay in custody. A byte-identical published report can be reconciled on
+retry. Conflicting output fails closed. An existing `.report.pending` is
+never deleted by the runner. If its presence prevents staging, the
+custody operator must verify ownership and reconcile or clear it before
+retrying. A directory-sync failure can leave a complete visible file
+with an uncertain commit. The owner job treats that attempt as failed
+until reconciliation. Job registration and live execution remain pending.
 
 ## Coverage and cost
 

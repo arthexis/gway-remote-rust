@@ -2,12 +2,16 @@
 use super::{IMAGE_BYTES, LedgerError, legacy_snapshot_report, offline};
 use fs2::FileExt;
 use remote_protocol::Sha256Digest;
+use rustix::{
+    fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, openat, renameat_with, statat},
+    io::Errno,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
@@ -169,53 +173,134 @@ fn private_dir(path: &Path) -> Result<File, RunnerError> {
     if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
         return Err(RunnerError::Destination);
     }
-    File::open(path).map_err(|_| RunnerError::Destination)
+    let directory = File::open(path).map_err(|_| RunnerError::Destination)?;
+    if identity(&metadata) != identity(&directory.metadata().map_err(|_| RunnerError::Destination)?)
+    {
+        return Err(RunnerError::Destination);
+    }
+    Ok(directory)
 }
 
-fn private_file(path: &Path) -> Result<bool, RunnerError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0 => Ok(true),
-        Ok(_) => Err(RunnerError::Destination),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(RunnerError::Destination),
+fn identity(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn snapshot_separation(
+    snapshot: &Path,
+    destination: &Path,
+    handle: &File,
+) -> Result<(u64, u64), RunnerError> {
+    let canonical = snapshot.canonicalize().map_err(|_| RunnerError::Snapshot)?;
+    let source = identity(&fs::metadata(snapshot).map_err(|_| RunnerError::Snapshot)?);
+    for name in [PENDING, RESULT] {
+        if canonical == destination.join(name) {
+            return Err(RunnerError::Destination);
+        }
+        match statat(handle, name, AtFlags::empty()) {
+            Ok(meta) if (meta.st_dev, meta.st_ino) == source => {
+                return Err(RunnerError::Destination);
+            }
+            Ok(_) | Err(Errno::NOENT) => (),
+            Err(_) => return Err(RunnerError::Destination),
+        }
     }
+    Ok(source)
+}
+
+fn destination_matches(path: &Path, handle: &File) -> bool {
+    match (fs::symlink_metadata(path), handle.metadata()) {
+        (Ok(at_path), Ok(open)) => {
+            at_path.is_dir() && at_path.mode() & 0o077 == 0 && identity(&at_path) == identity(&open)
+        }
+        _ => false,
+    }
+}
+
+fn existing_report(handle: &File) -> Result<Option<File>, RunnerError> {
+    let meta = match statat(handle, RESULT, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(meta) => meta,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(RunnerError::Destination),
+    };
+    if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile
+        || meta.st_nlink != 1
+        || meta.st_mode & 0o077 != 0
+    {
+        return Err(RunnerError::Destination);
+    }
+    let file = File::from(
+        openat(
+            handle,
+            RESULT,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| RunnerError::Destination)?,
+    );
+    let opened = file.metadata().map_err(|_| RunnerError::Destination)?;
+    if identity(&opened) != (meta.st_dev, meta.st_ino)
+        || !opened.is_file()
+        || opened.nlink() != 1
+        || opened.mode() & 0o077 != 0
+    {
+        return Err(RunnerError::Destination);
+    }
+    Ok(Some(file))
 }
 
 fn publish(dir: &Path, handle: &File, bytes: &[u8]) -> Result<(), RunnerError> {
     if bytes.len() as u64 > REPORT_BYTES {
         return Err(RunnerError::Audit);
     }
-    let pending = dir.join(PENDING);
-    if private_file(&pending)? {
-        fs::remove_file(&pending).map_err(|_| RunnerError::Destination)?;
+    if !destination_matches(dir, handle) {
+        return Err(RunnerError::Destination);
     }
-    let result = dir.join(RESULT);
-    if private_file(&result)? {
-        let file = File::open(result).map_err(|_| RunnerError::Destination)?;
+    if let Some(file) = existing_report(handle)? {
         let prior = bounded_read(file, REPORT_BYTES).map_err(|_| RunnerError::Destination)?;
         if prior != bytes {
             return Err(RunnerError::Conflict);
         }
-        // The earlier file was synced before publication. Sync the
-        // directory again if the earlier commit outcome was uncertain.
-        return handle
-            .sync_all()
-            .map_err(|_| RunnerError::PublicationUncertain);
+    } else {
+        // A stale name does not establish ownership of its contents. Leave
+        // it in place and fail closed if staging cannot be created afresh.
+        let mut staged = File::from(
+            openat(
+                handle,
+                PENDING,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(|_| RunnerError::Destination)?,
+        );
+        staged
+            .write_all(bytes)
+            .and_then(|()| staged.sync_all())
+            .map_err(|_| RunnerError::Destination)?;
+        let stage = statat(handle, PENDING, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| RunnerError::Destination)?;
+        let opened = staged.metadata().map_err(|_| RunnerError::Destination)?;
+        if identity(&opened) != (stage.st_dev, stage.st_ino)
+            || stage.st_nlink != 1
+            || !destination_matches(dir, handle)
+        {
+            return Err(RunnerError::Destination);
+        }
+        renameat_with(handle, PENDING, handle, RESULT, RenameFlags::NOREPLACE).map_err(|err| {
+            if err == Errno::EXIST {
+                RunnerError::Conflict
+            } else {
+                RunnerError::PublicationUncertain
+            }
+        })?;
     }
-    let mut staged = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&pending)
-        .map_err(|_| RunnerError::Destination)?;
-    staged
-        .write_all(bytes)
-        .and_then(|()| staged.sync_all())
-        .map_err(|_| RunnerError::Destination)?;
-    fs::rename(pending, result).map_err(|_| RunnerError::PublicationUncertain)?;
+    // Also sync on a byte-identical retry of an uncertain commit.
     handle
         .sync_all()
-        .map_err(|_| RunnerError::PublicationUncertain)
+        .map_err(|_| RunnerError::PublicationUncertain)?;
+    if !destination_matches(dir, handle) {
+        return Err(RunnerError::PublicationUncertain);
+    }
+    Ok(())
 }
 
 fn execute(
@@ -234,6 +319,7 @@ fn execute(
     // Linux flock on the existing directory inode also serializes retries
     // and avoids a replaceable lock-file name.
     FileExt::try_lock_exclusive(&folder).map_err(|_| RunnerError::Busy)?;
+    let source = snapshot_separation(snapshot, destination, &folder)?;
     validate_snapshot(snapshot, manifest)?;
     let aggregate =
         legacy_snapshot_report(snapshot, start, end).map_err(|failure| match failure {
@@ -241,6 +327,9 @@ fn execute(
             _ => RunnerError::Snapshot,
         })?;
     validate_snapshot(snapshot, manifest)?;
+    if snapshot_separation(snapshot, destination, &folder)? != source {
+        return Err(RunnerError::Snapshot);
+    }
     let cutoff = manifest
         .cutoff
         .format(&Rfc3339)
