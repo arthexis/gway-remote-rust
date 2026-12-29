@@ -407,13 +407,16 @@ fn recovery_caps_page_size_and_rejects_a_selected_corrupt_row() {
     assert_eq!(last.next_after, None);
 
     drop(writer);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE requests SET payload_digest='invalid fixture' WHERE request_id=?1",
-            [requests[0].to_string()],
-        )
-        .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    super::corrupt_fixture(
+        &db,
+        "requests_no_update",
+        &format!(
+            "UPDATE requests SET payload_digest='invalid fixture' WHERE request_id='{}'",
+            requests[0]
+        ),
+    );
+    drop(db);
     let original = fs::read(&path).unwrap();
     let mut reopened = WriterSession::open_existing(&path, limit(257)).unwrap();
     assert_eq!(
@@ -525,26 +528,30 @@ fn recovery_rejects_an_unknown_state_on_the_page_after_a_cursor() {
     for request in &requests {
         writer.reserve(request, 100, 200).unwrap();
     }
-    drop(writer);
-
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("PRAGMA ignore_check_constraints=ON;")
-        .unwrap();
-    db.execute(
-        "UPDATE requests SET state='invalid_fixture_state' WHERE request_id=?1",
-        [id(&requests[2]).to_string()],
-    )
-    .unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+    super::corrupt_fixture(
+        &db,
+        "request_events_no_update",
+        &format!(
+            "UPDATE request_events SET state='invalid_fixture_state' WHERE request_id='{}'",
+            id(&requests[2])
+        ),
+    );
     drop(db);
     let original = fs::read(&path).unwrap();
 
-    let mut reopened = WriterSession::open_existing(&path, limit(3)).unwrap();
-    let first = reopened.recovery_page(None, limit(2), 130).unwrap();
+    let first = writer.recovery_page(None, limit(2), 130).unwrap();
     assert_eq!(first.entries.len(), 2);
     assert_eq!(first.next_after, Some(id(&requests[1])));
     assert_eq!(
-        reopened.recovery_page(first.next_after, limit(2), 130),
+        writer.recovery_page(first.next_after, limit(2), 130),
         Err(LedgerError::InvalidSchema)
+    );
+    drop(writer);
+    assert_eq!(
+        WriterSession::open_existing(&path, limit(3)).err(),
+        Some(LedgerError::InvalidSchema)
     );
     assert_eq!(fs::read(&path).unwrap(), original);
 }
