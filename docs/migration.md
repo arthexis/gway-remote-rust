@@ -171,3 +171,15 @@ The writer rejects schema 9 and preserves its contents. Moving an existing
 store to schema 10 requires an explicit migration. A version marker change
 alone cannot create the required schema or restore evidence. Production
 migration and rollback validation remain pending.
+
+
+## Node parity and next gates
+
+| Area | Evidence and remaining work |
+| --- | --- |
+| R6 Linux result | Schema 11 commits private stdout and stderr with the terminal evidence and retains up to 24 KiB of raw bytes per stream (#39). The hosted #42 SSH lab checks truncation, stable raw-byte cursors, exit-code preservation and reads after broker restart. Disabling new capture still permits authorized reads of previously retained output until expiry. Existing #39 tests cover foreign-principal denial, expiry, and preservation of the exit code under the logical storage cap. The deployed pilot keeps capture off. |
+| R6 Linux profiles | Python v2 Standard and Extended bind 300 s / 900 s with 128 MiB legacy memory. V3 binds 300 s / 512 MiB and 900 s / 1024 MiB. The runtime writes and reads back `memory.max` and `pids.max=32` before spawning its helper. The hosted delegated cgroup lab checks all four bindings, missing-controller refusal and the stop path with a shortened deadline. Receiver profiles remain gated. Before enabling them, bind and persist the profile, claim and verified group identity before release. Verify the effective limits of the ancestor hierarchy, allocated headroom and one-job admission across restart. The current unit has `MemoryMax=256M`, below both v3 ceilings. Add end-to-end tests for the profile deadline, task and memory pressure, and receipts that distinguish OOM evidence from the wait status. |
+| R6 command context | The pilot shells the enrolled command under a fixed non-root account with an empty environment and no inherited capabilities. The ledger can bind cwd, env and become (#17/#19). Receiver admission for those fields requires verified process context and the existing OS privilege boundary. |
+| R8 transfer and artifacts | The pilot already has a packaged artifact with reviewed identity. Generic node transfer still needs a content-size and offset contract, owner-bound handles, verified digests, atomic publish and TTL. Start with an isolated download/upload round trip that tests partial transfer, restart, tampered digest and expired access. |
+| R9 federation | Keep provider discovery outside Remote execution. Add a synthetic provider dynamically to the existing discovery path, prove its tools appear and disappear without rebuilding the gateway, and exercise identity rejection and bounded discovery time. |
+| R10 deployment | The isolated pilot packaging and official installation path are evidence for lifecycle work. Provider-owned deployment compatibility remains a separate gate, including reversible handoff and preserved receipts. |

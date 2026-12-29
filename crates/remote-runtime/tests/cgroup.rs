@@ -153,3 +153,85 @@ fn delegated_tree_rechecks_deadline_when_a_frozen_gate_is_read_late() {
     assert!(!observer.populated().unwrap());
     std::fs::remove_dir(group).unwrap();
 }
+
+#[test]
+fn delegated_tree_profiles_verify_memory_and_task_ceilings_before_release() {
+    use remote_protocol::ProfileBinding;
+    use std::fs;
+
+    let Some(path) = std::env::var_os("GWAY_TEST_CGROUP_ROOT").map(PathBuf::from) else {
+        eprintln!("delegated cgroup v2 fixture unavailable");
+        return;
+    };
+    let root = CgroupRoot::open(&path).unwrap();
+    let no_delegation = path.join("missing-controllers");
+    fs::create_dir(&no_delegation).unwrap();
+    let missing = CgroupRoot::open(&no_delegation).unwrap();
+    let id = RequestId::generate().unwrap();
+    let mut command = Command::new("/bin/sh");
+    command.args([
+        "-c",
+        "printf synthetic-out; printf synthetic-err >&2; exec /bin/sleep 20",
+    ]);
+    assert!(
+        missing
+            .stage_profiled(
+                id,
+                &command,
+                65534,
+                65534,
+                ProfileBinding::from_wire(300, 2, None).unwrap(),
+            )
+            .is_err()
+    );
+    assert!(!no_delegation.join(format!("gway-{id}")).exists());
+    fs::remove_dir(no_delegation).unwrap();
+
+    fs::write(path.join("cgroup.subtree_control"), "+memory +pids").unwrap();
+    for (seconds, version, memory, ceiling) in [
+        (300, 2, None, 134_217_728),
+        (900, 2, None, 134_217_728),
+        (300, 3, Some(536_870_912), 536_870_912),
+        (900, 3, Some(1_073_741_824), 1_073_741_824),
+    ] {
+        let id = RequestId::generate().unwrap();
+        let profile = ProfileBinding::from_wire(seconds, version, memory).unwrap();
+        let group = path.join(format!("gway-{id}"));
+        let staged = root
+            .stage_profiled(id, &command, 65534, 65534, profile)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(group.join("memory.max"))
+                .unwrap()
+                .trim()
+                .parse::<u64>()
+                .unwrap(),
+            ceiling
+        );
+        assert_eq!(
+            fs::read_to_string(group.join("pids.max")).unwrap().trim(),
+            "32"
+        );
+        let identity = serde_json::to_value(staged.identity()).unwrap();
+        let comm = format!("/proc/{}/comm", identity["pid"].as_u64().unwrap());
+        let worker = staged.release(now_micros() + 5_000_000).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fs::read_to_string(&comm).unwrap().trim() != "sleep" {
+            assert!(Instant::now() < deadline, "payload did not start");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // The shortened lab deadline exercises the real stop path without
+        // waiting 300 or 900 seconds. It does not alter the profile contract.
+        let (result, output) = worker
+            .wait_for_output(
+                Instant::now() + Duration::from_millis(500),
+                &Cancel::new().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(result.stop_requested, Some(StopRequest::Deadline));
+        let output = output.unwrap();
+        assert_eq!(output.stdout, b"synthetic-out");
+        assert_eq!(output.stderr, b"synthetic-err");
+        fs::remove_dir(group).unwrap();
+    }
+}

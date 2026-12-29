@@ -208,6 +208,51 @@ subprocess.run(["systemctl", "start", unit], check=True)
 wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
 assert call("result", ok, cursor=0) == result
 assert call("submit", ok, command=command)["status"] == "accepted"
+# Only the disposable service opts into capture. Exercise the same socket
+# peer UID and SSH path as above, with bounded durable cursor pages.
+broker_config = Path(f"/etc/{unit}/broker.json")
+def capture_enabled(enabled):
+    subprocess.run(["systemctl", "stop", unit], check=True)
+    details = json.loads(broker_config.read_text())
+    details["retain_output"] = enabled
+    broker_config.write_text(json.dumps(details))
+    subprocess.run(["systemctl", "start", unit], check=True)
+    wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
+
+capture_enabled(True)
+captured = "5" * 32
+payload = r"head -c 26000 /dev/zero | tr '\000' x; head -c 26000 /dev/zero | tr '\000' y >&2; exit 7"
+assert call("submit", captured, command=payload)["status"] == "accepted"
+first = wait_for(lambda: terminal(captured, "failed"))
+assert first["exit_code"] == 7 and first["cursor"] is not None and first["truncated"]
+assert call("result", captured, cursor=0) == first
+def all_output():
+    page = first
+    cursor = 0
+    stdout, stderr = [], []
+    for _ in range(16):
+        stdout.append(page["stdout"])
+        stderr.append(page["stderr"])
+        assert page["truncated"] and page["exit_code"] == 7
+        assert len(page["stdout"]) + len(page["stderr"]) <= 4096
+        next_cursor = page["cursor"]
+        if next_cursor is None:
+            return "".join(stdout), "".join(stderr)
+        # Node receipts serialize the offset as text. Result requests
+        # carry the same internal offset as an unsigned JSON number.
+        assert isinstance(next_cursor, str) and next_cursor.isascii() and next_cursor.isdecimal()
+        offset = int(next_cursor)
+        assert str(offset) == next_cursor and offset > cursor
+        cursor = offset
+        page = call("result", captured, cursor=cursor)
+    raise AssertionError("cursor did not terminate")
+
+expected = ("x" * (24 * 1024), "y" * (24 * 1024))
+assert all_output() == expected
+capture_enabled(False)
+assert call("result", captured, cursor=0) == first
+assert all_output() == expected
+print("retained private stdout/stderr: bounds, truncation, cursor replay and restart passed")
 print("systemd broker and pinned OpenSSH: peer UID, binding, receipt, cancellation, restart and isolated stop passed")
 PY
 if [ -n "$rust_client_test" ]; then
