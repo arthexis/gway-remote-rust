@@ -247,3 +247,9 @@ observations cannot clear it, conflicts fail, and identical observations do
 not write. Event append groups status, evidence, cancel flag, code and origin
 in one typed observation. The platform-native outcome, verified process
 identity, and reasons such as deadline, cancellation and OOM are R6/R7 work.
+
+In schema 8 preview, `become_requested=true` can only be `reserved` or
+`expired_before_dispatch`. SQL appends, startup validation and current
+lookup enforce this invariant. A reservation can expire at its deadline
+without a claim or worker code. R4/R6 peer and runtime evidence is required
+before the ledger can record an elevated dispatch.

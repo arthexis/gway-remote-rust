@@ -237,3 +237,10 @@ immutable, bounded (4 KiB UTF-8), FK-linked one-to-one and required at reservati
 and reopen. Raw text appears neither in binding equality nor Debug/receipts/
 views. A digest-only binding cannot reserve a new ID. Before a claim or
 explicit private diagnostic lookup, recompute the exact payload hash.
+
+### Elevation intent invariant (schema 8 preview)
+
+The only valid states for `become_requested=true` are `reserved` and
+`expired_before_dispatch`. SQL appends, opening validation and live lookup
+reject any other state. Expiry before claim records no exit code. A future
+contract must verify effective elevation before accepting worker evidence.

@@ -30,7 +30,7 @@ en Linux. [CI del commit integrado 52423790242](https://github.com/arthexis/gway
 ## Preview y límites de la evidencia
 
 [PR #18](https://github.com/arthexis/gway-remote-rust/pull/18) is the schema 8
-preview at implementation commit `9653072f2f90082faa73e68069f73e3b005b582b`.
+preview at implementation commit `7b30cff09fa0417d05f92113d8555f92ee51dde7`.
 It adds nullable `legacy_exit_code` to events and both nonmaterialized views.
 Only a correlated legacy terminal result can introduce an observed signed
 32-bit code in the Rust API. Missing code, cancellation status, expiry, and
@@ -39,6 +39,12 @@ Code availability is independent of terminal evidence rank. This field does
 not encode a termination reason, a verified process identity, or a future
 platform-native outcome. See the [PR checks](https://github.com/arthexis/gway-remote-rust/pull/18/checks)
 for the exact review head.
+
+En el esquema 8 en revisión, `become=true` sólo admite `reserved` y
+`expired_before_dispatch`. El trigger SQL, la verificación al reabrir y la
+lectura de estado aplican este límite. Una reserva elevada puede vencer sin
+claim; el vencimiento no aporta código de salida ni evidencia de ejecución.
+R4/R6 deberán acreditar elevación efectiva antes de ampliar este contrato.
 
 El ledger permite pruebas sintéticas de lifecycle y el proyector histórico
 conserva sólo evidencia aportada por su entrada validada. Falta el adaptador

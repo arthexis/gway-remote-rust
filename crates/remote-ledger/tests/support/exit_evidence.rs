@@ -2,8 +2,11 @@ use super::{
     ORDINARY, Scratch, claim, corrupt_fixture, fixture_binding, id, probe, reserve,
     worker_reconciliation::{active, cancel, ordinary_peer, reply, result},
 };
-use remote_ledger::{DispatchEvidence, Ledger, LedgerError, LedgerState, WorkerEvidence};
-use remote_protocol::{NodeReply, RequestId, TerminalState};
+use remote_ledger::{
+    ClaimOutcome, DispatchEvidence, Ledger, LedgerError, LedgerState, RequestBinding,
+    WorkerEvidence,
+};
+use remote_protocol::{NodeReply, RequestId, ShellCommand, TerminalState};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::fs;
@@ -202,4 +205,137 @@ fn sql_and_opening_reject_corrupt_exit_evidence() {
         );
         assert_eq!(fs::read(&path).unwrap(), before);
     }
+}
+
+fn elevated_binding() -> RequestBinding {
+    RequestBinding::execution_with_become(
+        fixture_binding(1, ORDINARY).owner().clone(),
+        &ShellCommand::new("synthetic-elevated-intent".into()).unwrap(),
+        None,
+        true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn sql_rejects_unproven_elevated_dispatch_and_worker_exit_evidence() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let binding = elevated_binding();
+    let reserved = reserve(&mut ledger, &binding);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+
+    for (state, evidence, origin, code) in [
+        ("dispatching", "none", "dispatch", None),
+        ("dispatched", "running", "worker", None),
+        ("uncertain", "none", "dispatch", None),
+        ("failed", "terminal_status", "worker", None),
+        ("succeeded", "terminal_result", "worker", Some(0)),
+    ] {
+        let err = db.execute(
+            "INSERT INTO request_events (request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin,legacy_exit_code)
+             VALUES (?1,2,?2,?3,0,120,?4,?5)",
+            rusqlite::params![id(&binding).to_string(), state, evidence, origin, code],
+        ).unwrap_err();
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{state}"
+        );
+    }
+    assert_eq!(ledger.get(id(&binding)).unwrap(), Some(reserved));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn corrupted_elevation_history_fails_closed_in_live_lookup_and_on_reopen() {
+    for (state, evidence, origin, code) in [
+        ("dispatched", "none", "dispatch", "NULL"),
+        ("succeeded", "terminal_result", "worker", "0"),
+    ] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let mut opened = Ledger::create_new(&path).unwrap();
+        let binding = elevated_binding();
+        let rid = id(&binding);
+        reserve(&mut opened, &binding);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;")
+            .unwrap();
+
+        // Restore the authoritative trigger DDL so only the history is corrupt.
+        corrupt_fixture(&db, "events_append", &format!(
+            "INSERT INTO request_events (request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin,legacy_exit_code)
+             VALUES ('{rid}',2,'{state}','{evidence}',0,120,'{origin}',{code})"
+        ));
+        drop(db);
+        let corrupt = fs::read(&path).unwrap();
+        assert_eq!(opened.get(rid), Err(LedgerError::InvalidSchema), "{state}");
+        assert_eq!(
+            opened.private_payload(&ordinary_peer(), rid),
+            Err(LedgerError::InvalidSchema)
+        );
+        drop(opened);
+        assert_eq!(
+            Ledger::open_existing(&path).err(),
+            Some(LedgerError::InvalidSchema),
+            "{state}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), corrupt);
+    }
+}
+
+#[test]
+fn elevated_intent_expires_at_deadline_without_claim_or_worker_evidence() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let binding = elevated_binding();
+    let rid = id(&binding);
+    let reserved = reserve(&mut ledger, &binding);
+    assert!(matches!(
+        ledger.claim(&binding, 199),
+        Err(LedgerError::ElevationUnsupported)
+    ));
+    assert_eq!(ledger.get(rid).unwrap(), Some(reserved));
+
+    let ClaimOutcome::Prior(expired) = ledger.claim(&binding, 200).unwrap() else {
+        panic!("elevated intent won a claim at its deadline");
+    };
+    assert_eq!(expired.state(), LedgerState::ExpiredBeforeDispatch);
+    assert_eq!(expired.worker_evidence(), WorkerEvidence::None);
+    assert_eq!(expired.legacy_exit_code(), None);
+    assert!(expired.binding().become_requested());
+    assert_eq!(expired.updated_at(), 200);
+    assert!(
+        matches!(ledger.claim(&binding, 210).unwrap(), ClaimOutcome::Prior(prior) if prior == expired)
+    );
+    drop(ledger);
+    let reopened = Ledger::open_existing(&path).unwrap();
+    assert_eq!(reopened.get(rid).unwrap(), Some(expired));
+
+    let db = probe(&path);
+    let mut stmt = db.prepare("SELECT state,origin,legacy_exit_code FROM request_history WHERE request_id=?1 ORDER BY event_no").unwrap();
+    let history = stmt
+        .query_map([rid.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i32>>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        history,
+        [
+            ("reserved".into(), "reservation".into(), None),
+            ("expired_before_dispatch".into(), "dispatch".into(), None),
+        ]
+    );
 }
