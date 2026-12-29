@@ -527,3 +527,38 @@ fn slot_keeps_unknown_identity_and_releases_stale_pid_without_signalling() {
         assert!(other.identity().reattach(request).unwrap().is_some());
     }
 }
+
+#[test]
+fn delegated_tree_claim_expiry_precedes_staging_and_release() {
+    use remote_runtime::linux::CgroupRoot;
+    let Some(directory) = std::env::var_os("GWAY_TEST_CGROUP_ROOT").map(std::path::PathBuf::from)
+    else {
+        eprintln!("delegated cgroup v2 fixture unavailable");
+        return;
+    };
+    let root = CgroupRoot::open(&directory).unwrap();
+    let scratch = Scratch::new();
+    let binding = fixture_binding(1, ORDINARY);
+    let request = id(&binding);
+    let mut writer = WriterSession::create_new(&scratch.ledger(), 16.try_into().unwrap()).unwrap();
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    assert!(matches!(
+        writer.launch_linux_tree(
+            claim,
+            &root,
+            &Command::new("/bin/true"),
+            (65534, 65534),
+            200
+        ),
+        Err(remote_ledger::LinuxRuntimeError::Ledger(
+            LedgerError::InvalidTransition
+        ))
+    ));
+    assert!(!directory.join(format!("gway-{request}")).exists());
+    assert!(matches!(
+        writer.reserve_and_claim(&binding, 201, 301).unwrap(),
+        ClaimOutcome::Prior(_)
+    ));
+}

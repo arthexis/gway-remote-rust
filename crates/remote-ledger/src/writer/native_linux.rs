@@ -2,7 +2,8 @@
 use super::*;
 use remote_protocol::OutputChunk;
 use remote_runtime::linux::{
-    Cancel, ObservedExit, ProcessHandle, ProcessIdentity, StopRequest, SupervisedChild,
+    Cancel, CgroupRoot, CgroupTree, ObservedExit, ProcessHandle, ProcessIdentity, StopRequest,
+    SupervisedChild, SupervisedTree,
 };
 use std::{process::Command, time::Instant};
 
@@ -18,8 +19,13 @@ impl From<LedgerError> for LinuxRuntimeError {
 }
 
 pub struct LinuxExecution {
-    child: SupervisedChild,
+    child: Running,
     claim: DispatchClaim,
+}
+
+enum Running {
+    Direct(SupervisedChild),
+    Tree(SupervisedTree),
 }
 
 pub struct CompletedLinuxExecution {
@@ -30,6 +36,11 @@ pub struct CompletedLinuxExecution {
 
 pub enum LinuxRecovery {
     Active(ProcessHandle),
+    ActiveTree(CgroupTree),
+    TreeExited {
+        state: TerminalState,
+        evidence: ObservedExit,
+    },
     Exited(ObservedExit),
     Expired {
         state: TerminalState,
@@ -42,7 +53,8 @@ impl LinuxRecovery {
     /// Correlated status for the request ID passed to recover_linux.
     pub fn receipt(&self) -> Option<ResultObservation> {
         match self {
-            Self::Exited(exit) => Some(exit_receipt(*exit)),
+            Self::Exited(exit) => Some(exit_receipt(exit_state(*exit, false), *exit)),
+            Self::TreeExited { state, evidence } => Some(exit_receipt(*state, *evidence)),
             Self::Expired { state, .. } => Some(ResultObservation::Expired { state: *state }),
             _ => None,
         }
@@ -101,22 +113,66 @@ impl WriterSession {
                 return Err(LinuxRuntimeError::Process);
             }
         };
-        let identity = serde_json::to_string(&child.identity()).map_err(storage)?;
+        self.record_linux_identity(&claim, child.identity(), now)?;
+        Ok(LinuxExecution {
+            child: Running::Direct(child),
+            claim,
+        })
+    }
+
+    /// Consume a node claim and place its gated helper in a fresh cgroup.
+    /// The command is released only after its group identity commits.
+    pub fn launch_linux_tree(
+        &mut self,
+        claim: DispatchClaim,
+        root: &CgroupRoot,
+        command: &Command,
+        account: (u32, u32),
+        now: i64,
+    ) -> Result<LinuxExecution, LinuxRuntimeError> {
+        let row = bound_row(&self.ledger.db, self.ledger.identity, &claim)?;
+        if row.state != LedgerState::Dispatching || now < row.created_at || now >= row.expires_at {
+            return Err(LedgerError::InvalidTransition.into());
+        }
+        let id = claim.binding.owner.request_id();
+        let staged = match root.stage(id, command, account.0, account.1) {
+            Ok(staged) => staged,
+            Err(_) => {
+                self.record_dispatch(claim, DispatchEvidence::Uncertain, now)?;
+                return Err(LinuxRuntimeError::Process);
+            }
+        };
+        self.record_linux_identity(&claim, staged.identity(), now)?;
+        let child = staged.release().map_err(|_| LinuxRuntimeError::Process)?;
+        Ok(LinuxExecution {
+            child: Running::Tree(child),
+            claim,
+        })
+    }
+
+    fn record_linux_identity(
+        &mut self,
+        claim: &DispatchClaim,
+        identity: ProcessIdentity,
+        now: i64,
+    ) -> Result<(), LedgerError> {
         let tx = self
             .ledger
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let mut row = bound_row(&tx, self.ledger.identity, &claim)?;
+        let mut row = bound_row(&tx, self.ledger.identity, claim)?;
         transition(&tx, &mut row, LedgerState::Dispatched, now)?;
         tx.execute(
             "INSERT INTO linux_process_evidence(request_id,event_no,identity_json)
              SELECT request_id,event_no,?2 FROM request_current WHERE request_id=?1",
-            params![id.to_string(), identity],
+            params![
+                identity.request_id().to_string(),
+                serde_json::to_string(&identity).map_err(storage)?
+            ],
         )
         .map_err(storage)?;
-        tx.commit().map_err(storage)?;
-        Ok(LinuxExecution { child, claim })
+        tx.commit().map_err(storage)
     }
 
     /// Call under the node writer lease after the old supervisor is gone.
@@ -126,22 +182,61 @@ impl WriterSession {
         id: RequestId,
         now: i64,
     ) -> Result<LinuxRecovery, LinuxRuntimeError> {
+        self.recover_linux_inner(id, now, None)
+    }
+
+    /// Recover a tree by its protected cgroup identity, even if the leader
+    /// has exited. An overdue verified group is stopped before returning.
+    pub fn recover_linux_tree(
+        &mut self,
+        root: &CgroupRoot,
+        id: RequestId,
+        now: i64,
+    ) -> Result<LinuxRecovery, LinuxRuntimeError> {
+        self.recover_linux_inner(id, now, Some(root))
+    }
+
+    fn recover_linux_inner(
+        &mut self,
+        id: RequestId,
+        now: i64,
+        root: Option<&CgroupRoot>,
+    ) -> Result<LinuxRecovery, LinuxRuntimeError> {
         let tx = self
             .ledger
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let mut row = lookup(&tx, id)?.ok_or(LedgerError::UnknownRequest)?;
+        let identity = stored_identity(&tx, id)?;
+        let tree = identity.and_then(ProcessIdentity::tree);
         let exit = stored_exit(&tx, id)?;
         if let Some(exit) = exit
-            && (row.state != LedgerState::Terminal(exit_state(exit))
+            && (row.state != LedgerState::Terminal(exit_state(exit, tree.is_some()))
                 || row.legacy_exit_code != exit.code)
         {
             return Err(LedgerError::InvalidSchema.into());
         }
+        if exit.is_none()
+            && let Some(tree) = tree
+            && let Some(root) = root
+        {
+            // Losing the path or its identity is uncertainty. Never signal
+            // an alternate group or fall back to a bare PID.
+            if let Ok(group) = root.reopen(tree, id)
+                && let Ok(true) = group.populated()
+            {
+                if now >= row.expires_at {
+                    group.kill().map_err(|_| LinuxRuntimeError::Process)?;
+                }
+                if row.worker_evidence != WorkerEvidence::TerminalExpired {
+                    return Ok(LinuxRecovery::ActiveTree(group));
+                }
+            }
+        }
         if row.worker_evidence == WorkerEvidence::TerminalExpired
             && let LedgerState::Terminal(state) = row.state
-            && (exit.is_some() || stored_identity(&tx, id)?.is_some())
+            && (exit.is_some() || identity.is_some())
         {
             return Ok(LinuxRecovery::Expired {
                 state,
@@ -149,7 +244,14 @@ impl WriterSession {
             });
         }
         if let Some(exit) = exit {
-            return Ok(LinuxRecovery::Exited(exit));
+            return Ok(if tree.is_some() {
+                LinuxRecovery::TreeExited {
+                    state: exit_state(exit, true),
+                    evidence: exit,
+                }
+            } else {
+                LinuxRecovery::Exited(exit)
+            });
         }
         if !matches!(
             row.state,
@@ -158,7 +260,7 @@ impl WriterSession {
         {
             return Err(LedgerError::InvalidTransition.into());
         }
-        if let Some(identity) = stored_identity(&tx, id)?
+        if let Some(identity) = identity
             && let Ok(Some(handle)) = identity.reattach(id)
         {
             return Ok(LinuxRecovery::Active(handle));
@@ -173,7 +275,10 @@ impl WriterSession {
 
 impl LinuxExecution {
     pub fn identity(&self) -> ProcessIdentity {
-        self.child.identity()
+        match &self.child {
+            Running::Direct(child) => child.identity(),
+            Running::Tree(child) => child.identity(),
+        }
     }
 
     /// Wait outside the writer borrow. A lost completion leaves the
@@ -183,11 +288,12 @@ impl LinuxExecution {
         deadline: Instant,
         cancel: &Cancel,
     ) -> Result<CompletedLinuxExecution, LinuxRuntimeError> {
-        let identity = self.child.identity();
-        let exit = self
-            .child
-            .wait(deadline, cancel)
-            .map_err(|_| LinuxRuntimeError::Process)?;
+        let identity = self.identity();
+        let exit = match self.child {
+            Running::Direct(child) => child.wait(deadline, cancel),
+            Running::Tree(child) => child.wait(deadline, cancel),
+        }
+        .map_err(|_| LinuxRuntimeError::Process)?;
         Ok(CompletedLinuxExecution {
             claim: self.claim,
             identity,
@@ -211,7 +317,7 @@ impl CompletedLinuxExecution {
             .map_err(storage)?;
         let mut row = bound_row(&tx, writer.ledger.identity, &self.claim)?;
         let id = self.claim.binding.owner.request_id();
-        let state = exit_state(self.exit);
+        let state = exit_state(self.exit, self.identity.tree().is_some());
         let expired = row.worker_evidence == WorkerEvidence::TerminalExpired;
         let expected_state = if expired {
             row.state == LedgerState::Terminal(state)
@@ -259,14 +365,14 @@ impl CompletedLinuxExecution {
         Ok(if expired {
             ResultObservation::Expired { state }
         } else {
-            exit_receipt(self.exit)
+            exit_receipt(state, self.exit)
         })
     }
 }
 
-fn exit_receipt(exit: ObservedExit) -> ResultObservation {
+fn exit_receipt(state: TerminalState, exit: ObservedExit) -> ResultObservation {
     ResultObservation::Terminal {
-        state: exit_state(exit),
+        state,
         exit_code: exit.code,
         output: OutputChunk::new(String::new(), String::new(), true, None),
         started_at: None,
@@ -320,7 +426,14 @@ fn stored_exit(db: &Connection, id: RequestId) -> Result<Option<ObservedExit>, L
     .transpose()
 }
 
-fn exit_state(exit: ObservedExit) -> TerminalState {
+fn exit_state(exit: ObservedExit, tree: bool) -> TerminalState {
+    if tree {
+        match exit.stop_requested {
+            Some(StopRequest::Cancellation) => return TerminalState::Cancelled,
+            Some(StopRequest::Deadline) => return TerminalState::TimedOut,
+            None => {}
+        }
+    }
     match (exit.code, exit.signal, exit.stop_requested) {
         (Some(0), None, _) => TerminalState::Succeeded,
         (None, Some(9), Some(StopRequest::Cancellation)) => TerminalState::Cancelled,

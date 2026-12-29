@@ -227,3 +227,35 @@ occupies the slot, including when its result receipt has expired. An absent
 task or a different start time releases the slot without signalling that
 PID. A claim without a process identity or an inconclusive probe keeps
 admission closed pending reconciliation.
+
+## Explicit Linux cgroup v2 containment
+
+The node ledger exposes a contained launch for a dedicated root-owned
+cgroup v2 subtree. An installed privileged broker creates one new domain
+cgroup per request. The workload account is non-root and has no migration
+write access in the hierarchy. A fixed helper blocks on a pipe before
+executing the workload. The broker moves that unreaped helper into the
+group and commits its process and cgroup identity under the consumed
+claim before opening the gate. The helper clears supplementary groups
+and capabilities and sets no-new-privileges before exec. This first
+adapter accepts an absolute program and arguments with a clean
+environment and no custom working directory.
+
+The supervisor waits for the whole cgroup to become empty, including
+when its leader has already exited. It uses the kernel cgroup.kill
+operation for cancellation and deadline, including concurrent forks.
+The ledger retains the actual leader wait status and the whole-tree stop
+request separately. Recovery validates the boot, root, group inode and
+request before observing or stopping a group. It can stop an overdue
+verified group. A missing or replaced group leaves an unresolved claim.
+An empty recovered group supplies no wait status and cannot authorize
+relaunch. The installation must keep group names exclusive and retain
+their directories until durable evidence has been reconciled.
+
+The direct-child canary remains a separate laboratory path. Wiring this
+backend into the receiver requires protected installation configuration
+for the broker, workload account and subtree. Output retention and
+profile enforcement are separate. The ordinary CI suite verifies the
+fail-closed path. Run the kernel tree and ledger fixtures with
+`GWAY_TEST_CGROUP_ROOT` set to a dedicated, disposable root-controlled
+cgroup v2 subtree. A configured but unusable fixture fails the tests.
