@@ -132,7 +132,7 @@ test -S "$runtime/requests.sock"
 /usr/sbin/sshd -t -f "$scratch/sshd_config"
 /usr/sbin/sshd -D -e -f "$scratch/sshd_config" 2>"$scratch/sshd.log" &
 sshd_pid=$!
-python3 - "$scratch" "$unit" "$ssh_user" "$workload_user" "$port" "$listen_address" <<'PY'
+python3 - "$scratch" "$unit" "$ssh_user" "$workload_user" "$port" "$listen_address" "${GWAY_CI_REAL_PROFILE_SECONDS:-}" <<'PY'
 import json
 from pathlib import Path
 import socket
@@ -140,7 +140,7 @@ import subprocess
 import sys
 import time
 
-scratch, unit, login, workload, port, address = sys.argv[1:]
+scratch, unit, login, workload, port, address = sys.argv[1:7]
 node = "gway-987654321"
 remote = ["ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
           "-oStrictHostKeyChecking=yes", f"-oUserKnownHostsFile={scratch}/known_hosts",
@@ -254,6 +254,8 @@ assert call("result", captured, cursor=0) == first
 assert all_output() == expected
 print("retained private stdout/stderr: bounds, truncation, cursor replay and restart passed")
 print("systemd broker and pinned OpenSSH: peer UID, binding, receipt, cancellation, restart and isolated stop passed")
+legacy_receipt = call("result", ok, cursor=0)
+
 # Use a separate fresh ledger only inside this disposable CI service.
 # Stop the legacy fixture before moving its private ledger aside.
 import sqlite3
@@ -359,6 +361,65 @@ with sqlite3.connect(ledger_path.as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT expires_at-created_at FROM request_current WHERE request_id=?", (identifier,)).fetchone()[0] == seconds * 1_000_000
 print("profile broker: v2/v3 SSH receipts, budgets, restart, pressure, cancellation and single-job admission passed")
 
+# The regular CI remains short. The dedicated hosted workflow opts into
+# one whole profile lease per disposable VM.
+real_seconds = sys.argv[7]
+if real_seconds:
+    assert real_seconds in {"300", "900"}
+    seconds = int(real_seconds)
+    name = "standard" if seconds == 300 else "extended"
+    binding = dict(profile_version=2, runtime_seconds=seconds)
+    expected_memory = 134217728
+    if seconds == 900:
+        expected_memory = 1073741824
+        binding.update(profile_version=3, memory_max_bytes=expected_memory)
+    identifier = "ab" * 16
+    service_group = Path(f"/sys/fs/cgroup/system.slice/{unit}.service")
+    assert (service_group / "memory.max").read_text().strip() == str(2 * 1024**3)
+    assert (service_group / "memory.swap.max").read_text().strip() == "0"
+    assert not (service_group / "cgroup.procs").read_text().strip()
+    assert (service_group / "broker" / "cgroup.procs").read_text().strip()
+    assert {"memory", "pids"} <= set((service_group / "cgroup.subtree_control").read_text().split())
+    start = time.monotonic()
+    accepted = call("submit_profile", identifier, profile=name,
+                    command=f"printf deadline-marker; exec /bin/sleep {seconds + 120}", **binding)
+    assert accepted["status"] == "accepted"
+    group = service_group / f"gway-{identifier}"
+    assert (group / "memory.max").read_text().strip() == str(expected_memory)
+    assert (group / "pids.max").read_text().strip() == "32"
+    while True:
+        observation = call("result_profile", identifier, cursor=0, **binding)
+        elapsed = time.monotonic() - start
+        assert elapsed < seconds + 45, (elapsed, observation["status"])
+        if observation["status"] == "timed_out":
+            assert elapsed >= seconds, elapsed
+            assert observation["exit_code"] is None and observation["stdout"] == "deadline-marker"
+            break
+        assert observation["status"] in {"queued", "running"}, observation
+        time.sleep(2)
+    assert "populated 0" in (group / "cgroup.events").read_text().splitlines()
+
+    def deadline_receipt(database):
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+            assert db.execute("PRAGMA user_version").fetchone()[0] == 13
+            event = db.execute(
+                "SELECT c.state,c.expires_at-c.created_at,c.updated_at-c.created_at,"
+                "e.exit_code,e.signal,e.stop_request,r.oom_kills,r.task_limit_hits "
+                "FROM request_current c JOIN linux_resource_evidence r ON r.request_id=c.request_id "
+                "JOIN linux_process_evidence e "
+                "ON e.request_id=r.request_id AND e.event_no=r.event_no WHERE c.request_id=?",
+                (identifier,),
+            ).fetchone()
+        assert event is not None
+        state, lease, duration, code, signal, stop, oom, tasks = event
+        assert state == "timed_out" and lease == seconds * 1000000, event
+        assert duration >= lease - 500000 and duration < (seconds + 45) * 1000000, event
+        assert (code, signal, stop, oom, tasks) == (None, 9, "deadline", 0, 0), event
+        return event
+
+    deadline_before_rollback = deadline_receipt(ledger_path)
+    print(f"real profile deadline: v{binding['profile_version']} {seconds}s, elapsed={elapsed:.2f}s", flush=True)
+
 # Restore the original fixture before the existing Rust-client compatibility check.
 subprocess.run(["systemctl", "stop", unit], check=True)
 ledger_path.rename(ledger_path.with_name("profile-fixture.sqlite"))
@@ -369,6 +430,11 @@ dropin.unlink()
 subprocess.run(["systemctl", "daemon-reload"], check=True)
 subprocess.run(["systemctl", "start", unit], check=True)
 wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
+
+if real_seconds:
+    assert call("result", ok, cursor=0) == legacy_receipt
+    assert deadline_receipt(ledger_path.with_name("profile-fixture.sqlite")) == deadline_before_rollback
+    print("rollback: legacy service receipt and archived schema-13 deadline receipt preserved", flush=True)
 
 PY
 if [ -n "$rust_client_test" ]; then
