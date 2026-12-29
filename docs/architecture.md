@@ -169,3 +169,23 @@ claim in a single transaction before invoking the local runtime. The
 installation supplies the writer lease and the stable principal namespace
 for the authenticated peer. The runtime owns actual process identity,
 signalling and output retention.
+
+## Linux direct child supervision
+
+`remote-runtime` pairs the request ID with the observed PID, boot ID,
+start ticks and PID namespace identity. When restoring a trusted record,
+it opens a new pidfd, compares all identity fields and checks that the
+task is still live. A missing or mismatched identity leaves the outcome
+unresolved. Reattachment provides a handle for observation only.
+
+The owned child waits on pidfd, a local eventfd and the execution deadline.
+Cancellation and deadline can request SIGKILL through the verified pidfd.
+Exit code and signal come from the actual child status. The stop
+request is carried as separate evidence. This primitive handles one
+direct child. Containment of descendants requires integration with a
+cgroup or other supervisor before serving shell jobs.
+
+The caller supplies an authorized command with its selected cwd,
+environment, privileges and stream routing. The runtime preserves those
+settings. Integration still needs to persist identity and outcome through
+the node ledger and retain private output under the existing bounds.
