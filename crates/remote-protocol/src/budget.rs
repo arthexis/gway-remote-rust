@@ -8,10 +8,11 @@ use std::num::NonZeroU32;
 pub struct Seconds(NonZeroU32);
 
 impl Seconds {
-    pub fn new(value: u32) -> Result<Self, ProtocolError> {
-        NonZeroU32::new(value)
-            .map(Self)
-            .ok_or(ProtocolError::InvalidBudget)
+    pub const fn new(value: u32) -> Result<Self, ProtocolError> {
+        match NonZeroU32::new(value) {
+            Some(value) => Ok(Self(value)),
+            None => Err(ProtocolError::InvalidBudget),
+        }
     }
     pub const fn get(self) -> u32 {
         self.0.get()
@@ -23,10 +24,11 @@ impl Seconds {
 pub struct Mebibytes(NonZeroU32);
 
 impl Mebibytes {
-    pub fn new(value: u32) -> Result<Self, ProtocolError> {
-        NonZeroU32::new(value)
-            .map(Self)
-            .ok_or(ProtocolError::InvalidBudget)
+    pub const fn new(value: u32) -> Result<Self, ProtocolError> {
+        match NonZeroU32::new(value) {
+            Some(value) => Ok(Self(value)),
+            None => Err(ProtocolError::InvalidBudget),
+        }
     }
     pub const fn get(self) -> u32 {
         self.0.get()
