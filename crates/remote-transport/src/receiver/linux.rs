@@ -66,13 +66,14 @@ impl Mode {
 /// prepared-command callback must select the authorized command and, in
 /// direct mode, restrict it to a child with no descendants. It supplies a positive execution duration and
 /// leaves cwd, environment and account settings under installation control.
-/// Stdio is discarded for this increment. No durable output is retained.
+/// Protected installation configuration controls private terminal output.
 pub struct LinuxCanaryBackend<F> {
     shared: Arc<Mutex<State>>,
     worker: Option<JoinHandle<()>>,
     endpoint: PinnedEndpoint,
     principal: PrincipalId,
     mode: Mode,
+    allow_profiles: bool,
     prepare: F,
 }
 
@@ -96,6 +97,7 @@ where
             endpoint,
             principal,
             mode: Mode::Direct,
+            allow_profiles: false,
             prepare,
         }
     }
@@ -124,6 +126,27 @@ where
         prepare: F,
     ) -> Result<Self, DurableExecutionError> {
         Self::contained(writer, endpoint, principal, root, account, prepare, true)
+    }
+
+    /// Explicit installation opt-in on a fresh pressure-evidence ledger.
+    pub fn new_contained_profiled(
+        writer: WriterSession,
+        endpoint: PinnedEndpoint,
+        principal: PrincipalId,
+        root: CgroupRoot,
+        account: (u32, u32),
+        prepare: F,
+    ) -> Result<Self, DurableExecutionError> {
+        if !writer.supports_linux_resources() {
+            return Err(DurableExecutionError::Ledger(LedgerError::InvalidSchema));
+        }
+        root.enable_profile_controllers()
+            .map_err(|_| DurableExecutionError::Runtime)?;
+        let mut backend = Self::new_contained_retaining_output(
+            writer, endpoint, principal, root, account, prepare,
+        )?;
+        backend.allow_profiles = true;
+        Ok(backend)
     }
 
     fn contained(
@@ -220,13 +243,13 @@ where
     fn submit(
         &mut self,
         request: &LegacyRequest,
-        command: &ShellCommand,
+        command_text: &ShellCommand,
         profile: Option<ProfileBinding>,
     ) -> Result<NodeObservation, DurableExecutionError> {
         use DurableExecutionError::{Ledger, Runtime, Uncertain};
         let id = request.request_id();
-        let binding =
-            RequestBinding::execution(self.owner(id, profile), command, profile).map_err(Ledger)?;
+        let binding = RequestBinding::execution(self.owner(id, profile), command_text, profile)
+            .map_err(Ledger)?;
         let shared = Arc::clone(&self.shared);
         let mut state = shared.lock().map_err(|_| Runtime)?;
         let now = utc_now()?;
@@ -263,8 +286,9 @@ where
         let maximum = Duration::from_secs(u64::from(
             profile.map_or(LEGACY_RUNTIME_SECONDS, ProfileBinding::runtime_seconds),
         ));
+        let eligible = profile.is_none() || self.allow_profiles;
         let occupied = state.active.is_some()
-            || (profile.is_none()
+            || (eligible
                 && match &self.mode {
                     Mode::Direct => state.writer.linux_slot_occupied().map_err(Ledger)?,
                     Mode::Contained { root, .. } => !matches!(
@@ -272,13 +296,13 @@ where
                         LinuxTreeSlot::Empty
                     ),
                 });
-        let prepared = if !occupied && profile.is_none() {
+        let prepared = if eligible && !occupied {
             (self.prepare)(request)
         } else {
             None
         };
         let prepared = prepared.filter(|(_, duration)| !duration.is_zero());
-        if profile.is_none() && !occupied && prepared.is_none() {
+        if eligible && !occupied && prepared.is_none() {
             return Err(Runtime);
         }
         let cancel = Cancel::new().map_err(|_| Runtime)?;
@@ -314,6 +338,12 @@ where
                 .map_err(Ledger)?;
             return Ok(NodeObservation::Start(StartObservation::Rejected(reason)));
         };
+        if profile.is_some() {
+            // This is the exact command used to construct the durable binding.
+            // Installation preparation selects the deadline, not a replacement payload.
+            command = Command::new("/bin/sh");
+            command.args(["-c", command_text.as_str()]);
+        }
         let deadline = match self.mode {
             Mode::Direct => Instant::now(),
             Mode::Contained { .. } => admitted,
@@ -331,7 +361,11 @@ where
                 account,
                 retain_output,
             } => {
-                if *retain_output {
+                if profile.is_some() {
+                    state
+                        .writer
+                        .launch_linux_tree_profiled(claim, root, &command, *account, now)
+                } else if *retain_output {
                     state
                         .writer
                         .launch_linux_tree_retained(claim, root, &command, *account, now)
@@ -341,8 +375,18 @@ where
                         .launch_linux_tree(claim, root, &command, *account, now)
                 }
             }
-        }
-        .map_err(backend_error)?;
+        };
+        let execution = match execution {
+            Ok(execution) => execution,
+            Err(LinuxRuntimeError::Ledger(LedgerError::Capacity)) if profile.is_some() => {
+                let current = state.writer.get(id).map_err(Ledger)?;
+                if let Some(LedgerState::Rejected(reason)) = current.map(|row| row.state()) {
+                    return Ok(NodeObservation::Start(StartObservation::Rejected(reason)));
+                }
+                return Err(Ledger(LedgerError::Capacity));
+            }
+            Err(error) => return Err(backend_error(error)),
+        };
         let stop = cancel.clone();
         let worker = spawn_worker(&shared, &self.mode, id, move || {
             execution.wait(deadline, &stop).ok()

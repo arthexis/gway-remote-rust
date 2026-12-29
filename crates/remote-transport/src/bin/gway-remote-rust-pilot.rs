@@ -44,6 +44,8 @@ mod linux {
         workload_gid: NonZeroU32,
         #[serde(default)]
         retain_output: bool,
+        #[serde(default)]
+        enable_profiles: bool,
     }
 
     #[derive(Debug)]
@@ -91,7 +93,10 @@ mod linux {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let config: Config = serde_json::from_slice(&raw)?;
-        if config.ssh_uid == config.workload_uid || config.ssh_gid == config.workload_gid {
+        if config.ssh_uid == config.workload_uid
+            || config.ssh_gid == config.workload_gid
+            || (config.enable_profiles && !config.retain_output)
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(config)
@@ -110,10 +115,12 @@ mod linux {
         let receiver = ExecutionReceiver::new(endpoint.node().clone(), config.ssh_uid.get())
             .map_err(|_| Stage::Configuration)?;
         let membership = fs::read_to_string("/proc/self/cgroup").map_err(|_| Stage::Cgroup)?;
-        if !membership
-            .lines()
-            .any(|line| line == "0::/system.slice/gway-remote-rust-pilot.service")
-        {
+        let expected_membership = if config.enable_profiles {
+            "0::/system.slice/gway-remote-rust-pilot.service/broker"
+        } else {
+            "0::/system.slice/gway-remote-rust-pilot.service"
+        };
+        if !membership.lines().any(|line| line == expected_membership) {
             return Err(Stage::Cgroup);
         }
         let root = CgroupRoot::open(Path::new(CGROUP)).map_err(|_| Stage::Cgroup)?;
@@ -127,6 +134,9 @@ mod linux {
         let records = NonZeroU32::new(4096).unwrap();
         let writer = match fs::symlink_metadata(path) {
             Ok(_) => WriterSession::open_bounded(path, records, capacity),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && config.enable_profiles => {
+                WriterSession::create_bounded_profiled(path, records, capacity)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 WriterSession::create_bounded(path, records, capacity)
             }
@@ -135,17 +145,22 @@ mod linux {
         .map_err(|_| Stage::Ledger)?;
         let account = (config.workload_uid.get(), config.workload_gid.get());
         let prepare = |request: &remote_protocol::LegacyRequest| {
-            let LegacyOperation::Submit { command } = request.operation() else {
-                return None;
+            let (command, seconds) = match request.operation() {
+                LegacyOperation::Submit { command } => (command, LEGACY_RUNTIME_SECONDS),
+                LegacyOperation::SubmitProfile { command, binding } => {
+                    (command, binding.runtime_seconds())
+                }
+                _ => return None,
             };
             let mut shell = Command::new("/bin/sh");
             shell.args(["-c", command.as_str()]);
-            Some((
-                shell,
-                Duration::from_secs(u64::from(LEGACY_RUNTIME_SECONDS)),
-            ))
+            Some((shell, Duration::from_secs(u64::from(seconds))))
         };
-        let mut backend = if config.retain_output {
+        let mut backend = if config.enable_profiles {
+            LinuxCanaryBackend::new_contained_profiled(
+                writer, endpoint, principal, root, account, prepare,
+            )
+        } else if config.retain_output {
             LinuxCanaryBackend::new_contained_retaining_output(
                 writer, endpoint, principal, root, account, prepare,
             )

@@ -594,6 +594,20 @@ impl CompletedLinuxExecution {
             params![id.to_string(), self.exit.code, self.exit.signal, stop],
         )
         .map_err(storage)?;
+        if writer.ledger.native_resources
+            && let Some(resources) = self.resources
+        {
+            tx.execute(
+                "INSERT INTO linux_resource_evidence(request_id,event_no,oom_kills,task_limit_hits)
+                 SELECT request_id,event_no,?2,?3 FROM request_current WHERE request_id=?1",
+                params![
+                    id.to_string(),
+                    i64::try_from(resources.oom_kills).map_err(storage)?,
+                    i64::try_from(resources.task_limit_hits).map_err(storage)?,
+                ],
+            )
+            .map_err(storage)?;
+        }
         if let Some(capture) = capture {
             output::store_output(&tx, id, capture, now)?;
         }

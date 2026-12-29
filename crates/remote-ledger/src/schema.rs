@@ -3,11 +3,16 @@ use super::{Connection, LedgerError, storage};
 use rusqlite::types::Value;
 
 const DDL: &str = include_str!("schema.sql");
+const RESOURCE_DDL: &str = include_str!("schema_resources.sql");
 const OUTPUT_DDL: &str = include_str!("schema_output.sql");
 
 pub(super) fn initialize(db: &Connection) -> Result<(), LedgerError> {
     db.execute_batch(DDL).map_err(storage)?;
     db.execute_batch(OUTPUT_DDL).map_err(storage)
+}
+
+pub(super) fn initialize_resources(db: &Connection) -> Result<(), LedgerError> {
+    db.execute_batch(RESOURCE_DDL).map_err(storage)
 }
 
 fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, LedgerError> {
@@ -28,7 +33,11 @@ fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, LedgerError> {
 /// with the existing store; no triggers/constraints/views may silently change
 /// under an intact SQLite header. The reference DB is disposable RAM only.
 /// Full foreign-key verification happens once at startup, not each poll.
-pub(super) fn validate(db: &Connection, native_output: bool) -> Result<(), LedgerError> {
+pub(super) fn validate(
+    db: &Connection,
+    native_output: bool,
+    native_resources: bool,
+) -> Result<(), LedgerError> {
     let reference = Connection::open_in_memory().map_err(storage)?;
     reference
         .pragma_update(None, "foreign_keys", true)
@@ -37,6 +46,9 @@ pub(super) fn validate(db: &Connection, native_output: bool) -> Result<(), Ledge
         initialize(&reference)?;
     } else {
         reference.execute_batch(DDL).map_err(storage)?;
+    }
+    if native_resources {
+        initialize_resources(&reference)?;
     }
     for query in [
         "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_' ORDER BY type,name",
