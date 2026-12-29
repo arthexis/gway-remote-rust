@@ -17,3 +17,4 @@ remote-protocol = { path = "../remote-protocol" }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "event","pipe"] }
 sha2 = "0.11"
+remote-runtime = { path = "../remote-runtime" }

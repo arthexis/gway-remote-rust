@@ -272,6 +272,7 @@ dependencies = [
  "remote-auth",
  "remote-ledger",
  "remote-protocol",
+ "remote-runtime",
  "rustix",
  "sha2",
 ]
