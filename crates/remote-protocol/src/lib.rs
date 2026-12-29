@@ -7,6 +7,7 @@
 mod budget;
 mod capabilities;
 mod error;
+mod execution_context;
 mod gateway;
 mod gateway_receipt;
 mod ids;
@@ -21,6 +22,7 @@ pub use capabilities::{
     CapabilityObservation, CapabilityReply, MemoryProfileOffers, ProfileOffer, SlotCosts,
 };
 pub use error::ProtocolError;
+pub use execution_context::{ExecutionContext, WorkingDirectory, WorkingDirectoryStyle};
 pub use gateway::{AutoMinima, BudgetCandidate, BudgetRequest, GatewayExecArgs, WaitSeconds};
 pub use gateway_receipt::{
     GatewayCancelArgs, GatewayCancelObservation, GatewayJobBinding, GatewayRejection,

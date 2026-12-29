@@ -1,4 +1,4 @@
--- Schema 8 (unshipped): the request binding is immutable. State is a stream.
+-- Schema 9 (unshipped): the request binding is immutable. State is a stream.
 CREATE TABLE ledger_identity (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     id TEXT NOT NULL,
@@ -33,12 +33,14 @@ CREATE TABLE requests (
     expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
     profile_id TEXT REFERENCES profile_definitions(profile_id),
     become_requested INTEGER NOT NULL CHECK(become_requested IN (0,1)),
+    context_requested INTEGER NOT NULL CHECK(context_requested IN (0,1)),
     CHECK((kind='profiled')=(profile_id IS NOT NULL)),
-    CHECK(kind!='deployment' OR become_requested=0)
+    CHECK(kind!='deployment' OR (become_requested=0 AND context_requested=0))
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE request_payloads (
     request_id TEXT PRIMARY KEY NOT NULL REFERENCES requests(request_id),
-    payload TEXT NOT NULL CHECK(length(payload)>0 AND length(CAST(payload AS BLOB))<=4096)
+    payload TEXT NOT NULL CHECK(length(payload)>0 AND length(CAST(payload AS BLOB))<=4096),
+    context_json TEXT CHECK(context_json IS NULL OR (length(CAST(context_json AS BLOB))>2 AND length(CAST(context_json AS BLOB))<=8192))
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE request_events (
     request_id TEXT NOT NULL REFERENCES requests(request_id),
@@ -83,7 +85,7 @@ SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,r.payload_digest,
        e.state,r.created_at,r.expires_at,e.observed_at AS updated_at,
        p.runtime_seconds,p.wire_version AS profile_version,
        p.wire_memory_bytes AS memory_max_bytes,
-       e.worker_evidence,e.cancel_requested,r.become_requested,e.event_no,e.origin,e.legacy_exit_code
+       e.worker_evidence,e.cancel_requested,r.become_requested,e.event_no,e.origin,e.legacy_exit_code,r.context_requested
 FROM requests r
 LEFT JOIN request_events e ON e.request_id=r.request_id
     AND e.event_no=(SELECT MAX(event_no) FROM request_events WHERE request_id=r.request_id)
@@ -91,7 +93,7 @@ LEFT JOIN profile_definitions p ON p.profile_id=r.profile_id;
 
 CREATE VIEW request_history AS
 SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,
-       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin,r.become_requested,e.legacy_exit_code
+       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin,r.become_requested,e.legacy_exit_code,r.context_requested
 FROM request_events e JOIN requests r ON r.request_id=e.request_id;
 
 -- SQL enforces the append-only shape and local chronology. Typed Rust owns
@@ -107,9 +109,9 @@ CREATE TRIGGER events_append BEFORE INSERT ON request_events BEGIN
         THEN RAISE(ABORT,'invalid initial event') END;
     -- Typed elevation is only stored intent in this unshipped schema:
     -- no legacy transport can supply effective elevation evidence.
-    SELECT CASE WHEN (SELECT become_requested FROM requests WHERE request_id=NEW.request_id)=1
+    SELECT CASE WHEN (SELECT become_requested OR context_requested FROM requests WHERE request_id=NEW.request_id)=1
         AND NEW.state NOT IN ('reserved','expired_before_dispatch')
-        THEN RAISE(ABORT,'elevated dispatch unsupported') END;
+        THEN RAISE(ABORT,'typed execution context or elevation dispatch unsupported') END;
     SELECT CASE WHEN NEW.legacy_exit_code IS NOT NULL AND (
         NEW.event_no=1 OR (SELECT kind FROM requests WHERE request_id=NEW.request_id)='deployment')
         THEN RAISE(ABORT,'invalid exit evidence origin') END;
@@ -180,3 +182,9 @@ BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
 CREATE TRIGGER request_payloads_no_replace BEFORE INSERT ON request_payloads
 WHEN EXISTS(SELECT 1 FROM request_payloads WHERE request_id=NEW.request_id)
 BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+
+-- No independent context row or mutation; one private payload carries the
+-- command and its typed, canonical optional execution context.
+CREATE TRIGGER request_payloads_context_binding BEFORE INSERT ON request_payloads
+WHEN (SELECT context_requested FROM requests WHERE request_id=NEW.request_id) IS NOT (NEW.context_json IS NOT NULL)
+BEGIN SELECT RAISE(ABORT,'context binding mismatch'); END;

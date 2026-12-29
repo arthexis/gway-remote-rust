@@ -2,8 +2,9 @@
 //! profile candidates are not an admission or scheduling decision.
 use crate::legacy::decode_object;
 use crate::{
-    ExecutionProfile, LEGACY_MAX_REQUEST_BYTES, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS,
-    Mebibytes, NodeId, ProfileBinding, ProtocolError, RequestId, Seconds, ShellCommand,
+    ExecutionContext, ExecutionProfile, LEGACY_MAX_REQUEST_BYTES, LEGACY_MEMORY_BYTES,
+    LEGACY_RUNTIME_SECONDS, Mebibytes, NodeId, ProfileBinding, ProtocolError, RequestId, Seconds,
+    ShellCommand,
 };
 use serde_json::{Map, Value};
 
@@ -118,6 +119,7 @@ pub struct GatewayExecArgs {
     wait: WaitSeconds,
     budget: BudgetRequest,
     become_requested: bool,
+    context: ExecutionContext,
 }
 impl GatewayExecArgs {
     pub fn node(&self) -> &NodeId {
@@ -140,11 +142,16 @@ impl GatewayExecArgs {
     pub const fn become_requested(&self) -> bool {
         self.become_requested
     }
-    /// Existing Python internal wire has no typed elevation request or receipt.
+    pub fn context(&self) -> &ExecutionContext {
+        &self.context
+    }
+    /// Existing Python internal wire has no typed elevation or execution context.
     /// Never encode it as a shell prefix or silently downgrade it.
     pub fn require_legacy_compatible(&self) -> Result<(), ProtocolError> {
         if self.become_requested {
             Err(ProtocolError::UnsupportedElevation)
+        } else if !self.context.is_empty() {
+            Err(ProtocolError::UnsupportedExecutionContext)
         } else {
             Ok(())
         }
@@ -160,12 +167,14 @@ impl GatewayExecArgs {
     pub fn decode(raw: &[u8]) -> Result<Self, ProtocolError> {
         let fields = decode_object(raw, LEGACY_MAX_REQUEST_BYTES)?;
         const REQUIRED: [&str; 3] = ["node", "request_id", "command"];
-        const OPTIONAL: [&str; 5] = [
+        const OPTIONAL: [&str; 7] = [
             "wait_seconds",
             "profile",
             "min_runtime_seconds",
             "min_memory_mib",
             "become",
+            "cwd",
+            "envs",
         ];
         if REQUIRED.iter().any(|k| !fields.contains_key(*k))
             || fields
@@ -204,6 +213,7 @@ impl GatewayExecArgs {
             None => false,
             Some(v) => v.as_bool().ok_or(ProtocolError::InvalidBecome)?,
         };
+        let context = ExecutionContext::from_fields(&fields)?;
         Ok(Self {
             node,
             request_id,
@@ -211,6 +221,7 @@ impl GatewayExecArgs {
             wait,
             budget,
             become_requested,
+            context,
         })
     }
 }

@@ -3,7 +3,7 @@
 See [design status](design-status.md) for the integrated baseline, preview
 limits, and pending runtime decisions.
 
-Status: schema 7 integrated and unshipped; schema 8 is a PR #18 preview.
+Status: schema 8 integrated and unshipped; schema 9 is a PR #19 preview.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -33,7 +33,7 @@ authoritative. Proposed entities are marked as such.
   authority and transport. FKs within this owned database strengthen
   consistency without introducing copied permissions.
 
-## Physical model (schema 7 integrated; schema 8 changes in preview)
+## Physical model (schema 8 integrated; schema 9 changes in preview)
 
 - `ledger_identity(singleton PK, id, writer_path)`: one per file. Serving
   path immutable. Explicit offline migration/rebind only; no second
@@ -57,7 +57,7 @@ authoritative. Proposed entities are marked as such.
   owner/binding. Exactly profiled requests have a profile reference. Null is
   deliberate for ordinary/deployment, rather than an invented default.
 - `request_events(request_id FK, event_no, state FK, worker_evidence FK,
-  cancel_requested, observed_at, origin FK, [schema 8 preview: legacy_exit_code],
+  cancel_requested, observed_at, origin FK, legacy_exit_code,
   PRIMARY KEY(request_id,event_no))`:
   append a complete state/evidence observation only when it changes. First
   event is reservation or explicit imported snapshot: historical source
@@ -157,7 +157,7 @@ store. Exact command storage is now implemented in schema 7; actual source
 database import and all R6/R7 runtime entities remain pending. Update this file with each subsequent physical
 model change.
 
-## Legacy exit evidence (schema 8 preview) and planned runtime journal
+## Legacy exit evidence (schema 8 integrated) and planned runtime journal
 
 Schema 8 adds nullable `legacy_exit_code` to the append-only observation
 and to both views. The Rust API introduces a signed 32-bit value only from
@@ -238,9 +238,22 @@ and reopen. Raw text appears neither in binding equality nor Debug/receipts/
 views. A digest-only binding cannot reserve a new ID. Before a claim or
 explicit private diagnostic lookup, recompute the exact payload hash.
 
-### Elevation intent invariant (schema 8 preview)
+### Elevation intent invariant (schema 8)
 
 The only valid states for `become_requested=true` are `reserved` and
 `expired_before_dispatch`. SQL appends, opening validation and live lookup
 reject any other state. Expiry before claim records no exit code. A future
 contract must verify effective elevation before accepting worker evidence.
+
+## Execution context (schema 9 preview)
+
+`requests.context_requested` is an immutable boolean and the only
+context-related field in the two views. `request_payloads.context_json`
+contains private canonical JSON for a nonempty context; empty context is NULL.
+The one-to-one payload relationship checks marker presence on insertion and
+at startup. Explicit private reads validate syntax, canonical bytes and
+binding digest, including revalidating the stored working-directory style.
+Canonical JSON stores the exact path spelling; its inferred style is derived
+on read and adds no digest field. A private lookup does not authorize launch. The current schema restricts
+contextual histories to reservation or expiry before dispatch. Schema 8
+remains the integrated baseline and is not upgraded in place by this preview.

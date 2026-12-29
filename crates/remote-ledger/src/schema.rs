@@ -55,12 +55,15 @@ pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
     let invalid: bool=db.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests r WHERE NOT EXISTS(SELECT 1 FROM request_events e WHERE e.request_id=r.request_id AND e.event_no=1))
             OR EXISTS(SELECT 1 FROM requests r WHERE NOT EXISTS(SELECT 1 FROM request_payloads p WHERE p.request_id=r.request_id))
+            OR EXISTS(SELECT 1 FROM requests r JOIN request_payloads p ON p.request_id=r.request_id
+                     WHERE r.context_requested IS NOT (p.context_json IS NOT NULL)
+                     OR (p.context_json IS NOT NULL AND (r.kind='deployment' OR length(CAST(p.context_json AS BLOB)) NOT BETWEEN 3 AND 8192)))
             OR EXISTS(SELECT 1 FROM request_events GROUP BY request_id HAVING MIN(event_no)<>1 OR MAX(event_no)<>COUNT(*))
             OR EXISTS(
                 SELECT 1 FROM request_events e JOIN requests r ON e.request_id=r.request_id
                 LEFT JOIN request_events prior ON prior.request_id=e.request_id AND prior.event_no=e.event_no-1
                 WHERE e.observed_at<r.created_at
-                   OR (r.become_requested=1 AND e.state NOT IN ('reserved','expired_before_dispatch'))
+                   OR ((r.become_requested=1 OR r.context_requested=1) AND e.state NOT IN ('reserved','expired_before_dispatch'))
                    OR (e.legacy_exit_code IS NOT NULL AND (
                         e.event_no=1 OR r.kind='deployment'
                         OR typeof(e.legacy_exit_code)!='integer'

@@ -208,7 +208,7 @@ fn immutable_payload_and_become_fail_closed_on_corruption() {
         "UPDATE request_payloads SET payload='wrong'",
         "DELETE FROM request_payloads",
         "REPLACE INTO request_payloads SELECT * FROM request_payloads",
-        "INSERT INTO request_payloads VALUES ('fixture-orphan','opaque')",
+        "INSERT INTO request_payloads (request_id,payload) VALUES ('fixture-orphan','opaque')",
     ] {
         assert!(db.execute(sql, []).is_err(), "{sql}");
     }
