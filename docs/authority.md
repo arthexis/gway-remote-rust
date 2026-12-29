@@ -220,10 +220,17 @@ owner, node, host key, request family and ID. Preserve the exact legacy
 profile binding and use only the command read from the protected ledger.
 Legacy submit continues to reject requested context and elevation.
 
-## Receiver identity boundary (PR #29 preview)
+## Receiver identity boundary (integrated in #29)
 
 Install a dedicated nonroot account and configure the forced command to
 accept only the enrolled gateway. The library checks the configured UID,
 exact managed node and reserved periodic health IDs. Linux session setup,
 authenticated peer identity, stream deadlines and cleanup belong to the
 service providing the channel. Ignore caller-supplied connection settings.
+
+## Durable receiver ownership (PR #30 preview)
+
+Use the installed endpoint and stable principal namespace to bind every
+request. Check the original node, host pin, principal, ID and exact profile
+before result or cancellation can reach the runtime. The service selects
+the namespace from the authenticated forced-command session.

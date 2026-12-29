@@ -142,10 +142,18 @@ The local laboratory uses real OpenSSH and the Python protocol at
 synthetic keys. Ordinary, v2 and v3 requests exercise the Rust sender and
 Python decoder. The reciprocal pairing awaits a Rust receiver.
 
-## Reciprocal legacy wire compatibility (PR #29 preview)
+## Reciprocal legacy wire compatibility (integrated in #29)
 
 The eleven pinned Python receipts match the Rust encoder. In loopback,
 the pinned Python SSH sender exercised ordinary, v2 and v3 submit, result
 and cancel against the Rust receiver with a synthetic job backend.
 Production forced-command configuration, worker durability, profile
 admission and actual process cancellation await service integration.
+
+## Durable receiver loopback (PR #30 preview)
+
+The pinned Python sender made 15 OpenSSH calls covering ordinary, v2 and
+v3 submissions, duplicates, results and cancellation. The local synthetic
+runtime counted three starts across separate receiver processes. This
+exercises persistent deduplication. Process restart, signalling and retention
+need a runtime with verifiable process identity.

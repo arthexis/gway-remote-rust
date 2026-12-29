@@ -386,7 +386,7 @@ documented capacity or admission rejections are conclusive. Ambiguous
 submission stays uncertain. Reopening the ledger preserves the consumed
 claim, even when storing the observation failed. Reconcile by original ID.
 
-## Node-side job contract (PR #29 preview)
+## Node-side job contract (integrated in #29)
 
 Before side effects the backend must bind the request ID to the original
 command and profile atomically. Return prior evidence for duplicates, reject
@@ -416,3 +416,11 @@ acknowledgement leaves the execution active until terminal evidence is
 available. The runtime still owns process identity, idempotent signalling,
 output retention and recovery of real processes. Synthetic tests exercise
 the receiver library and durable store.
+
+### Review finding in PR #30
+
+The result path can return an available terminal observation after the
+ledger has recorded terminal expiry. When the runtime returns a stale
+available result with a late exit code, reconciliation retains TerminalExpired
+and may preserve the newly learned code, while the adapter still emits the
+runtime output. Preserve the expiry boundary when deriving the wire reply.

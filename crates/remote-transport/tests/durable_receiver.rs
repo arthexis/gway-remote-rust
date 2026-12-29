@@ -123,3 +123,197 @@ fn interrupted_start_is_never_replayed_and_can_be_reconciled_after_reopen() {
     drop(writer);
     fs::remove_dir_all(root).unwrap();
 }
+
+struct Store(std::path::PathBuf);
+
+impl Store {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "receiver-review-{}",
+            RequestId::generate().unwrap()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        Self(root)
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.0.join("ledger")
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn endpoint(key: &str) -> PinnedEndpoint {
+    PinnedEndpoint::new(
+        "gway-987654321".parse().unwrap(),
+        "10.254.99.7".parse().unwrap(),
+        key.repeat(32).parse().unwrap(),
+    )
+    .unwrap()
+}
+
+fn request_id() -> RequestId {
+    "00000000000000000000000000000001".parse().unwrap()
+}
+
+fn submit(ep: &PinnedEndpoint) -> LegacyRequest {
+    LegacyRequest::new(
+        ep.node().clone(),
+        request_id(),
+        LegacyOperation::Submit {
+            command: ShellCommand::new("synthetic-private-command".into()).unwrap(),
+        },
+    )
+}
+
+#[test]
+fn writer_lease_blocks_concurrent_receiver_until_prior_evidence_exists() {
+    use std::sync::{Arc, Barrier};
+    let store = Store::new();
+    let path = store.path();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let gate = Arc::new(Barrier::new(2));
+    let ep = endpoint("ab");
+    let peer = "000000000000000000000001".parse().unwrap();
+    let mut starts = 0;
+    struct Pausing<'a>(&'a Barrier, &'a mut usize);
+    impl LegacyExecutionBackend for Pausing<'_> {
+        type Error = ();
+        fn dispatch(&mut self, _: &LegacyRequest) -> Result<NodeObservation, ()> {
+            *self.1 += 1;
+            self.0.wait();
+            self.0.wait();
+            Ok(NodeObservation::Start(StartObservation::Accepted))
+        }
+    }
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            gate.wait();
+            let blocked = WriterSession::open_existing(&path, limit).is_err();
+            gate.wait();
+            assert!(blocked);
+        });
+        let mut runtime = Pausing(&gate, &mut starts);
+        let mut backend =
+            DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, peer, 100, 200);
+        assert_eq!(
+            backend.dispatch(&submit(&ep)),
+            Ok(NodeObservation::Start(StartObservation::Accepted))
+        );
+    });
+    drop(writer);
+    let mut writer = WriterSession::open_existing(&path, limit).unwrap();
+    let mut runtime = Runtime {
+        starts: 0,
+        crash: true,
+    };
+    let mut backend = DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, peer, 101, 201);
+    assert_eq!(
+        backend.dispatch(&submit(&ep)),
+        Ok(NodeObservation::Start(StartObservation::Accepted))
+    );
+    assert_eq!(starts, 1);
+    assert_eq!(runtime.starts, 0);
+}
+
+#[test]
+fn followups_reject_changed_pin_principal_and_profile_before_runtime() {
+    use remote_protocol::{ExecutionProfile, ProfileBinding, ProfileWireVersion};
+    struct Never;
+    impl LegacyExecutionBackend for Never {
+        type Error = ();
+        fn dispatch(&mut self, _: &LegacyRequest) -> Result<NodeObservation, ()> {
+            panic!("unmatched followup reached runtime")
+        }
+    }
+    let store = Store::new();
+    let mut writer = WriterSession::create_new(&store.path(), 16.try_into().unwrap()).unwrap();
+    let ep = endpoint("ab");
+    let changed = endpoint("bc");
+    let peer = "000000000000000000000001".parse().unwrap();
+    let other = "000000000000000000000002".parse().unwrap();
+    let mut runtime = Runtime {
+        starts: 0,
+        crash: false,
+    };
+    DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, peer, 100, 200)
+        .dispatch(&submit(&ep))
+        .unwrap();
+    let prior = writer.get(request_id()).unwrap();
+    for (pin, principal, op) in [
+        (&changed, peer, LegacyOperation::Cancel),
+        (&ep, other, LegacyOperation::Cancel),
+        (
+            &ep,
+            peer,
+            LegacyOperation::CancelProfile {
+                binding: ProfileBinding::new(
+                    ExecutionProfile::Standard,
+                    ProfileWireVersion::RuntimeOnly,
+                ),
+            },
+        ),
+    ] {
+        let mut never = Never;
+        let mut backend =
+            DurableExecutionBackend::new(&mut writer, &mut never, pin, principal, 101, 201);
+        let request = LegacyRequest::new(ep.node().clone(), request_id(), op);
+        assert_eq!(
+            backend.dispatch(&request),
+            Err(DurableExecutionError::Ledger(LedgerError::BindingMismatch))
+        );
+    }
+    assert_eq!(prior, writer.get(request_id()).unwrap());
+    assert!(!format!("{prior:?}").contains("synthetic-private-command"));
+}
+
+#[test]
+fn ambiguous_runtime_observations_consume_the_claim_without_leaking_details() {
+    struct Unclear(bool);
+    impl LegacyExecutionBackend for Unclear {
+        type Error = &'static str;
+        fn dispatch(&mut self, _: &LegacyRequest) -> Result<NodeObservation, Self::Error> {
+            if self.0 {
+                Ok(NodeObservation::Cancel(CancelObservation::Requested))
+            } else {
+                Err("private synthetic launch detail")
+            }
+        }
+    }
+    for incompatible in [false, true] {
+        let store = Store::new();
+        let limit = 16.try_into().unwrap();
+        let mut writer = WriterSession::create_new(&store.path(), limit).unwrap();
+        let ep = endpoint("ab");
+        let peer = "000000000000000000000001".parse().unwrap();
+        let mut runtime = Unclear(incompatible);
+        let mut backend =
+            DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, peer, 100, 200);
+        assert_eq!(
+            backend.dispatch(&submit(&ep)),
+            Err(DurableExecutionError::Uncertain)
+        );
+        drop(writer);
+        let mut writer = WriterSession::open_existing(&store.path(), limit).unwrap();
+        assert_eq!(
+            writer.get(request_id()).unwrap().unwrap().state(),
+            LedgerState::Uncertain
+        );
+        let mut runtime = Runtime {
+            starts: 0,
+            crash: true,
+        };
+        let mut backend =
+            DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, peer, 101, 201);
+        assert_eq!(
+            backend.dispatch(&submit(&ep)),
+            Err(DurableExecutionError::Uncertain)
+        );
+        assert_eq!(runtime.starts, 0);
+    }
+}
