@@ -281,18 +281,24 @@ impl WriterSession {
             return Err(LedgerError::BindingMismatch.into());
         }
         let id = claim.binding.owner.request_id();
-        if matches!(launch, TreeLaunch::Profiled(_))
-            && !matches!(
-                self.linux_tree_slot_excluding(root, Some(id))?,
-                LinuxTreeSlot::Empty
-            )
-        {
-            self.record_dispatch(
-                claim,
-                DispatchEvidence::Rejected(remote_protocol::StartRejection::CapacityOrAdmission),
-                now,
-            )?;
-            return Err(LedgerError::Capacity.into());
+        if let TreeLaunch::Profiled(profile) = launch {
+            let slot = self.linux_tree_slot_excluding(root, Some(id))?;
+            let blocked = !matches!(slot, LinuxTreeSlot::Empty);
+            let insufficient = !blocked
+                && matches!(
+                    root.verify_profile_headroom(profile),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                );
+            if blocked || insufficient {
+                self.record_dispatch(
+                    claim,
+                    DispatchEvidence::Rejected(
+                        remote_protocol::StartRejection::CapacityOrAdmission,
+                    ),
+                    now,
+                )?;
+                return Err(LedgerError::Capacity.into());
+            }
         }
         let stage = match launch {
             TreeLaunch::Profiled(profile) => {

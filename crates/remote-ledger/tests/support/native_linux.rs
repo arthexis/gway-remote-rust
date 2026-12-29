@@ -790,11 +790,37 @@ fn delegated_tree_profile_claim_survives_reopen_and_keeps_pressure_separate() {
         };
         claim
     };
+    fs::write(directory.join("pids.max"), "31").unwrap();
+    let denied = fixture_binding(50, PROFILED);
+    let denied_claim = claim(&mut writer, &denied);
+    assert!(matches!(
+        writer.launch_linux_tree_profiled(
+            denied_claim,
+            &root,
+            &Command::new("/bin/true"),
+            (65534, 65534),
+            now()
+        ),
+        Err(LinuxRuntimeError::Ledger(LedgerError::Capacity))
+    ));
+    assert_eq!(
+        writer.get(id(&denied)).unwrap().unwrap().state(),
+        LedgerState::Rejected(remote_protocol::StartRejection::CapacityOrAdmission)
+    );
+    assert!(!directory.join(format!("gway-{}", id(&denied))).exists());
+    fs::write(directory.join("pids.max"), "max").unwrap();
     let active = fixture_binding(51, PROFILED);
     let checkpoint = claim(&mut writer, &active);
     let execution = writer
         .launch_linux_tree_profiled(checkpoint, &root, &sleep(), (65534, 65534), now())
         .unwrap();
+    let identity = serde_json::to_value(execution.identity()).unwrap();
+    let comm = format!("/proc/{}/comm", identity["pid"].as_u64().unwrap());
+    let started = Instant::now() + Duration::from_secs(3);
+    while fs::read_to_string(&comm).unwrap().trim() != "sleep" {
+        assert!(Instant::now() < started, "profile sleeper did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     drop(writer);
     let mut writer = reopen(&path, limit);
     assert!(
@@ -827,7 +853,7 @@ fn delegated_tree_profile_claim_survives_reopen_and_keeps_pressure_separate() {
         fs::read_to_string("/proc/swaps").unwrap().lines().count(),
         1
     );
-    let oom = "allocation = bytearray(160 * 1024 * 1024)";
+    let oom = "allocation = bytearray(160 * 1024 * 1024)\nfor offset in range(0, len(allocation), 4096): allocation[offset] = 1";
     let tasks = r#"
 import subprocess
 children = []
