@@ -149,9 +149,11 @@ durable y la cancelación del proceso pertenecen al backend pendiente.
 La PR #30 confirma vínculo, carga privada y claim en una transacción antes
 de llamar al ejecutor. Un fallo posterior conserva el claim y permite
 consultar con la identidad original. En loopback, quince llamadas Python
-a Rust con OpenSSH produjeron tres inicios simulados. Queda abierto el
-hallazgo de salida tardía tras expirar el resultado. La recuperación de
-procesos reales sigue pendiente del runtime.
+a Rust con OpenSSH produjeron tres inicios simulados. La corrección conserva la expiración en
+el recibo al recibir salida tardía y
+guarda el código de salida como evidencia interna. Se comprobó tras reabrir
+para ordinario, v2 y v3. La recuperación de procesos reales sigue pendiente
+del runtime.
 
 ## Decisiones de diseño pendientes de implementación
 

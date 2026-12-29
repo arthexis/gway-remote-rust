@@ -417,10 +417,11 @@ available. The runtime still owns process identity, idempotent signalling,
 output retention and recovery of real processes. Synthetic tests exercise
 the receiver library and durable store.
 
-### Review finding in PR #30
+### Expired reply after late evidence
 
-The result path can return an available terminal observation after the
-ledger has recorded terminal expiry. When the runtime returns a stale
-available result with a late exit code, reconciliation retains TerminalExpired
-and may preserve the newly learned code, while the adapter still emits the
-runtime output. Preserve the expiry boundary when deriving the wire reply.
+The committed terminal expiry governs the receipt. A late terminal result
+may preserve newly learned exit code evidence while the response stays expired.
+The expired wire form carries empty output and a null exit code. Reopening
+the ledger preserves both expiry and the internal code. A duplicate submit
+returns the prior acceptance without another start. The receiver regression
+exercises ordinary, runtime-only v2 and runtime-and-memory v3 requests.

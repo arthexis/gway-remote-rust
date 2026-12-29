@@ -346,11 +346,12 @@ fn expired_result_never_releases_late_output_after_reopen() {
         }
     }
 
-    let profile = ProfileBinding::new(
+    let v2 = ProfileBinding::new(ExecutionProfile::Standard, ProfileWireVersion::RuntimeOnly);
+    let v3 = ProfileBinding::new(
         ExecutionProfile::Extended,
         ProfileWireVersion::RuntimeAndMemory,
     );
-    for profile in [None, Some(profile)] {
+    for profile in [None, Some(v2), Some(v3)] {
         let store = Store::new();
         let limit = 16.try_into().unwrap();
         let ep = endpoint("ab");
@@ -403,7 +404,12 @@ fn expired_result_never_releases_late_output_after_reopen() {
 
         runtime.result = ResultObservation::Terminal {
             state: TerminalState::Succeeded,
-            output: OutputChunk::new("late private stdout".into(), String::new(), false, None),
+            output: OutputChunk::new(
+                "late private stdout".into(),
+                "late private stderr".into(),
+                false,
+                None,
+            ),
             exit_code: Some(0),
             started_at: None,
             finished_at: None,
@@ -412,8 +418,22 @@ fn expired_result_never_releases_late_output_after_reopen() {
             let mut writer = WriterSession::open_existing(&store.path(), limit).unwrap();
             let mut backend =
                 DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, principal, now, 200);
-            let visible = backend.dispatch(&result).unwrap();
-            let frame = NodeReply::encode_for(&result, &visible).unwrap();
+            let uid = rustix::process::geteuid().as_raw();
+            let mut frame = Vec::new();
+            if uid == 0 {
+                let visible = backend.dispatch(&result).unwrap();
+                frame = NodeReply::encode_for(&result, &visible).unwrap();
+            } else {
+                let receiver =
+                    remote_transport::ExecutionReceiver::new(ep.node().clone(), uid).unwrap();
+                receiver
+                    .serve(
+                        result.encode().unwrap().as_slice(),
+                        &mut frame,
+                        &mut backend,
+                    )
+                    .unwrap();
+            }
             let reply = NodeReply::decode_for(&result, &frame).unwrap();
             assert_eq!(reply.identity().request_id(), request_id());
             assert_eq!(reply.identity().node(), ep.node());
@@ -422,11 +442,9 @@ fn expired_result_never_releases_late_output_after_reopen() {
                 reply.observation(),
                 &NodeObservation::Result(expired.clone())
             );
-            assert!(
-                !String::from_utf8(frame)
-                    .unwrap()
-                    .contains("late private stdout")
-            );
+            let body = String::from_utf8(frame).unwrap();
+            assert!(!body.contains("late private stdout"));
+            assert!(!body.contains("late private stderr"));
             assert_eq!(
                 backend.dispatch(&initial),
                 Ok(NodeObservation::Start(StartObservation::Accepted))
