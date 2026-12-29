@@ -195,7 +195,7 @@ a current authenticated worker receipt or cancellation request: schema 5
 adds `historical_terminal`, ranked below newly verified terminal_status,
 terminal_result and terminal_expired. Worker output and credentials are outside this import. The unshipped Rust schema 4 is not silently upgraded.
 
-## Offline verification and staging (PR #21 preview)
+## Offline verification and staging (integrated in #21)
 
 The canonical export emits one compact UTF-8 JSON array per request in
 binary ID order with a final LF per array. Fields in order are
@@ -284,3 +284,20 @@ alone have the same legacy digest. The private read rechecks the authenticated
 owner and the digest. Legacy request/receipt/claim paths do not support the
 typed context. SQL append, startup and current lookup restrict contextual
 requests to reserved or expired before dispatch. R4/R6 remain pending.
+
+## Cold comparison (PR #22 preview)
+
+Reopen both committed images read-only. Check standalone rollback headers,
+file/page lengths and SQLite integrity. Validate the stage schema, foreign
+keys, installation path and record count. Require exactly the first import
+event for each request, including requests still uncertain. Reject even a
+later evidence update that preserves a terminal state. Match each normalized
+snapshot and verify private payload digests before comparing the complete
+projection with the independently retained manifest.
+
+The combined ceiling subtracts the two main file lengths using checked
+arithmetic and bounds the serialized marker by the remainder. Include free
+pages and the final LF. The JSONL byte limit remains separate. WAL, SHM
+and rollback journal sidecars disqualify either image. Provision separate
+capacity for filesystem allocation, metadata, interrupted attempts, journals
+and serving traffic.

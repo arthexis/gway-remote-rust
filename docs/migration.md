@@ -44,7 +44,7 @@ Do not restore an older ledger over newly committed receipts. Provider and
 legacy adapters remain until independent compatibility evidence permits
 retirement.
 
-## Offline request staging (PR #21 preview)
+## Offline request staging (integrated in #21)
 
 1. Prepare a protected, stationary SQLite backup in rollback mode. Require
    exclusive control of its directory tree through both scans. Path checks,
@@ -68,3 +68,25 @@ records per projected table, cumulative verification bytes before each write
 and whole pages of the staging database. They do not bound aggregate SQLite
 memory, journal space, free disk or subsequent serving writes. Allow separate
 headroom. Advisory diagnostics and periodic probes are outside this corpus.
+
+## Publishing verification evidence (PR #22 preview)
+
+1. Independently sync the retained backup and committed unused stage before
+   opening maintenance. Exclude all live SQLite users and keep both protected
+   directory trees stationary. Require a local filesystem supporting atomic
+   hard links without replacement. Validate ACLs externally on Windows.
+2. Pass the original trusted manifest to `publish`. It writes a unique private
+   temporary file, syncs its contents, links the final name once and removes
+   the temporary name. Unix additionally syncs the containing directory.
+   On Windows and other non-Unix platforms the caller must establish a
+   separate directory durability barrier before recording publication as
+   durable. The returned digest alone cannot establish that guarantee.
+3. On failure or interruption quarantine residual names. A file sync failure
+   precedes linking. A directory sync failure may leave a visible marker
+   despite the error. Never infer success from existence or overwrite a
+   prior marker. An interrupted link can also leave a second name.
+4. Retain the successful digest separately. Call `verify` under exclusive
+   control with that digest and the prior manifest. Recompute both images
+   and match the exact marker bytes. Revalidation cannot prove a missing
+   durability barrier, original completeness or safety of reverting a
+   service with later receipts.

@@ -1,9 +1,9 @@
-# GWay Remote Rust — corte de diseño posterior a #20
+# GWay Remote Rust — corte de diseño posterior a #21
 
-Base integrada en main: `e6aa4d0271d74686188ba5fae4d1bf102c6d4c9f`.
-[PR #20](https://github.com/arthexis/gway-remote-rust/pull/20) y
-[CI del commit integrado 52436098508](https://github.com/arthexis/gway-remote-rust/actions/runs/52436098508):
-4/4 en verde y 156 pruebas Linux. Baseline Python:
+Base integrada en main: `88b6dfc0f232f5f6d322d813395df18f5a971f9e`.
+[PR #21](https://github.com/arthexis/gway-remote-rust/pull/21) y
+[CI del commit integrado 52440990797](https://github.com/arthexis/gway-remote-rust/actions/runs/52440990797):
+4/4 en verde y 166 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -61,7 +61,7 @@ una función pura en `remote-protocol`. El esquema 9, los argumentos legacy
 y el despacho conservan su contrato. La [arquitectura](architecture.md)
 detalla la selección y el [modelo](data-model.md) la persistencia futura.
 
-## Copia offline en revisión
+## Copia offline integrada en #21
 
 La [PR #21](https://github.com/arthexis/gway-remote-rust/pull/21) lee una
 copia SQLite autónoma, exporta JSONL de verificación y coteja el manifiesto
@@ -69,6 +69,15 @@ previo al preparar un destino de esquema 9. Las pruebas usan datos sintéticos.
 El [procedimiento](migration.md) exige una fuente protegida estable y un
 destino nuevo. Quedan pendientes la instalación, la reconciliación integral,
 los límites físicos del servicio y la reversión que conserve recibos nuevos.
+
+## Comprobante offline en revisión
+
+La [PR #22](https://github.com/arthexis/gway-remote-rust/pull/22) coteja la
+copia original retenida y el destino confirmado con el manifiesto de confianza
+previo. Exige exclusión del escritor y rechaza eventos posteriores. La
+publicación atómica requiere enlaces físicos locales. En Windows queda
+pendiente la barrera externa de persistencia del directorio. La evidencia
+caduca al perder el control exclusivo de los archivos.
 
 ## Decisiones de diseño pendientes de implementación
 
