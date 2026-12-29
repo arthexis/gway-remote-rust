@@ -293,7 +293,10 @@ for digit, name, binding in (
     payload = "printf profile-out; printf profile-err >&2; exit 7"
     assert call("submit_profile", identifier, profile=name, command=payload, **binding)["status"] == "accepted"
     result = poll_profile(identifier, binding, "failed")
-    assert (result["stdout"], result["stderr"], result["exit_code"]) == ("profile-out", "profile-err", 7)
+    assert (result["stdout"], result["stderr"], result["exit_code"]) == ("profile-out", "", 7), result
+    assert result["cursor"] == str(len("profile-out")), result
+    second_page = call("result_profile", identifier, cursor=int(result["cursor"]), **binding)
+    assert (second_page["stdout"], second_page["stderr"], second_page["exit_code"], second_page["cursor"]) == ("", "profile-err", 7, None), second_page
     assert all(result[k] == v for k, v in binding.items())
     assert call("submit_profile", identifier, profile=name, command=payload, **binding)["status"] == "accepted"
     call("submit_profile", identifier, profile=name, command="exit 8", expect_error=True, **binding)
