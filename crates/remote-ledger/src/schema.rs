@@ -60,6 +60,7 @@ pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
                 SELECT 1 FROM request_events e JOIN requests r ON e.request_id=r.request_id
                 LEFT JOIN request_events prior ON prior.request_id=e.request_id AND prior.event_no=e.event_no-1
                 WHERE e.observed_at<r.created_at
+                   OR (r.become_requested=1 AND e.state NOT IN ('reserved','expired_before_dispatch'))
                    OR (e.legacy_exit_code IS NOT NULL AND (
                         e.event_no=1 OR r.kind='deployment'
                         OR typeof(e.legacy_exit_code)!='integer'

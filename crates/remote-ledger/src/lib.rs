@@ -974,6 +974,16 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         1 => true,
         _ => return Err(LedgerError::InvalidSchema),
     };
+    // Schema 8 has no transport capable of attesting effective elevation.
+    // Even a restored/tampered ledger cannot convert intent into dispatch.
+    if become_requested
+        && !matches!(
+            state,
+            LedgerState::Reserved | LedgerState::ExpiredBeforeDispatch
+        )
+    {
+        return Err(LedgerError::InvalidSchema);
+    }
     let binding = RequestBinding::from_stored_digest(owner, digest, profile, become_requested)
         .map_err(|_| LedgerError::InvalidSchema)?;
     Ok(Some(RequestSnapshot {

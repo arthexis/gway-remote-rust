@@ -105,6 +105,11 @@ CREATE TRIGGER events_append BEFORE INSERT ON request_events BEGIN
     SELECT CASE WHEN NEW.event_no=1 AND NOT (
         (NEW.origin='reservation' AND NEW.state='reserved') OR NEW.origin='legacy_import')
         THEN RAISE(ABORT,'invalid initial event') END;
+    -- Typed elevation is only stored intent in this unshipped schema:
+    -- no legacy transport can supply effective elevation evidence.
+    SELECT CASE WHEN (SELECT become_requested FROM requests WHERE request_id=NEW.request_id)=1
+        AND NEW.state NOT IN ('reserved','expired_before_dispatch')
+        THEN RAISE(ABORT,'elevated dispatch unsupported') END;
     SELECT CASE WHEN NEW.legacy_exit_code IS NOT NULL AND (
         NEW.event_no=1 OR (SELECT kind FROM requests WHERE request_id=NEW.request_id)='deployment')
         THEN RAISE(ABORT,'invalid exit evidence origin') END;
