@@ -18,6 +18,8 @@ pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
     project_legacy_request,
 };
+mod offline;
+pub use offline::{LegacyLimits, LegacyManifest, export_legacy_requests, stage_legacy_requests};
 mod schema;
 mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
@@ -515,6 +517,15 @@ impl Ledger {
     }
 
     fn create_bound(path: &Path, writer_path: Option<&str>) -> Result<Self, LedgerError> {
+        Self::initialize_bound(path, writer_path, None, |_| Ok(()))
+    }
+
+    fn initialize_bound(
+        path: &Path,
+        writer_path: Option<&str>,
+        capacity: Option<u64>,
+        populate: impl FnOnce(&Connection) -> Result<(), LedgerError>,
+    ) -> Result<Self, LedgerError> {
         protected_parent(path)?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -532,6 +543,9 @@ impl Ledger {
         })?;
         drop(file);
         let mut db = open_file(path)?;
+        if let Some(bytes) = capacity {
+            offline::cap_pages(&db, bytes)?;
+        }
         let identity = RequestId::generate().map_err(storage)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -546,6 +560,7 @@ impl Ledger {
             params![identity.to_string(), writer_path],
         )
         .map_err(storage)?;
+        populate(&tx)?;
         tx.commit().map_err(storage)?;
         Ok(Self {
             db,
@@ -629,43 +644,8 @@ impl Ledger {
                 return Err(LedgerError::Capacity);
             }
         }
-        let payload = binding
-            .payload
-            .as_ref()
-            .ok_or(LedgerError::MissingPayload)?;
+        insert_binding(&tx, binding, now, expires)?;
         let owner = &binding.owner;
-        let profile_id = binding.storage_profile_id();
-        tx.execute(
-            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
-                owner.request_id().to_string(),
-                owner.principal().to_string(),
-                owner.node().as_str(),
-                owner.host_key().storage_digest().to_string(),
-                kind_storage(owner.kind()),
-                binding.payload_digest.to_string(),
-                now,
-                expires,
-                profile_id,
-                i64::from(binding.become_requested),
-                i64::from(binding.context_requested)
-            ],
-        )
-        .map_err(storage)?;
-        let context_json = if payload.context.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&payload.context.canonical_value()).map_err(storage)?)
-        };
-        tx.execute(
-            "INSERT INTO request_payloads VALUES (?1,?2,?3)",
-            params![
-                owner.request_id().to_string(),
-                payload.as_str(),
-                context_json
-            ],
-        )
-        .map_err(storage)?;
         tx.execute(
             "INSERT INTO request_events VALUES (?1,1,'reserved','none',0,?2,'reservation',NULL)",
             params![owner.request_id().to_string(), now],
@@ -1237,6 +1217,52 @@ fn append_event(
     Ok(())
 }
 
+fn insert_binding(
+    tx: &Connection,
+    binding: &RequestBinding,
+    now: i64,
+    expires: i64,
+) -> Result<(), LedgerError> {
+    let payload = binding
+        .payload
+        .as_ref()
+        .ok_or(LedgerError::MissingPayload)?;
+    let owner = &binding.owner;
+    let profile_id = binding.storage_profile_id();
+    tx.execute(
+        "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![
+            owner.request_id().to_string(),
+            owner.principal().to_string(),
+            owner.node().as_str(),
+            owner.host_key().storage_digest().to_string(),
+            kind_storage(owner.kind()),
+            binding.payload_digest.to_string(),
+            now,
+            expires,
+            profile_id,
+            i64::from(binding.become_requested),
+            i64::from(binding.context_requested)
+        ],
+    )
+    .map_err(storage)?;
+    let context_json = if payload.context.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&payload.context.canonical_value()).map_err(storage)?)
+    };
+    tx.execute(
+        "INSERT INTO request_payloads VALUES (?1,?2,?3)",
+        params![
+            owner.request_id().to_string(),
+            payload.as_str(),
+            context_json
+        ],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
 fn protected_parent(path: &Path) -> Result<(), LedgerError> {
     if !path.is_absolute() {
         return Err(LedgerError::Storage);
@@ -1255,7 +1281,7 @@ fn protected_parent(path: &Path) -> Result<(), LedgerError> {
     }
     Ok(())
 }
-fn open_file(path: &Path) -> Result<Connection, LedgerError> {
+fn validate_file(path: &Path) -> Result<fs::Metadata, LedgerError> {
     protected_parent(path)?;
     let info = fs::symlink_metadata(path).map_err(storage)?;
     if !info.is_file() {
@@ -1275,6 +1301,10 @@ fn open_file(path: &Path) -> Result<Connection, LedgerError> {
     }
     // Windows ACLs are supplied and verified by the eventual deployment,
     // not inferred from Unix permission bits.
+    Ok(info)
+}
+fn open_file(path: &Path) -> Result<Connection, LedgerError> {
+    validate_file(path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let db = Connection::open_with_flags(path, flags).map_err(storage)?;
     db.busy_timeout(Duration::from_secs(3)).map_err(storage)?;

@@ -1,9 +1,9 @@
-# GWay Remote Rust — corte de diseño posterior a #19
+# GWay Remote Rust — corte de diseño posterior a #20
 
-Base integrada en main: `aae22a7141f60e32ae4f06de6f727da564836c54`.
-[PR #19](https://github.com/arthexis/gway-remote-rust/pull/19) y
-[CI del commit integrado 52430697038](https://github.com/arthexis/gway-remote-rust/actions/runs/52430697038):
-4/4 en verde y 151 pruebas. Baseline Python:
+Base integrada en main: `e6aa4d0271d74686188ba5fae4d1bf102c6d4c9f`.
+[PR #20](https://github.com/arthexis/gway-remote-rust/pull/20) y
+[CI del commit integrado 52436098508](https://github.com/arthexis/gway-remote-rust/actions/runs/52436098508):
+4/4 en verde y 156 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -49,19 +49,26 @@ del lanzamiento. La ruta legacy y el claim actual rechazan un contexto no vacío
 SQL, apertura y lectura limitan esos IDs a reserva o vencimiento sin despacho.
 
 El ledger permite pruebas sintéticas de lifecycle y el proyector histórico
-conserva sólo evidencia aportada por su entrada validada. Falta el adaptador
-que lea y coteje la base Python, el staging, la verificación integral y el
-rollback. Un estado terminal histórico no crea un recibo autenticado ni una
+conserva sólo evidencia aportada por su entrada validada. Un estado terminal histórico no crea un recibo autenticado ni una
 solicitud de cancelación. CI y los diagramas de diseño no certifican las
 combinaciones desplegadas. No se ha habilitado despacho elevado, receptor
 Rust, SSH real ni corte de producción en este punto.
 
-## Política nativa v1 en revisión
+## Política nativa v1 integrada en #20
 
 La [PR #20](https://github.com/arthexis/gway-remote-rust/pull/20) incorpora
 una función pura en `remote-protocol`. El esquema 9, los argumentos legacy
 y el despacho conservan su contrato. La [arquitectura](architecture.md)
 detalla la selección y el [modelo](data-model.md) la persistencia futura.
+
+## Copia offline en revisión
+
+La [PR #21](https://github.com/arthexis/gway-remote-rust/pull/21) lee una
+copia SQLite autónoma, exporta JSONL de verificación y coteja el manifiesto
+previo al preparar un destino de esquema 9. Las pruebas usan datos sintéticos.
+El [procedimiento](migration.md) exige una fuente protegida estable y un
+destino nuevo. Quedan pendientes la instalación, la reconciliación integral,
+los límites físicos del servicio y la reversión que conserve recibos nuevos.
 
 ## Decisiones de diseño pendientes de implementación
 

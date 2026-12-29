@@ -3,7 +3,7 @@
 See [design status](design-status.md) for the integrated baseline, preview
 limits, and pending runtime decisions.
 
-Status: schema 9 integrated in #19 and unshipped. PR #20 previews a pure policy.
+Status: schema 9 integrated in #19 and unshipped. PR #21 previews offline staging against that schema.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -113,10 +113,14 @@ allowing necessary reconciliation. No new external authorization.
 3. Completed in schema 7: exact private command or canonical deployment
    payload, owner-checked point lookup, and digest verification before claim.
    Private export and retention policies remain pending.
-4. Adapt read-only Python corpus joins and staged import/export to the revised
-   model. Map historic terminal evidence without fabricating a trail; reconcile
-   unresolved records and retain old outputs/receipts separately. Test
-   synthetic migration and rollback, never deploy an unverified empty ledger.
+4. PR #21 previews read-only joins and transactional staging. Each request
+   supplies one immutable binding, its exact private command with NULL
+   context and a single initial `legacy_import` event. Preserve UTC
+   microseconds and the original deadline. An imported terminal state has
+   `historical_terminal` evidence, NULL exit code and no cancellation flag.
+   A failed request needs correlated rejection or expiry evidence before
+   it can be classified as rejected or expired before dispatch.
+   Reconciliation and rollback preserving newer receipts remain pending.
 5. Keep this document and generated schema/diagram current; issue revised PDF
    after the implementation and CI are complete, with exact merged revision.
 
@@ -153,8 +157,8 @@ authorization. Raw SQL is not an interface to execute commands.
 
 Schema 5 (unshipped) remains incompatible and is refused on open. Schema 6
 has no in-place upgrader; the later offline migrator creates a fresh staged
-store. Exact command storage is now implemented in schema 7; actual source
-database import and all R6/R7 runtime entities remain pending. Update this file with each subsequent physical
+store. Exact command storage is now implemented in schema 7; offline staging is in review.
+R6/R7 runtime entities remain pending. Update this file with each subsequent physical
 model change.
 
 ## Legacy exit evidence (schema 8 integrated) and planned runtime journal

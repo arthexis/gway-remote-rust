@@ -912,3 +912,6 @@ mod exit_evidence;
 
 #[path = "support/execution_context.rs"]
 mod execution_context;
+
+#[path = "support/offline.rs"]
+mod offline;
