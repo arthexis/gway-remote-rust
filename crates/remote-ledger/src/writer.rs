@@ -197,7 +197,7 @@ pub struct RecoveryPage {
 // creation, including Windows where stable std does not expose link count.
 // Offline migration must deliberately create/rebind a staged store, not
 // silently claim a copied or hardlinked live database.
-fn writer_path(path: &Path) -> Result<String, LedgerError> {
+pub(super) fn writer_path(path: &Path) -> Result<String, LedgerError> {
     protected_parent(path)?;
     let parent = path
         .parent()
@@ -212,7 +212,7 @@ fn writer_path(path: &Path) -> Result<String, LedgerError> {
         .ok_or(LedgerError::Storage)
 }
 
-fn acquire(path: &Path, create: bool) -> Result<fs::File, LedgerError> {
+pub(super) fn acquire(path: &Path, create: bool) -> Result<fs::File, LedgerError> {
     protected_parent(path)?;
     if path.file_name() == Some(OsStr::new(LOCK_NAME)) {
         return Err(LedgerError::Storage);

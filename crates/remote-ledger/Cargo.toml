@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 remote-protocol = { path = "../remote-protocol" }
 remote-auth = { path = "../remote-auth" }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "limits"] }
 serde_json = "1"
 sha2 = "0.11"
 time = { version = "0.3", features = ["parsing"] }
