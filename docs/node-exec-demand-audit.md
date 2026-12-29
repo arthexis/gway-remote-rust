@@ -38,7 +38,8 @@ runs the opt-in audit tests separately from the normal workspace tests.
 
 ## Proposed protected offline runner
 
-This is a design for a later authorized owner job.
+The Linux opt-in binary implements the local handoff and publication stages.
+Registration and source acquisition remain work for the authorized owner job.
 
 1. Resolve a configured backup reference in the approved custody service.
    Use a finalized rollback-mode snapshot and its independently recorded
@@ -77,6 +78,48 @@ This is a design for a later authorized owner job.
 
 The proposed runner needs approval for its identity, verified source,
 private output destination and recovery procedure before registration.
+
+### Local Linux handoff
+
+Use the existing backup custody process to verify the source and then install
+its manifest as a local, canonical JSON file under an OS root-owned directory
+chain. All ancestors and the regular, single-link manifest must be root-owned
+and lack group or other write bits. This authenticates the local handoff
+through OS custody. The binary does not authenticate upstream network
+credentials or register a backup or job. The privileged custody service
+only publishes the manifest. The analyzer runs unprivileged.
+
+The manifest is compact UTF-8 JSON with sorted keys and an optional final
+newline. It contains exactly `backup_ref` (32 lowercase hex digits for
+an opaque custody reference), `cutoff_utc` (RFC 3339 UTC), `snapshot_bytes`,
+`snapshot_sha256` (64 lowercase hex digits), `source_schema` set to
+`legacy_python_requests_v1`, and `version` set to 1. The approved job
+pins the artifact revision and digest and records both in its job receipt.
+
+    gway-node-exec-demand-audit --custody MANIFEST SNAPSHOT PRIVATE_OUTPUT_DIR START_UTC END_UTC_EXCLUSIVE
+
+The job stages the standalone snapshot in a stable private directory.
+Custody must keep its bytes, pathname, inode and ancestor paths immutable
+through the entire analysis and publication. Use a read-only mount or
+equivalent enforced protection. The runner checks the source length and
+digest before and after the read, and requires the manifest cutoff to
+cover the requested end date. These checks cannot establish immutability
+across separate opens. The job provides one stable private output directory
+per backup, window and artifact. Every writer to it must obey the same
+Linux directory lock. The runner rejects source paths or inodes that
+alias either reserved output name before reading the snapshot.
+
+The runner writes nothing to stdout in custody mode. It syncs a private
+temporary file, renames it to `report.json` without replacement and syncs
+the locked directory. The report contains the closed audit JSON, the opaque
+backup reference and the verified cutoff. The input digest and command text
+stay in custody. A byte-identical published report can be reconciled on
+retry. Conflicting output fails closed. An existing `.report.pending` is
+never deleted by the runner. If its presence prevents staging, the
+custody operator must verify ownership and reconcile or clear it before
+retrying. A directory-sync failure can leave a complete visible file
+with an uncertain commit. The owner job treats that attempt as failed
+until reconciliation. Job registration and live execution remain pending.
 
 ## Coverage and cost
 
