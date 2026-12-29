@@ -329,7 +329,16 @@ for digit, script, code in (
 active, blocked = "e" * 32, "f" * 32
 assert call("submit_profile", active, profile="standard", command="exec /bin/sleep 20", **binding)["status"] == "accepted"
 assert call("submit_profile", blocked, profile="standard", command="exit 91", **binding)["reason"] == "capacity_or_admission"
-wait_for(lambda: call("result_profile", active, cursor=0, **binding)["status"] == "running")
+def profile_sleep_started():
+    group = Path(f"/sys/fs/cgroup/system.slice/{unit}.service/gway-{active}")
+    for pid in (group / "cgroup.procs").read_text().splitlines():
+        try:
+            if (Path("/proc") / pid / "comm").read_text().strip() == "sleep":
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+wait_for(profile_sleep_started)
 assert call("cancel_profile", active, **binding)["status"] == "cancel_requested"
 poll_profile(active, binding, "cancelled")
 subprocess.run(["systemctl", "restart", unit], check=True)

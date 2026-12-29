@@ -327,6 +327,7 @@ pub fn stage_legacy_requests(
         destination,
         Some(&canonical),
         Some(limits.staging_bytes),
+        false,
         |db| {
             let observed = scan(source, limits, false, |s, _| {
                 insert_binding(db, &s.binding, s.created_at, s.expires_at)?;
