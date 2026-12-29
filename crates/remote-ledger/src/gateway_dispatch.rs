@@ -1,5 +1,5 @@
 //! Immutable backend ownership in the gateway's existing writer database.
-use super::gateway_health::{health_owner, is_periodic_id, route_count};
+use super::gateway_health::{health_owner, is_periodic_id, route_count, scoped_periodic_id};
 use super::*;
 use remote_auth::{AuthorizedPrincipal, CoreAccess, PrincipalId};
 use remote_protocol::NodeId;
@@ -37,7 +37,9 @@ pub(super) fn seed_python_history(
         return Err(LedgerError::Capacity);
     }
     for owner in history {
-        if is_periodic_id(&owner.node, owner.request_id) {
+        if is_periodic_id(&owner.node, owner.request_id)
+            || scoped_periodic_id(db, owner.request_id)?
+        {
             return Err(LedgerError::BindingMismatch);
         }
         db.execute(
@@ -221,7 +223,7 @@ fn lookup_backend(
     principal: AuthorizedPrincipal,
     node: &NodeId,
 ) -> Result<Option<GatewayOwnership>, LedgerError> {
-    if is_periodic_id(node, id) || health_owner(db, id)?.is_some() {
+    if is_periodic_id(node, id) || scoped_periodic_id(db, id)? || health_owner(db, id)?.is_some() {
         return Err(LedgerError::BindingMismatch);
     }
     let row = db

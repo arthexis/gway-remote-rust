@@ -1,7 +1,14 @@
 //! Installation-level writer lifecycle. This is a process ownership lock,
 //! not an operator approval, device reservation, or wrapper for sudo.
 use super::*;
+use remote_protocol::NodeId;
 use std::{ffi::OsStr, fs::TryLockError, num::NonZeroU32};
+
+type GatewaySeed<'a> = (
+    &'a [HistoricalPythonOwner],
+    &'a [PythonHealthOwner],
+    &'a [NodeId],
+);
 
 const LOCK_NAME: &str = ".remote-ledger-writer.lock";
 const MAX_RECOVERY_PAGE: u32 = 256;
@@ -56,12 +63,12 @@ impl WriterSession {
         record_limit: NonZeroU32,
         history: &[HistoricalPythonOwner],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true, Some((history, &[])))
+        Self::start(path, record_limit, None, true, Some((history, &[], &[])))
     }
 
     /// A missing, ordinary, or invalid database cannot admit new routes.
     pub fn open_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false, Some((&[], &[])))
+        Self::start(path, record_limit, None, false, Some((&[], &[], &[])))
     }
 
     pub fn create_bounded_gateway(
@@ -70,7 +77,13 @@ impl WriterSession {
         budget: WriterByteBudget,
         history: &[HistoricalPythonOwner],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true, Some((history, &[])))
+        Self::start(
+            path,
+            record_limit,
+            Some(budget),
+            true,
+            Some((history, &[], &[])),
+        )
     }
 
     pub fn open_bounded_gateway(
@@ -78,7 +91,13 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false, Some((&[], &[])))
+        Self::start(
+            path,
+            record_limit,
+            Some(budget),
+            false,
+            Some((&[], &[], &[])),
+        )
     }
 
     pub(super) fn create_from_python_snapshot(
@@ -87,8 +106,15 @@ impl WriterSession {
         budget: Option<WriterByteBudget>,
         requests: &[HistoricalPythonOwner],
         health: &[PythonHealthOwner],
+        periodic_nodes: &[NodeId],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, budget, true, Some((requests, health)))
+        Self::start(
+            path,
+            record_limit,
+            budget,
+            true,
+            Some((requests, health, periodic_nodes)),
+        )
     }
 
     fn start(
@@ -96,7 +122,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: Option<WriterByteBudget>,
         create: bool,
-        history: Option<(&[HistoricalPythonOwner], &[PythonHealthOwner])>,
+        history: Option<GatewaySeed<'_>>,
     ) -> Result<Self, LedgerError> {
         let gateway = history.is_some();
         if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
@@ -114,8 +140,9 @@ impl WriterSession {
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
                 |db| {
-                    if let Some((requests, health)) = history {
+                    if let Some((requests, health, periodic_nodes)) = history {
                         super::gateway_dispatch::initialize(db)?;
+                        super::gateway_health::seed_periodic_scope(db, periodic_nodes)?;
                         super::gateway_dispatch::seed_python_history(db, requests, record_limit)?;
                         super::gateway_health::seed_health(db, health, record_limit)?;
                     }
@@ -133,6 +160,9 @@ impl WriterSession {
                 offline::check_image(path, limit.database_bytes)?;
             }
             let ledger = Ledger::open_bound_mode(path, Some(&canonical), gateway)?;
+            if gateway {
+                super::gateway_health::periodic_scope(&ledger.db)?;
+            }
             if let Some(limit) = budget {
                 offline::check_size(&ledger.db, validate_file(path)?.len())?;
                 offline::cap_pages(&ledger.db, limit.database_bytes)?;

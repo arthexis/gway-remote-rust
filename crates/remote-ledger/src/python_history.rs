@@ -111,6 +111,7 @@ impl FrozenPythonHistory {
         limit: NonZeroU32,
         expected: &[HistoricalPythonOwner],
         health: &[PythonHealthOwner],
+        periodic_nodes: &[NodeId],
     ) -> Result<WriterSession, LedgerError> {
         self.verify(expected, health)?;
         WriterSession::create_from_python_snapshot(
@@ -119,6 +120,7 @@ impl FrozenPythonHistory {
             None,
             &self.owners,
             &self.health,
+            periodic_nodes,
         )
     }
 
@@ -129,6 +131,7 @@ impl FrozenPythonHistory {
         budget: WriterByteBudget,
         expected: &[HistoricalPythonOwner],
         health: &[PythonHealthOwner],
+        periodic_nodes: &[NodeId],
     ) -> Result<WriterSession, LedgerError> {
         self.verify(expected, health)?;
         WriterSession::create_from_python_snapshot(
@@ -137,6 +140,7 @@ impl FrozenPythonHistory {
             Some(budget),
             &self.owners,
             &self.health,
+            periodic_nodes,
         )
     }
 

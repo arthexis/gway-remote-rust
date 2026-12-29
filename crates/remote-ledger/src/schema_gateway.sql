@@ -44,3 +44,16 @@ CREATE TRIGGER gateway_health_no_update BEFORE UPDATE ON gateway_health_routes
 BEGIN SELECT RAISE(ABORT,'immutable gateway health route'); END;
 CREATE TRIGGER gateway_health_no_delete BEFORE DELETE ON gateway_health_routes
 BEGIN SELECT RAISE(ABORT,'immutable gateway health route'); END;
+
+-- A cutover seals the admitted timer scope with its route ledger.
+CREATE TABLE gateway_periodic_scope (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    nodes TEXT NOT NULL CHECK(length(CAST(nodes AS BLOB))<=2113)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER gateway_periodic_scope_no_replace BEFORE INSERT ON gateway_periodic_scope
+WHEN EXISTS(SELECT 1 FROM gateway_periodic_scope)
+BEGIN SELECT RAISE(ABORT,'immutable periodic scope'); END;
+CREATE TRIGGER gateway_periodic_scope_no_update BEFORE UPDATE ON gateway_periodic_scope
+BEGIN SELECT RAISE(ABORT,'immutable periodic scope'); END;
+CREATE TRIGGER gateway_periodic_scope_no_delete BEFORE DELETE ON gateway_periodic_scope
+BEGIN SELECT RAISE(ABORT,'immutable periodic scope'); END;

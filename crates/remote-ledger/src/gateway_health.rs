@@ -29,6 +29,43 @@ pub(super) fn is_periodic_id(node: &NodeId, id: RequestId) -> bool {
     bytes[6..] == hash[..10]
 }
 
+const MAX_PERIODIC_NODES: usize = 32;
+
+pub(super) fn seed_periodic_scope(db: &Connection, nodes: &[NodeId]) -> Result<(), LedgerError> {
+    let mut ordered = nodes.to_vec();
+    ordered.sort_unstable();
+    if ordered.len() > MAX_PERIODIC_NODES || ordered.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(LedgerError::BindingMismatch);
+    }
+    db.execute(
+        "INSERT INTO gateway_periodic_scope VALUES (1,?1)",
+        [serde_json::to_string(&ordered).map_err(storage)?],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+pub(super) fn periodic_scope(db: &Connection) -> Result<Vec<NodeId>, LedgerError> {
+    let raw: String = db
+        .query_row(
+            "SELECT nodes FROM gateway_periodic_scope WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| LedgerError::InvalidSchema)?;
+    let nodes: Vec<NodeId> = serde_json::from_str(&raw).map_err(|_| LedgerError::InvalidSchema)?;
+    if nodes.len() > MAX_PERIODIC_NODES || nodes.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(nodes)
+}
+
+pub(super) fn scoped_periodic_id(db: &Connection, id: RequestId) -> Result<bool, LedgerError> {
+    Ok(periodic_scope(db)?
+        .iter()
+        .any(|node| is_periodic_id(node, id)))
+}
+
 pub(super) fn periodic_id_at(node: &NodeId, slot: u64, id: RequestId) -> bool {
     let mut stored_slot = [0; 8];
     stored_slot[2..].copy_from_slice(&id.as_bytes()[..6]);
@@ -46,6 +83,10 @@ fn validate(owner: &PythonHealthOwner) -> Result<(), LedgerError> {
 
 fn insert(db: &Connection, owner: &PythonHealthOwner) -> Result<(), LedgerError> {
     validate(owner)?;
+    if matches!(owner.kind, PythonHealthKind::Probe(_)) && scoped_periodic_id(db, owner.request_id)?
+    {
+        return Err(LedgerError::BindingMismatch);
+    }
     let (kind, principal) = match owner.kind {
         PythonHealthKind::Periodic => ("periodic", None),
         PythonHealthKind::Probe(p) => ("probe", Some(p.to_string())),
@@ -161,6 +202,11 @@ impl WriterSession {
             } else {
                 Err(LedgerError::BindingMismatch)
             };
+        }
+        if owner.kind == PythonHealthKind::Periodic
+            && periodic_scope(&tx)?.binary_search(&owner.node).is_err()
+        {
+            return Err(LedgerError::BindingMismatch);
         }
         let id = owner.request_id.to_string();
         let occupied: bool = tx

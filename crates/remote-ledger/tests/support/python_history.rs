@@ -7,7 +7,7 @@ use remote_ledger::{
     ExecutionBackend, FrozenPythonHistory, HistoricalPythonOwner, LedgerError, PythonHealthKind,
     PythonHealthOwner, WriterSession,
 };
-use remote_protocol::{GatewayExecArgs, RequestId};
+use remote_protocol::{GatewayExecArgs, NodeId, RequestId};
 use rusqlite::Connection;
 use std::{
     fs,
@@ -51,6 +51,13 @@ fn owner(number: u8) -> HistoricalPythonOwner {
 
 const PERIODIC_ID: &str = "00000000002a52114087855ad00bc489";
 const FUTURE_ID: &str = "00000000002b84cf37aba83fb89ca0bc";
+
+fn periodic_nodes() -> [NodeId; 2] {
+    [
+        "gway-880007".parse().unwrap(),
+        "gway-880008".parse().unwrap(),
+    ]
+}
 
 fn health() -> [PythonHealthOwner; 2] {
     [
@@ -111,7 +118,7 @@ fn exact_frozen_history_keeps_pending_and_uncertain_owners_without_payloads() {
 
     let destination = scratch.ledger();
     let writer = reader
-        .create_gateway(&destination, LIMIT, &expected, &health())
+        .create_gateway(&destination, LIMIT, &expected, &health(), &periodic_nodes())
         .unwrap();
     for expected in &expected {
         assert!(writer.get(expected.request_id).unwrap().is_none());
@@ -160,6 +167,29 @@ fn exact_frozen_history_keeps_pending_and_uncertain_owners_without_payloads() {
         ),
         Err(LedgerError::BindingMismatch)
     );
+    let at_other_node = args(future.request_id, "gway-880008");
+    for backend in [ExecutionBackend::Python, ExecutionBackend::Rust] {
+        assert_eq!(
+            writer.assign_gateway_backend(&at_other_node, caller, backend),
+            Err(LedgerError::BindingMismatch)
+        );
+    }
+    let probe_collision = PythonHealthOwner {
+        request_id: future.request_id,
+        node: "gway-001".parse().unwrap(),
+        kind: PythonHealthKind::Probe(caller.id()),
+    };
+    assert_eq!(
+        writer.claim_python_health(&probe_collision),
+        Err(LedgerError::BindingMismatch)
+    );
+    assert_eq!(writer.python_health_owner(future.request_id).unwrap(), None);
+    drop(writer);
+    let mut writer = WriterSession::open_gateway(&destination, LIMIT).unwrap();
+    assert_eq!(
+        writer.assign_gateway_backend(&at_other_node, caller, ExecutionBackend::Python),
+        Err(LedgerError::BindingMismatch)
+    );
     assert!(writer.claim_python_health(&future).unwrap());
     drop(writer);
     let mut writer = WriterSession::open_gateway(&destination, LIMIT).unwrap();
@@ -180,14 +210,20 @@ fn omitted_or_disagreeing_history_does_not_create_a_destination() {
     assert_eq!(reader.owners().len(), 5);
     let destination = scratch.ledger();
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &proposed, &health()),
+        reader.create_gateway(&destination, LIMIT, &proposed, &health(), &periodic_nodes()),
         Err(LedgerError::BindingMismatch)
     ));
     assert!(!destination.exists());
 
     let complete = (1..=5).map(owner).collect::<Vec<_>>();
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &complete, &health()[..1]),
+        reader.create_gateway(
+            &destination,
+            LIMIT,
+            &complete,
+            &health()[..1],
+            &periodic_nodes()
+        ),
         Err(LedgerError::BindingMismatch)
     ));
     assert!(!destination.exists());
@@ -195,18 +231,18 @@ fn omitted_or_disagreeing_history_does_not_create_a_destination() {
     let mut wrong = (1..=5).map(owner).collect::<Vec<_>>();
     wrong[1].principal = owner(3).principal;
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &wrong, &health()),
+        reader.create_gateway(&destination, LIMIT, &wrong, &health(), &periodic_nodes()),
         Err(LedgerError::BindingMismatch)
     ));
     wrong[1] = owner(2);
     wrong[1].node = owner(3).node;
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &wrong, &health()),
+        reader.create_gateway(&destination, LIMIT, &wrong, &health(), &periodic_nodes()),
         Err(LedgerError::BindingMismatch)
     ));
     wrong[1] = owner(1);
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &wrong, &health()),
+        reader.create_gateway(&destination, LIMIT, &wrong, &health(), &periodic_nodes()),
         Err(LedgerError::BindingMismatch)
     ));
     assert!(!destination.exists());

@@ -75,8 +75,12 @@ and changing any production configuration are separate changes.
 
 All three namespaces use the same writer to reserve IDs in the lab.
 An existing health ID can only be reconciled through its original Python
-authority. Ordinary admission also rejects a periodic ID for the requested
-node even if the slot has no retained row.
+authority. At initialization the gateway seals the complete, trusted
+timer-node set. Ordinary and purpose-specific assignments reject an ID
+derived for any node in that set, even if its slot has no retained row.
+The scope survives reopening. An unenrolled timer cannot add its node
+or gain admission by claiming a slot. A change to the timer-node set
+requires another validated cutover that checks preserved ownership.
 
 The pinned Python baseline has an insertion fence for ordinary requests
 and periodic receipts. It needs guards for purpose-specific probe
