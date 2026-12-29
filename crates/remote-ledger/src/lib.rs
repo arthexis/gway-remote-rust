@@ -24,7 +24,9 @@ pub use offline::{
 };
 mod schema;
 mod writer;
-pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
+pub use writer::{
+    RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterByteBudget, WriterSession,
+};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
 const SCHEMA_VERSION: i64 = 9;
@@ -510,6 +512,7 @@ pub struct Ledger {
     db: Connection,
     identity: RequestId,
     record_limit: Option<NonZeroU32>,
+    byte_budget: Option<WriterByteBudget>,
 }
 impl Ledger {
     /// Create only a fresh file at a trusted installation-owned path.
@@ -568,6 +571,7 @@ impl Ledger {
             db,
             identity,
             record_limit: None,
+            byte_budget: None,
         })
     }
 
@@ -590,6 +594,7 @@ impl Ledger {
             db,
             identity,
             record_limit: None,
+            byte_budget: None,
         })
     }
 
@@ -646,6 +651,9 @@ impl Ledger {
                 return Err(LedgerError::Capacity);
             }
         }
+        if let Some(budget) = self.byte_budget {
+            budget.check_admission(&tx)?;
+        }
         insert_binding(&tx, binding, now, expires)?;
         let owner = &binding.owner;
         tx.execute(
@@ -653,6 +661,11 @@ impl Ledger {
             params![owner.request_id().to_string(), now],
         )
         .map_err(storage)?;
+        // Include overflow pages, index splits and the initial event. A
+        // failed check rolls back all three inserts in this transaction.
+        if let Some(budget) = self.byte_budget {
+            budget.check_pages(&tx)?;
+        }
         let snapshot = RequestSnapshot {
             binding: binding.without_payload(),
             state: LedgerState::Reserved,
