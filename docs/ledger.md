@@ -75,3 +75,33 @@ R3c will implement explicit migration procedures. Previous request-ID and
 atomic claim invariants remain, including original expiration and binding
 on duplicate reserve. Actual worker result reconciliation and cancellation
 follow in R3b.2.
+
+## R3b.2: reconcile correlated worker evidence
+
+A result or cancellation response must be decoded by the node protocol and
+bound to the authenticated current peer, original request ID, owner, node,
+host-key, execution family and exact persisted profile. A result for a
+Reserved, expired-before-dispatch, or proven rejected request contradicts the
+ledger; fail without changing it. Do not accept compact gateway-unavailable
+responses, arbitrary result strings, or start acknowledgements as worker
+result evidence.
+
+An active worker observation establishes delivery, even when the original
+claim is still Dispatching or its outcome is Uncertain. Store the strongest
+active observation (Queued, Running) and historical cancellation-requested
+evidence. A cancellation request or active cancellation flag is evidence of
+the request, not of terminal cancellation. Terminal state is immutable once
+observed: another distinct terminal state, or an active result after terminal,
+is contradictory. A cancel-only terminal status can gain terminal result
+evidence and later an expired result tombstone; an out-of-order earlier result
+cannot reopen an expired tombstone. None of these evidence classes promises
+that node output is currently available, and raw output is not persisted here.
+A delayed confirm or uncertain dispatch acknowledgement cannot demote a
+stronger result; a contradictory rejection is rejected. Re-observing identical
+or weaker evidence leaves the durable state and timestamp unchanged.
+
+The unshipped development schema 3 adds worker evidence and cancellation
+observation columns to schema 2. This does not install or migrate any actual
+store. A pending cancellation's transport dispatch and restart/writer lifecycle
+remain separate tasks; do not dispatch another command or infer non-delivery
+from the absence of a reply. R3c will address historical import and recovery.
