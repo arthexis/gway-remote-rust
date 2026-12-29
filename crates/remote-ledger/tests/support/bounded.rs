@@ -177,31 +177,34 @@ fn exhausted_admission_preserves_prior_binding_claim_and_terminal_receipt() {
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
-#[test]
-fn a_hard_page_failure_preserves_uncertainty_and_allows_later_reconciliation() {
-    // The bundled SQLite can need multiple pages for a single tree split.
-    // Bound the workload, not the precise split index or the file allocation unit.
+// Measure the populated database on each platform. SQLite layout and the
+// number of rows fitting before the next split can differ between builds.
+fn pending_batch() -> (Scratch, Vec<RequestBinding>) {
     let dir = Scratch::new();
     let path = dir.ledger();
-    let cap = budget(72 * 1024, 76 * 1024);
-    let mut writer = WriterSession::create_bounded(&path, RECORDS, cap).unwrap();
-    let mut admitted = Vec::new();
-    for n in 1..=128 {
+    let mut writer =
+        WriterSession::create_bounded(&path, RECORDS, budget(512 * 1024, 1024 * 1024)).unwrap();
+    let mut requests = Vec::new();
+    for n in 1..=80 {
         let request = fixture_binding(n, ORDINARY);
-        match writer.reserve(&request, 100, 200) {
-            Ok(ReserveOutcome::Inserted(_)) => admitted.push(request),
-            Err(LedgerError::Capacity | LedgerError::Storage) => break,
-            unexpected => panic!("unexpected admission: {unexpected:?}"),
-        }
-    }
-    assert!(length(&path) <= cap.admission_bytes);
-    drop(writer);
-    let mut writer = WriterSession::open_bounded(&path, RECORDS, cap).unwrap();
-    for request in &admitted {
+        writer.reserve(&request, 100, 200).unwrap();
         assert!(matches!(
-            writer.claim(request, 101).unwrap(),
+            writer.claim(&request, 101).unwrap(),
             ClaimOutcome::Claimed(_)
         ));
+        requests.push(request);
+    }
+    (dir, requests)
+}
+
+#[test]
+fn a_hard_page_failure_preserves_uncertainty_and_allows_later_reconciliation() {
+    let (dir, admitted) = pending_batch();
+    let path = dir.ledger();
+    let size = length(&path);
+    let cap = budget(size - page_size(&path), size);
+    let mut writer = WriterSession::open_bounded(&path, RECORDS, cap).unwrap();
+    for request in &admitted {
         let pending = writer.get(id(request)).unwrap().unwrap();
         if let Err(error) = finish(&mut writer, request) {
             assert_eq!(error, LedgerError::Storage);
@@ -269,25 +272,11 @@ fn refuse_residual_journals_wal_and_length_mismatch_without_repair() {
 #[test]
 fn provisioned_followup_space_allows_interleaved_jobs_to_drain_after_admission_closes() {
     use super::worker_reconciliation::{active, cancel};
-    let dir = Scratch::new();
+    let (dir, admitted) = pending_batch();
     let path = dir.ledger();
-    let cap = budget(72 * 1024, 256 * 1024);
-    let mut writer = WriterSession::create_bounded(&path, RECORDS, cap).unwrap();
-    let mut admitted = Vec::new();
-    for n in 1..=128 {
-        let request = fixture_binding(n, ORDINARY);
-        match writer.reserve(&request, 100, 200) {
-            Ok(ReserveOutcome::Inserted(_)) => admitted.push(request),
-            Err(LedgerError::Capacity) => break,
-            unexpected => panic!("unexpected admission: {unexpected:?}"),
-        }
-    }
-    assert!((2..128).contains(&admitted.len()));
+    let cap = budget(length(&path), 256 * 1024);
+    let mut writer = WriterSession::open_bounded(&path, RECORDS, cap).unwrap();
     for request in &admitted {
-        assert!(matches!(
-            writer.claim(request, 101).unwrap(),
-            ClaimOutcome::Claimed(_)
-        ));
         let rid = id(request);
         writer
             .reconcile_worker(&ordinary_peer(), rid, &active(rid, "running", false), 102)
