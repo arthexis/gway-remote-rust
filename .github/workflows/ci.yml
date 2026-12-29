@@ -92,9 +92,10 @@ jobs:
           source="$RUNNER_TEMP/openssh-10.0p2.tar.gz"
           curl -fsSL --retry 3 https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.0p2.tar.gz -o "$source"
           echo "021a2e709a0edf4250b1256bd5a9e500411a90dddabea830ed59cef90eb9d85c  $source" | sha256sum -c -
-          tar -xzf "$source" -C "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/pinned-openssh"
+          tar -xzf "$source" -C "$RUNNER_TEMP/pinned-openssh" --strip-components=1
           (
-            cd "$RUNNER_TEMP/openssh-10.0p2"
+            cd "$RUNNER_TEMP/pinned-openssh"
             ./configure --prefix=/usr --sysconfdir=/etc/ssh > configure-summary.log
             make -j2 ssh
           )
@@ -103,7 +104,7 @@ jobs:
           sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             bash tests/pilot-broker-vm.sh "$PWD/target/release/gway-remote-rust-pilot" \
               packaging/linux/gway-remote-rust-pilot.service packaging/linux/sshd_config.example \
-              "$client_test" "$RUNNER_TEMP/openssh-10.0p2/ssh"
+              "$client_test" "$RUNNER_TEMP/pinned-openssh/ssh"
       - name: Build and compare two ARM64 pilot packages
         if: matrix.target == 'linux-arm64'
         shell: bash
