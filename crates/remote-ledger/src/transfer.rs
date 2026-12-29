@@ -9,6 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+mod private;
+
+#[cfg(unix)]
+pub use private::{
+    PrivateFileSink, PrivateTransferError, PrivateTransferKey, PrivateTransferStore,
+};
+
 mod quota;
 
 pub use quota::{QuotaError, QuotaLimit, QuotaUsage, TransferQuotas, TransferReservation};
