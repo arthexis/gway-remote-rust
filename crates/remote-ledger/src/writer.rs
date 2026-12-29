@@ -10,20 +10,21 @@ const MAX_RECOVERY_PAGE: u32 = 256;
 /// tasks have stopped. The database closes before the lock is released.
 /// A persistent empty lock file is not evidence of a living process.
 pub struct WriterSession {
-    ledger: Ledger,
+    pub(super) ledger: Ledger,
     _lease: fs::File,
+    pub(super) gateway: bool,
 }
 
 impl WriterSession {
     /// Record-only compatibility entry point for preview callers.
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true)
+        Self::start(path, record_limit, None, true, false)
     }
 
     /// Record-only compatibility entry point. Never use as fallback when
     /// bounded startup fails.
     pub fn open_existing(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false)
+        Self::start(path, record_limit, None, false, false)
     }
 
     /// Require a protected stationary local installation with one writer.
@@ -33,7 +34,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true)
+        Self::start(path, record_limit, Some(budget), true, false)
     }
 
     /// Supply the installation budget again on every restart. Only clean
@@ -44,7 +45,34 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false)
+        Self::start(path, record_limit, Some(budget), false, false)
+    }
+
+    /// Initialize the authoritative routing store once for the gateway.
+    /// Ordinary node ledgers keep their existing schema.
+    pub fn create_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, None, true, true)
+    }
+
+    /// A missing, ordinary, or invalid database cannot admit new routes.
+    pub fn open_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, None, false, true)
+    }
+
+    pub fn create_bounded_gateway(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, Some(budget), true, true)
+    }
+
+    pub fn open_bounded_gateway(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, Some(budget), false, true)
     }
 
     fn start(
@@ -52,6 +80,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: Option<WriterByteBudget>,
         create: bool,
+        gateway: bool,
     ) -> Result<Self, LedgerError> {
         if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
             return Err(LedgerError::Storage);
@@ -68,6 +97,9 @@ impl WriterSession {
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
                 |db| {
+                    if gateway {
+                        super::gateway_dispatch::initialize(db)?;
+                    }
                     if let Some(limit) = budget {
                         limit.validate(db)?;
                     }
@@ -78,7 +110,7 @@ impl WriterSession {
             if let Some(limit) = budget {
                 offline::check_image(path, limit.database_bytes)?;
             }
-            let ledger = Ledger::open_bound(path, Some(&canonical))?;
+            let ledger = Ledger::open_bound_mode(path, Some(&canonical), gateway)?;
             if let Some(limit) = budget {
                 offline::check_size(&ledger.db, validate_file(path)?.len())?;
                 offline::cap_pages(&ledger.db, limit.database_bytes)?;
@@ -91,6 +123,7 @@ impl WriterSession {
         Ok(Self {
             ledger,
             _lease: lease,
+            gateway,
         })
     }
 

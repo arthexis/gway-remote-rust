@@ -407,25 +407,26 @@ fn watchtower_pilot_admission_is_explicit_and_fail_closed() {
     };
 
     let fixture = Fixture::new();
+    let routes_dir = Scratch::new();
+    let limit = std::num::NonZeroU32::new(8).unwrap();
+    let mut writer =
+        remote_ledger::WriterSession::create_gateway(&routes_dir.ledger(), limit).unwrap();
     let args = |extra: &str| {
         GatewayExecArgs::decode(format!(
             r#"{{"node":"{NAME}","request_id":"00000000000000000000000000000001","command":"exit 0"{extra}}}"#
         ).as_bytes()).unwrap()
     };
-    assert!(matches!(
-        ExecutionRoutes::default().submit(&fixture.source, user(1), args(""), NOW),
-        Ok(Submission::Python(_))
-    ));
     let node = NAME.parse().unwrap();
     let mut routes = ExecutionRoutes::with_pilot(node);
     assert!(matches!(
-        routes.submit(&fixture.source, user(1), args(""), NOW),
+        routes.submit(&fixture.source, user(1), &mut writer, args(""), NOW),
         Err(RouteError::Authority(AuthError::NodeRouteDenied))
     ));
     assert!(matches!(
         routes.submit(
             &fixture.source,
             user(1),
+            &mut writer,
             args(r#","profile":"extended""#),
             NOW
         ),
@@ -439,13 +440,28 @@ fn watchtower_pilot_admission_is_explicit_and_fail_closed() {
     )
     .unwrap();
     assert!(matches!(
-        routes.submit(&fixture.source, read, args(""), NOW),
+        routes.submit(&fixture.source, read, &mut writer, args(""), NOW),
         Err(RouteError::Authority(AuthError::ScopeDenied))
     ));
     routes.close_pilot_admission();
     assert!(matches!(
-        routes.submit(&fixture.source, user(1), args(""), NOW),
+        routes.submit(&fixture.source, user(1), &mut writer, args(""), NOW),
         Err(RouteError::Authority(AuthError::NodeRouteDenied))
+    ));
+    assert!(matches!(
+        ExecutionRoutes::default().submit(&fixture.source, user(1), &mut writer, args(""), NOW),
+        Ok(Submission::Python(_))
+    ));
+    drop(writer);
+    let mut writer =
+        remote_ledger::WriterSession::open_gateway(&routes_dir.ledger(), limit).unwrap();
+    assert!(matches!(
+        routes.submit(&fixture.source, user(1), &mut writer, args(""), NOW),
+        Ok(Submission::PythonPrior(_))
+    ));
+    assert!(matches!(
+        ExecutionRoutes::default().submit(&fixture.source, user(2), &mut writer, args(""), NOW),
+        Err(RouteError::Authority(AuthError::RequestOwnershipMismatch))
     ));
 }
 
@@ -585,11 +601,9 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
         None,
     )
     .unwrap();
-    let mut writer = WriterSession::create_new(
-        &directory.join("client-ledger"),
-        NonZeroU32::new(8).unwrap(),
-    )
-    .unwrap();
+    let limit = NonZeroU32::new(8).unwrap();
+    let directory_path = directory.join("client-ledger");
+    let mut writer = WriterSession::create_gateway(&directory_path, limit).unwrap();
     writer.reserve(&binding, now(), now() + 60).unwrap();
     let ready = PendingSubmit::new(binding)
         .unwrap()
@@ -653,7 +667,7 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
     )
     .unwrap();
     let Submission::Rust(submit) = routes
-        .submit(&source, principal, args.clone(), now())
+        .submit(&source, principal, &mut writer, args.clone(), now())
         .unwrap()
     else {
         panic!("enabled pilot selected the Python path");
@@ -669,7 +683,20 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
     };
     // Simulate losing the dispatch evidence before the ledger commit.
     let _uncommitted = claim.send();
-    let Submission::Rust(retry) = routes.submit(&source, principal, args, now()).unwrap() else {
+    drop(writer);
+    let mut writer = WriterSession::open_gateway(&directory_path, limit).unwrap();
+    assert!(matches!(
+        ExecutionRoutes::default().submit(&source, principal, &mut writer, args.clone(), now()),
+        Err(RouteError::Authority(AuthError::NodeRouteDenied))
+    ));
+    assert_eq!(
+        writer.get(gateway_id).unwrap().unwrap().state(),
+        LedgerState::Dispatching
+    );
+    let Submission::Rust(retry) = routes
+        .submit(&source, principal, &mut writer, args, now())
+        .unwrap()
+    else {
         panic!("a Rust request cannot be redirected to Python");
     };
     let retry = retry
@@ -705,4 +732,62 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
         assert!(Instant::now() < limit, "lost receipt did not reconcile");
         std::thread::sleep(Duration::from_millis(20));
     }
+
+    let routes = ExecutionRoutes::with_pilot(node.clone());
+    let timeout_id = RequestId::generate().unwrap();
+    let timeout_args = GatewayExecArgs::decode(
+        &serde_json::to_vec(&serde_json::json!({
+            "node": node.as_str(), "request_id": timeout_id.to_string(),
+            "command": "/bin/sleep 90 & wait",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let Submission::Rust(timeout) = routes
+        .submit(&source, principal, &mut writer, timeout_args, now())
+        .unwrap()
+    else {
+        panic!("timeout request missed the pilot");
+    };
+    let timeout = timeout
+        .authenticate_openssh(&mut current, SshCancel::new().unwrap(), deadline())
+        .unwrap();
+    let StartOutcome::Claimed(claim) = timeout
+        .reserve_then_claim(&mut writer, now(), now() + 90)
+        .unwrap()
+    else {
+        panic!("timeout request was already claimed");
+    };
+    assert_eq!(
+        claim.send().persist(&mut writer, now()).unwrap().state(),
+        LedgerState::Dispatched
+    );
+    let limit = Instant::now() + Duration::from_secs(75);
+    loop {
+        let receipt = routes
+            .followup(&source, principal, &writer, timeout_id, result, now())
+            .unwrap()
+            .exchange_openssh(&mut current, SshCancel::new().unwrap(), deadline())
+            .unwrap()
+            .reconcile(&mut writer, now())
+            .unwrap();
+        if receipt.state() == LedgerState::Terminal(TerminalState::TimedOut) {
+            assert_eq!(receipt.legacy_exit_code(), None);
+            break;
+        }
+        assert!(
+            Instant::now() < limit,
+            "native deadline did not terminate the request"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    let mut revoked: serde_json::Value =
+        serde_json::from_slice(&fs::read(&inventory).unwrap()).unwrap();
+    revoked["nodes"][0]["registered"] = serde_json::json!(false);
+    write(&inventory, serde_json::to_vec(&revoked).unwrap());
+    assert!(matches!(
+        routes.followup(&source, principal, &writer, timeout_id, result, now()),
+        Err(RouteError::Authority(AuthError::NodeNotEnrolled))
+    ));
 }

@@ -28,7 +28,11 @@ fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, LedgerError> {
 /// with the existing store; no triggers/constraints/views may silently change
 /// under an intact SQLite header. The reference DB is disposable RAM only.
 /// Full foreign-key verification happens once at startup, not each poll.
-pub(super) fn validate(db: &Connection, native_output: bool) -> Result<(), LedgerError> {
+pub(super) fn validate(
+    db: &Connection,
+    native_output: bool,
+    gateway: bool,
+) -> Result<(), LedgerError> {
     let reference = Connection::open_in_memory().map_err(storage)?;
     reference
         .pragma_update(None, "foreign_keys", true)
@@ -37,6 +41,9 @@ pub(super) fn validate(db: &Connection, native_output: bool) -> Result<(), Ledge
         initialize(&reference)?;
     } else {
         reference.execute_batch(DDL).map_err(storage)?;
+    }
+    if gateway {
+        super::gateway_dispatch::initialize(&reference)?;
     }
     for query in [
         "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_' ORDER BY type,name",

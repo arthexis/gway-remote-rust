@@ -13,7 +13,7 @@ openssh_client=${5:-}
 listen_address=127.0.0.1
 if [ -n "$rust_client_test" ]; then
     test -x "$openssh_client"
-    listen_address=10.254.99.7
+    listen_address=10.254.99.6
 fi
 ssh_user=gway-rust-pilot-ssh
 workload_user=gway-rust-pilot-work
@@ -33,15 +33,27 @@ done
 
 scratch=$(mktemp -d)
 sshd_pid=
-loopback_added=no
+client_ns=
+server_ns=
+veth_client=
+veth_server=
+client_network=()
+server_network=()
 cleanup() {
     if [ -n "$sshd_pid" ]; then
         kill "$sshd_pid" 2>/dev/null || true
         wait "$sshd_pid" 2>/dev/null || true
     fi
     systemctl stop "$unit" || true
-    if [ "$loopback_added" = yes ]; then
-        ip address del "$listen_address/32" dev lo
+    if [ -n "$client_ns" ]; then
+        ip netns del "$client_ns" || true
+    fi
+    if [ -n "$server_ns" ]; then
+        ip netns del "$server_ns" || true
+    fi
+    if [ -n "$veth_client" ]; then
+        ip link del "$veth_client" 2>/dev/null || true
+        ip link del "$veth_server" 2>/dev/null || true
     fi
     if [ "${succeeded:-}" != yes ]; then
         journalctl -u "$unit" --no-pager -n 30 || true
@@ -75,11 +87,31 @@ install -Dm0644 "$unit_source" "$unitfile"
 ssh-keygen -q -t ed25519 -N '' -f "$scratch/client"
 ssh-keygen -q -t ed25519 -N '' -f "$config/ssh_host_ed25519_key"
 install -m 0644 "$scratch/client.pub" "$config/authorized_keys"
-if [ "$listen_address" != 127.0.0.1 ]; then
-    ip address add "$listen_address/32" dev lo
-    loopback_added=yes
+if [ -n "$rust_client_test" ]; then
+    # These IPv4 addresses exist only on disposable peers. Neither peer
+    # has a default route or an address for the other on loopback.
+    client_ns=gw-client-$$
+    server_ns=gw-server-$$
+    veth_client=gwc$$
+    veth_server=gws$$
+    ip netns add "$client_ns"
+    ip netns add "$server_ns"
+    ip link add "$veth_client" type veth peer name "$veth_server"
+    ip link set "$veth_client" netns "$client_ns"
+    ip link set "$veth_server" netns "$server_ns"
+    ip -n "$client_ns" link set lo up
+    ip -n "$server_ns" link set lo up
+    ip -n "$client_ns" addr add 10.254.99.5/30 dev "$veth_client"
+    ip -n "$server_ns" addr add "$listen_address/30" dev "$veth_server"
+    ip -n "$client_ns" link set "$veth_client" up
+    ip -n "$server_ns" link set "$veth_server" up
+    test -z "$(ip -n "$client_ns" route show default)"
+    test -z "$(ip -n "$server_ns" route show default)"
+    ip -n "$client_ns" route get "$listen_address" | grep -F "dev $veth_client"
+    client_network=(ip netns exec "$client_ns")
+    server_network=(ip netns exec "$server_ns")
 fi
-port=$(python3 - "$listen_address" <<'PY'
+port=$("${server_network[@]}" python3 - "$listen_address" <<'PY'
 import socket
 import sys
 with socket.socket() as sock:
@@ -104,7 +136,7 @@ directory = pathlib.Path(sys.argv[1])
 ssh, workload = (pwd.getpwnam(name) for name in sys.argv[2:4])
 scratch = pathlib.Path(sys.argv[4])
 host = (directory / "ssh_host_ed25519_key.pub").read_text().split()[1]
-config = dict(node="gway-987654321", address="10.254.99.7",
+config = dict(node="gway-987654321", address=sys.argv[5],
               host_key_sha256=hashlib.sha256(base64.b64decode(host)).hexdigest(),
               principal="000000000000000000000001",
               ssh_uid=ssh.pw_uid, ssh_gid=ssh.pw_gid,
@@ -130,9 +162,9 @@ for _ in {1..100}; do
 done
 test -S "$runtime/requests.sock"
 /usr/sbin/sshd -t -f "$scratch/sshd_config"
-/usr/sbin/sshd -D -e -f "$scratch/sshd_config" 2>"$scratch/sshd.log" &
+"${server_network[@]}" /usr/sbin/sshd -D -e -f "$scratch/sshd_config" 2>"$scratch/sshd.log" &
 sshd_pid=$!
-python3 - "$scratch" "$unit" "$ssh_user" "$workload_user" "$port" "$listen_address" <<'PY'
+"${client_network[@]}" python3 - "$scratch" "$unit" "$ssh_user" "$workload_user" "$port" "$listen_address" <<'PY'
 import json
 from pathlib import Path
 import socket
@@ -175,6 +207,14 @@ def online():
         return False
 
 wait_for(online)
+foreign_key = (Path(scratch) / "client.pub").read_text().split()
+foreign = Path(scratch) / "foreign-host"
+foreign.write_text(f"[{address}]:{port} {foreign_key[0]} {foreign_key[1]}\n")
+wrong_pin = [f"-oUserKnownHostsFile={foreign}" if argument.startswith("-oUserKnownHostsFile=")
+             else argument for argument in remote]
+mismatch = subprocess.run(wrong_pin, input=wire("submit", "a" * 32, command="exit 19"),
+                          capture_output=True, timeout=10)
+assert mismatch.returncode and not mismatch.stdout and b"Host key verification failed" in mismatch.stderr
 ok = "1" * 32
 failure = subprocess.run(
     ["runuser", "-u", workload, "-g", login, "--", f"/usr/libexec/{unit}", "relay"],
@@ -213,7 +253,7 @@ PY
 if [ -n "$rust_client_test" ]; then
     # The pinned client replaces the executable only inside the test's
     # private mount namespace. The runner and listener keep their binaries.
-    unshare --mount --propagation private bash -eu -c '
+    "${client_network[@]}" unshare --mount --propagation private bash -eu -c '
         mount --bind "$1" /usr/bin/ssh
         env GWAY_TEST_PILOT_CLIENT="$2" "$3" --exact openssh::real_pilot_client_submits_and_reconciles_over_dedicated_port --nocapture
     ' pilot-client "$openssh_client" "$scratch" "$rust_client_test"

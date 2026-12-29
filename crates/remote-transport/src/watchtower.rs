@@ -3,13 +3,16 @@
 //! not expose a public endpoint or turn a transport failure into Python work.
 use crate::{
     AuthenticatedSubmit, ExchangeError, Followup, LegacyChannel, PendingFollowup, PendingSubmit,
-    REQUEST_LIMIT, RPC_LIMIT, ReceivedFollowup,
+    REQUEST_LIMIT, RPC_LIMIT, ReceivedFollowup, StartOutcome,
 };
 use remote_auth::{
-    AuthError, AuthorizedPrincipal, EnrollmentSnapshot, NodeClass, NodeIntent, NodeRoute,
-    resolve_node_route,
+    AuthError, AuthorizedPrincipal, CoreAccess, EnrollmentSnapshot, NodeClass, NodeIntent,
+    NodeRoute, resolve_node_route,
 };
-use remote_ledger::{LedgerError, RequestBinding, RequestSnapshot, WriterSession};
+use remote_ledger::{
+    ExecutionBackend, GatewayRouteClaim, LedgerError, RequestBinding, RequestSnapshot,
+    WriterSession,
+};
 use remote_protocol::{
     BudgetRequest, GatewayExecArgs, LegacyOperation, LegacyRequest, NodeId, RequestId,
 };
@@ -25,6 +28,7 @@ pub struct ExecutionRoutes {
 
 pub enum Submission {
     Python(GatewayExecArgs),
+    PythonPrior(RequestId),
     Rust(PilotSubmit),
 }
 
@@ -54,13 +58,34 @@ impl ExecutionRoutes {
         &self,
         enrollment: &impl EnrollmentSnapshot,
         principal: AuthorizedPrincipal,
+        writer: &mut WriterSession,
         args: GatewayExecArgs,
         now: i64,
     ) -> Result<Submission, RouteError> {
-        if self.pilot.as_ref() != Some(args.node()) {
-            return Ok(Submission::Python(args));
+        if principal.access() != CoreAccess::Execute {
+            return Err(RouteError::Authority(AuthError::ScopeDenied));
         }
-        if !self.admit_pilot {
+        let id = args.request_id();
+        let prior = writer
+            .gateway_backend(id, principal, args.node())
+            .map_err(ledger)?;
+        let selected = self.pilot.as_ref() == Some(args.node());
+        if prior == Some(ExecutionBackend::Python) {
+            return Ok(Submission::PythonPrior(id));
+        }
+        if prior.is_none() && !selected {
+            return match writer
+                .assign_gateway_backend(&args, principal, ExecutionBackend::Python)
+                .map_err(ledger)?
+            {
+                GatewayRouteClaim::New(ExecutionBackend::Python) => Ok(Submission::Python(args)),
+                GatewayRouteClaim::Prior(ExecutionBackend::Python) => {
+                    Ok(Submission::PythonPrior(id))
+                }
+                _ => Err(ledger(LedgerError::BindingMismatch)),
+            };
+        }
+        if !selected || !self.admit_pilot {
             return Err(RouteError::Authority(AuthError::NodeRouteDenied));
         }
         if args.budget() != BudgetRequest::Legacy || args.require_legacy_compatible().is_err() {
@@ -79,7 +104,19 @@ impl ExecutionRoutes {
         if frame.len() > REQUEST_LIMIT {
             return Err(RouteError::Exchange(ExchangeError::Unsupported));
         }
-        Ok(Submission::Rust(PilotSubmit { route, args }))
+        match writer
+            .assign_gateway_backend(&args, principal, ExecutionBackend::Rust)
+            .map_err(ledger)?
+        {
+            GatewayRouteClaim::New(ExecutionBackend::Rust)
+            | GatewayRouteClaim::Prior(ExecutionBackend::Rust) => {}
+            _ => return Err(ledger(LedgerError::BindingMismatch)),
+        }
+        Ok(Submission::Rust(PilotSubmit {
+            route,
+            args,
+            writer_id: writer.ledger_id(),
+        }))
     }
 
     /// Use for a Rust-owned ID. The gateway preserves that ownership after
@@ -98,6 +135,13 @@ impl ExecutionRoutes {
             .as_ref()
             .ok_or(RouteError::Authority(AuthError::NodeRouteDenied))?;
         let route = pilot_route(enrollment, principal, node, now)?;
+        if writer
+            .gateway_backend(id, principal, node)
+            .map_err(ledger)?
+            != Some(ExecutionBackend::Rust)
+        {
+            return Err(RouteError::Authority(AuthError::RequestOwnershipMismatch));
+        }
         let pending = PendingFollowup::load(writer, id, operation).map_err(RouteError::Exchange)?;
         let owner = pending.prior.binding().owner();
         if owner.node() != node
@@ -108,6 +152,13 @@ impl ExecutionRoutes {
             return Err(RouteError::Authority(AuthError::RequestOwnershipMismatch));
         }
         Ok(PilotFollowup { route, pending })
+    }
+}
+
+fn ledger(error: LedgerError) -> RouteError {
+    match error {
+        LedgerError::BindingMismatch => RouteError::Authority(AuthError::RequestOwnershipMismatch),
+        _ => RouteError::Exchange(ExchangeError::Ledger(error)),
     }
 }
 
@@ -134,6 +185,7 @@ fn pilot_route(
 pub struct PilotSubmit {
     route: NodeRoute,
     args: GatewayExecArgs,
+    writer_id: RequestId,
 }
 
 impl PilotSubmit {
@@ -141,7 +193,7 @@ impl PilotSubmit {
         self,
         mut channel: C,
         deadline: Instant,
-    ) -> Result<AuthenticatedSubmit<C>, ExchangeError> {
+    ) -> Result<AuthenticatedPilotSubmit<C>, ExchangeError> {
         let now = Instant::now();
         let deadline = deadline.min(now + RPC_LIMIT);
         if deadline <= now {
@@ -159,7 +211,11 @@ impl PilotSubmit {
         }
         let binding = RequestBinding::authenticated_execution(&call, &self.args, None)
             .map_err(ExchangeError::Ledger)?;
-        PendingSubmit::new(binding)?.authenticated(channel, call, deadline)
+        let submit = PendingSubmit::new(binding)?.authenticated(channel, call, deadline)?;
+        Ok(AuthenticatedPilotSubmit {
+            submit,
+            writer_id: self.writer_id,
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -173,10 +229,29 @@ impl PilotSubmit {
         )>,
         cancel: crate::SshCancel,
         deadline: Instant,
-    ) -> Result<AuthenticatedSubmit<impl LegacyChannel + 'a>, ExchangeError> {
+    ) -> Result<AuthenticatedPilotSubmit<impl LegacyChannel + 'a>, ExchangeError> {
         let channel =
             crate::openssh::Channel::for_route(self.route.clone(), current, cancel, deadline);
         self.authenticate(channel, deadline)
+    }
+}
+
+pub struct AuthenticatedPilotSubmit<C> {
+    submit: AuthenticatedSubmit<C>,
+    writer_id: RequestId,
+}
+
+impl<C: LegacyChannel> AuthenticatedPilotSubmit<C> {
+    pub fn reserve_then_claim(
+        self,
+        writer: &mut WriterSession,
+        now: i64,
+        expires: i64,
+    ) -> Result<StartOutcome<C>, ExchangeError> {
+        if writer.ledger_id() != self.writer_id {
+            return Err(ExchangeError::Ledger(LedgerError::WrongLedger));
+        }
+        self.submit.reserve_then_claim(writer, now, expires)
     }
 }
 
