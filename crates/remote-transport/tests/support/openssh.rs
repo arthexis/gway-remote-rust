@@ -601,9 +601,9 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
         None,
     )
     .unwrap();
-    let limit = NonZeroU32::new(8).unwrap();
+    let record_limit = NonZeroU32::new(8).unwrap();
     let directory_path = directory.join("client-ledger");
-    let mut writer = WriterSession::create_gateway(&directory_path, limit).unwrap();
+    let mut writer = WriterSession::create_gateway(&directory_path, record_limit).unwrap();
     writer.reserve(&binding, now(), now() + 60).unwrap();
     let ready = PendingSubmit::new(binding)
         .unwrap()
@@ -684,7 +684,7 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
     // Simulate losing the dispatch evidence before the ledger commit.
     let _uncommitted = claim.send();
     drop(writer);
-    let mut writer = WriterSession::open_gateway(&directory_path, limit).unwrap();
+    let mut writer = WriterSession::open_gateway(&directory_path, record_limit).unwrap();
     assert!(matches!(
         ExecutionRoutes::default().submit(&source, principal, &mut writer, args.clone(), now()),
         Err(RouteError::Authority(AuthError::NodeRouteDenied))
@@ -784,7 +784,7 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
 
     let mut revoked: serde_json::Value =
         serde_json::from_slice(&fs::read(&inventory).unwrap()).unwrap();
-    revoked["nodes"][0]["registered"] = serde_json::json!(false);
+    revoked["nodes"][0]["execute_eligible"] = serde_json::json!(false);
     write(&inventory, serde_json::to_vec(&revoked).unwrap());
     assert!(matches!(
         routes.followup(&source, principal, &writer, timeout_id, result, now()),
