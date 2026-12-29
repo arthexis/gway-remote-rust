@@ -395,3 +395,39 @@ fn unexpected_fields_and_unavailable_cancel_are_not_valid_observations() {
         Err(ProtocolError::InvalidJson)
     );
 }
+
+#[test]
+fn gateway_become_is_strict_boolean_and_old_receipts_cannot_confirm_elevation() {
+    let args = |value: &str| {
+        format!(
+            r#"{{"node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","command":"synthetic"{value}}}"#
+        )
+    };
+    for extra in ["", r#","become":false"#] {
+        let ordinary = GatewayExecArgs::decode(args(extra).as_bytes()).unwrap();
+        assert!(!ordinary.become_requested());
+        assert_eq!(ordinary.require_legacy_compatible(), Ok(()));
+    }
+    for extra in [
+        r#","become":null"#,
+        r#","become":1"#,
+        r#","become":"true""#,
+        r#","become":[] "#,
+    ] {
+        assert_eq!(
+            GatewayExecArgs::decode(args(extra).as_bytes()),
+            Err(ProtocolError::InvalidBecome)
+        );
+    }
+    let elevated = GatewayExecArgs::decode(args(r#","become":true"#).as_bytes()).unwrap();
+    assert!(elevated.become_requested());
+    assert_eq!(
+        elevated.require_legacy_compatible(),
+        Err(ProtocolError::UnsupportedElevation)
+    );
+    assert!(matches!(
+        GatewayStartReceipt::decode_for(&elevated, b"{}"),
+        Err(ProtocolError::UnsupportedElevation)
+    ));
+    assert!(GatewayExecArgs::decode(args(r#","become":false,"become":true"#).as_bytes()).is_err());
+}

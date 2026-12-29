@@ -391,9 +391,12 @@ fn recovery_caps_page_size_and_rejects_a_selected_corrupt_row() {
             source.host_key(),
             ORDINARY,
         );
-        let request =
-            remote_ledger::RequestBinding::from_trusted_digest(owner, seed.payload_digest(), None)
-                .unwrap();
+        let request = remote_ledger::RequestBinding::execution(
+            owner,
+            &remote_protocol::ShellCommand::new(super::PLAINTEXT.into()).unwrap(),
+            None,
+        )
+        .unwrap();
         writer.reserve(&request, 100, 200).unwrap();
     }
     let first = writer.recovery_page(None, limit(u32::MAX), 130).unwrap();

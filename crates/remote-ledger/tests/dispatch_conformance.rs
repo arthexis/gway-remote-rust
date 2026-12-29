@@ -61,7 +61,39 @@ impl Drop for Scratch {
 }
 
 fn fixture_binding(id: u8, kind: RequestKind) -> RequestBinding {
-    binding(id, 1, "test-node-a", KEY, kind, DIGEST)
+    let owner = fixture_owner(id, 1, "test-node-a", KEY, kind);
+    if kind == DEPLOYMENT {
+        RequestBinding::deployment(
+            owner,
+            "synthetic_app",
+            "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+        )
+        .unwrap()
+    } else {
+        RequestBinding::execution(
+            owner,
+            &ShellCommand::new(PLAINTEXT.into()).unwrap(),
+            fixture_profile(kind),
+        )
+        .unwrap()
+    }
+}
+
+fn fixture_profile(kind: RequestKind) -> Option<ProfileBinding> {
+    (kind == PROFILED).then_some(ProfileBinding::new(
+        ExecutionProfile::Standard,
+        ProfileWireVersion::RuntimeOnly,
+    ))
+}
+
+fn fixture_owner(id: u8, principal: u8, node: &str, key: &str, kind: RequestKind) -> RequestOwner {
+    RequestOwner::from_trusted_ledger(
+        format!("{id:032x}").parse().unwrap(),
+        format!("{principal:024x}").parse().unwrap(),
+        node.parse().unwrap(),
+        key.parse().unwrap(),
+        kind,
+    )
 }
 
 fn binding(
@@ -73,18 +105,9 @@ fn binding(
     digest: &str,
 ) -> RequestBinding {
     RequestBinding::from_trusted_digest(
-        RequestOwner::from_trusted_ledger(
-            format!("{id:032x}").parse().unwrap(),
-            format!("{principal:024x}").parse().unwrap(),
-            node.parse().unwrap(),
-            key.parse().unwrap(),
-            kind,
-        ),
+        fixture_owner(id, principal, node, key, kind),
         digest.parse().unwrap(),
-        (kind == PROFILED).then_some(ProfileBinding::new(
-            ExecutionProfile::Standard,
-            ProfileWireVersion::RuntimeOnly,
-        )),
+        fixture_profile(kind),
     )
     .unwrap()
 }
@@ -218,12 +241,13 @@ fn every_independent_binding_mismatch_preserves_the_original_reservation() {
     let original = fixture_binding(1, ORDINARY);
     let original_snapshot = reserve(&mut ledger, &original);
     let other_hex = "55".repeat(32);
+    let digest = original.payload_digest().to_string();
     let variants = [
-        binding(1, 2, "test-node-a", KEY, ORDINARY, DIGEST),
-        binding(1, 1, "test-node-b", KEY, ORDINARY, DIGEST),
-        binding(1, 1, "test-node-a", &other_hex, ORDINARY, DIGEST),
-        fixture_binding(1, PROFILED),
-        fixture_binding(1, DEPLOYMENT),
+        binding(1, 2, "test-node-a", KEY, ORDINARY, &digest),
+        binding(1, 1, "test-node-b", KEY, ORDINARY, &digest),
+        binding(1, 1, "test-node-a", &other_hex, ORDINARY, &digest),
+        binding(1, 1, "test-node-a", KEY, PROFILED, &digest),
+        binding(1, 1, "test-node-a", KEY, DEPLOYMENT, &digest),
         binding(1, 1, "test-node-a", KEY, ORDINARY, &other_hex),
     ];
     for changed in variants {
@@ -452,7 +476,7 @@ fn dispatch_claim_is_bound_to_the_persisted_ledger_instance() {
 }
 
 #[test]
-fn ledger_persists_the_digest_and_lookup_never_changes_the_file() {
+fn ledger_persists_the_digest_and_private_payload_and_lookup_never_changes_the_file() {
     let scratch = Scratch::new();
     let path = scratch.ledger();
     let binding = fixture_binding(1, ORDINARY);
@@ -478,12 +502,22 @@ fn ledger_persists_the_digest_and_lookup_never_changes_the_file() {
     let digest: String = observer
         .query_row("SELECT payload_digest FROM requests", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(digest, DIGEST);
-    assert!(
-        !original
-            .windows(PLAINTEXT.len())
-            .any(|part| part == PLAINTEXT.as_bytes())
-    );
+    assert_eq!(digest, binding.payload_digest().to_string());
+    let private: String = observer
+        .query_row("SELECT payload FROM request_payloads", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(private, PLAINTEXT);
+    for view in ["request_current", "request_history"] {
+        let mut stmt = observer.prepare(&format!("SELECT * FROM {view}")).unwrap();
+        assert!(!stmt.column_names().any(|column| column == "payload"));
+        let mut rows = stmt.query([]).unwrap();
+        let row = rows.next().unwrap().unwrap();
+        for index in 0..row.as_ref().column_count() {
+            if let Ok(rusqlite::types::ValueRef::Text(value)) = row.get_ref(index) {
+                assert_ne!(value, PLAINTEXT.as_bytes());
+            }
+        }
+    }
 }
 
 #[test]
@@ -685,8 +719,6 @@ fn python_execution_digests_and_profiles_survive_reopen() {
     drop(ledger);
 
     let bytes = fs::read(&path).unwrap();
-    let marker = b"fixture-digest-6b329c";
-    assert!(!bytes.windows(marker.len()).any(|window| window == marker));
     let mut reopened = Ledger::open_existing(&path).unwrap();
     let observer = probe(&path);
     for (binding, snapshot, profile, version, memory) in cases {
@@ -871,3 +903,6 @@ mod writer_lifecycle;
 
 #[path = "support/append_only_schema.rs"]
 mod append_only_schema;
+
+#[path = "support/private_payload.rs"]
+mod private_payload;

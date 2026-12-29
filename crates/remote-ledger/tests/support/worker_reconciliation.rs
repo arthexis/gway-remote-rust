@@ -47,20 +47,30 @@ impl CredentialSnapshot for Credentials {
     }
 }
 
-struct Enrollment(PinnedEndpoint);
+struct Enrollment(PinnedEndpoint, NodeClass);
 
 impl EnrollmentSnapshot for Enrollment {
     fn resolve(&self, node: &NodeId) -> Result<Option<NodeEnrollment>, AuthError> {
         assert_eq!(node, self.0.node());
         Ok(Some(NodeEnrollment::Attested {
             endpoint: self.0.clone(),
-            class: NodeClass::Managed,
+            class: self.1,
             identity_valid_until: NOW + 500,
         }))
     }
 }
 
-fn peer(user: u8, node: &str, key: &str, intent: NodeIntent) -> AuthenticatedNodeCall {
+pub(super) fn peer(user: u8, node: &str, key: &str, intent: NodeIntent) -> AuthenticatedNodeCall {
+    peer_with_class(user, node, key, intent, NodeClass::Managed)
+}
+
+pub(super) fn peer_with_class(
+    user: u8,
+    node: &str,
+    key: &str,
+    intent: NodeIntent,
+    class: NodeClass,
+) -> AuthenticatedNodeCall {
     let store = Credentials(format!("{user:024x}").parse().unwrap());
     let principal =
         authorize_core(&store, "synthetic-authority", intent.required_access(), NOW).unwrap();
@@ -70,7 +80,7 @@ fn peer(user: u8, node: &str, key: &str, intent: NodeIntent) -> AuthenticatedNod
         key.parse().unwrap(),
     )
     .unwrap();
-    let inventory = Enrollment(endpoint.clone());
+    let inventory = Enrollment(endpoint.clone(), class);
     resolve_node_route(&inventory, principal, endpoint.node(), intent, NOW)
         .unwrap()
         .authenticate_peer(
