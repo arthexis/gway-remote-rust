@@ -472,3 +472,8 @@ const REMAINING_EVENTS: &str = "
             THEN 6 - e.rank + (legacy_exit_code IS NULL)
         ELSE 9 END)
     FROM request_current c LEFT JOIN worker_evidence_kinds e ON e.code=c.worker_evidence";
+
+#[cfg(target_os = "linux")]
+mod native_linux;
+#[cfg(target_os = "linux")]
+pub use native_linux::{CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError};

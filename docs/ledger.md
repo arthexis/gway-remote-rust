@@ -432,3 +432,26 @@ A future runtime can persist the observed exit code or signal separately
 from the local stop request. Reattachment observes a live task. Durable
 claim binding, persistence of process evidence, recovery of exit status
 after restart and descendant cleanup require runtime integration.
+
+## Linux process evidence in schema 10
+
+The node writer can consume a durable execution claim to launch an
+authorized direct child. It records a verified Linux identity alongside the
+dispatch event in the same transaction. A later commit pairs the observed
+wait status and optional stop request with the terminal event. The legacy
+receipt exposes the exit code only when the kernel reported one. The
+private evidence retains the signal and cancellation or deadline request.
+The receipt has no retained process output in this increment.
+
+Recovery under the writer lease first checks for a committed outcome. For a
+live process it acquires a fresh pidfd and verifies the stored identity.
+Loss of wait evidence leaves `Uncertain` and the claim consumed. If the
+writer loses storage capacity after launch, the local supervisor cleans up
+the direct child and the durable claim still prevents another launch.
+A reopened live handle can observe the process but cannot reap the old
+parent's child or supply its exit status.
+
+The schema advances from the unshipped schema 9. Existing schema 9 files
+require explicit migration before reopening. The Linux adapter is intended
+for controlled direct children. Forced-command wiring, descendant
+containment and output retention remain future integration work.

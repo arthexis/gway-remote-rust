@@ -24,12 +24,14 @@ pub use offline::{
 };
 mod schema;
 mod writer;
+#[cfg(target_os = "linux")]
+pub use writer::{CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError};
 pub use writer::{
     RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterByteBudget, WriterSession,
 };
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {

@@ -188,3 +188,38 @@ BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
 CREATE TRIGGER request_payloads_context_binding BEFORE INSERT ON request_payloads
 WHEN (SELECT context_requested FROM requests WHERE request_id=NEW.request_id) IS NOT (NEW.context_json IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'context binding mismatch'); END;
+
+-- The trusted Linux worker owns this private evidence. Handles never cross
+-- the database boundary. Both identity and wait status are immutable.
+CREATE TABLE linux_process_evidence (
+    request_id TEXT NOT NULL,
+    event_no INTEGER NOT NULL,
+    identity_json TEXT,
+    exit_code INTEGER,
+    signal INTEGER,
+    stop_request TEXT CHECK(stop_request IN ('cancel','deadline')),
+    PRIMARY KEY(request_id,event_no),
+    FOREIGN KEY(request_id,event_no) REFERENCES request_events(request_id,event_no),
+    CHECK(
+        (identity_json IS NOT NULL AND length(CAST(identity_json AS BLOB)) BETWEEN 2 AND 512
+            AND exit_code IS NULL AND signal IS NULL AND stop_request IS NULL)
+        OR (identity_json IS NULL AND (
+            (exit_code IS NOT NULL AND exit_code BETWEEN 0 AND 255 AND signal IS NULL)
+            OR (signal IS NOT NULL AND signal BETWEEN 1 AND 64 AND exit_code IS NULL)))
+    )
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX linux_identity_once ON linux_process_evidence(request_id) WHERE identity_json IS NOT NULL;
+CREATE UNIQUE INDEX linux_exit_once ON linux_process_evidence(request_id) WHERE identity_json IS NULL;
+CREATE TRIGGER linux_evidence_insert BEFORE INSERT ON linux_process_evidence BEGIN
+    SELECT CASE WHEN NEW.identity_json IS NOT NULL AND NOT EXISTS(
+      SELECT 1 FROM request_events WHERE request_id=NEW.request_id AND event_no=NEW.event_no
+        AND origin='dispatch' AND state='dispatched')
+      THEN RAISE(ABORT,'invalid process event') END;
+    SELECT CASE WHEN NEW.identity_json IS NULL AND (
+      NOT EXISTS(SELECT 1 FROM linux_process_evidence WHERE request_id=NEW.request_id AND identity_json IS NOT NULL AND event_no<NEW.event_no)
+      OR NOT EXISTS(SELECT 1 FROM request_events WHERE request_id=NEW.request_id AND event_no=NEW.event_no
+        AND origin='worker' AND worker_evidence='terminal_result' AND legacy_exit_code IS NEW.exit_code))
+      THEN RAISE(ABORT,'invalid exit event') END;
+END;
+CREATE TRIGGER linux_evidence_no_update BEFORE UPDATE ON linux_process_evidence BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER linux_evidence_no_delete BEFORE DELETE ON linux_process_evidence BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
