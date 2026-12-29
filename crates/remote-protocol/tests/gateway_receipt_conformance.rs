@@ -431,3 +431,39 @@ fn gateway_become_is_strict_boolean_and_old_receipts_cannot_confirm_elevation() 
     ));
     assert!(GatewayExecArgs::decode(args(r#","become":false,"become":true"#).as_bytes()).is_err());
 }
+
+#[test]
+fn auto_receipt_enforces_the_same_effective_memory_floor_for_each_wire_version() {
+    let high = json!({
+        "node": NODE, "request_id": ID, "command": "synthetic",
+        "profile": "auto", "min_runtime_seconds": 240, "min_memory_mib": 256,
+    });
+    let mut fits_v2 = high.clone();
+    fits_v2["min_memory_mib"] = json!(128);
+
+    for profile in [ExecutionProfile::Standard, ExecutionProfile::Extended] {
+        let mut reply = json!({
+            "node": NODE, "request_id": ID, "status": "dispatched",
+            "profile": profile.wire_name(), "runtime_seconds": profile.runtime_seconds(),
+            "profile_version": 2,
+        });
+        assert_eq!(start(&high, &reply), Err(ProtocolError::MismatchedReceipt));
+        assert_eq!(
+            start(&fits_v2, &reply).unwrap().binding().profile(),
+            Some(ProfileBinding::new(
+                profile,
+                ProfileWireVersion::RuntimeOnly
+            ))
+        );
+
+        reply["profile_version"] = json!(3);
+        reply["memory_max_bytes"] = json!(profile.memory_bytes().get());
+        assert_eq!(
+            start(&high, &reply).unwrap().binding().profile(),
+            Some(ProfileBinding::new(
+                profile,
+                ProfileWireVersion::RuntimeAndMemory
+            ))
+        );
+    }
+}

@@ -282,3 +282,34 @@ fn canonical_deployment_payload_is_private_and_family_bound_after_reopen() {
         Err(LedgerError::BindingMismatch)
     );
 }
+
+#[test]
+fn authenticated_auto_binding_checks_effective_profile_memory_and_runtime() {
+    let caller = peer(1, "test-node-a", KEY, NodeIntent::ProfiledExecution);
+    let strict = args(json!({"profile":"auto", "min_runtime_seconds":240, "min_memory_mib":256}));
+    let fits_v2 = args(json!({"profile":"auto", "min_runtime_seconds":240, "min_memory_mib":128}));
+    let extended_runtime =
+        args(json!({"profile":"auto", "min_runtime_seconds":301, "min_memory_mib":128}));
+
+    for profile in [ExecutionProfile::Standard, ExecutionProfile::Extended] {
+        let v2 = ProfileBinding::new(profile, ProfileWireVersion::RuntimeOnly);
+        let v3 = ProfileBinding::new(profile, ProfileWireVersion::RuntimeAndMemory);
+        assert_eq!(
+            RequestBinding::authenticated_execution(&caller, &strict, Some(v2)),
+            Err(LedgerError::BindingMismatch),
+            "{profile:?} v2 supplies only 128 MiB"
+        );
+        for (request, expected) in [(&strict, v3), (&fits_v2, v2)] {
+            let binding =
+                RequestBinding::authenticated_execution(&caller, request, Some(expected)).unwrap();
+            assert_eq!(binding.profile(), Some(expected));
+        }
+        let runtime_result =
+            RequestBinding::authenticated_execution(&caller, &extended_runtime, Some(v2));
+        if profile == ExecutionProfile::Standard {
+            assert_eq!(runtime_result, Err(LedgerError::BindingMismatch));
+        } else {
+            assert_eq!(runtime_result.unwrap().profile(), Some(v2));
+        }
+    }
+}
