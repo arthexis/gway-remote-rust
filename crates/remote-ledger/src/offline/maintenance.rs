@@ -47,7 +47,7 @@ impl<'a> LegacyMaintenance<'a> {
             .ok_or(LedgerError::Capacity)?;
         let tx = db.transaction().map_err(storage)?;
         check_size(&tx, stage_len)?;
-        let (id, path, native_output) = validate_schema(&tx)?;
+        let (id, path, native_output, _) = validate_schema(&tx)?;
         if path.as_deref() != Some(self.canonical.as_str()) {
             return Err(LedgerError::WrongLedger);
         }

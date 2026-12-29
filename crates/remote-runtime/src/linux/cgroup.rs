@@ -125,6 +125,35 @@ impl CgroupRoot {
         self.stage_inner(request_id, command, uid, gid, true, Some(profile))
     }
 
+    /// The opt-in broker must run in a separate service subgroup. Enable
+    /// controllers only on this protected, otherwise process-free parent.
+    pub fn enable_profile_controllers(&self) -> io::Result<()> {
+        let members = protected_control(&self.directory, "cgroup.procs")?;
+        if !read_small(std::fs::File::from(members))?.trim().is_empty() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let control = openat(
+            &self.directory,
+            "cgroup.subtree_control",
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        protected(&control)?;
+        const ENABLE: &[u8] = b"+memory +pids";
+        if rustix::io::write(&control, ENABLE)? != ENABLE.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let active = protected_control(&self.directory, "cgroup.subtree_control")?;
+        let active = read_small(std::fs::File::from(active))?;
+        if !["memory", "pids"]
+            .into_iter()
+            .all(|name| active.split_ascii_whitespace().any(|word| word == name))
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(())
+    }
+
     /// Check current headroom at every cgroup ancestor and on the host.
     /// This is a point-in-time admission check, not a reservation of memory
     /// or tasks against other workloads. Kernel ceilings still apply.

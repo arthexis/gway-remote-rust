@@ -35,6 +35,7 @@ pub use writer::{
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
 const SCHEMA_VERSION: i64 = 11;
 const PREVIOUS_SCHEMA_VERSION: i64 = 10;
+const PROFILE_SCHEMA_VERSION: i64 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -519,6 +520,7 @@ pub struct Ledger {
     record_limit: Option<NonZeroU32>,
     byte_budget: Option<WriterByteBudget>,
     native_output: bool,
+    native_resources: bool,
 }
 impl Ledger {
     /// Create only a fresh file at a trusted installation-owned path.
@@ -528,13 +530,14 @@ impl Ledger {
     }
 
     fn create_bound(path: &Path, writer_path: Option<&str>) -> Result<Self, LedgerError> {
-        Self::initialize_bound(path, writer_path, None, |_| Ok(()))
+        Self::initialize_bound(path, writer_path, None, false, |_| Ok(()))
     }
 
     fn initialize_bound(
         path: &Path,
         writer_path: Option<&str>,
         capacity: Option<u64>,
+        native_resources: bool,
         populate: impl FnOnce(&Connection) -> Result<(), LedgerError>,
     ) -> Result<Self, LedgerError> {
         protected_parent(path)?;
@@ -563,9 +566,20 @@ impl Ledger {
             .map_err(storage)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)
             .map_err(storage)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(storage)?;
+        tx.pragma_update(
+            None,
+            "user_version",
+            if native_resources {
+                PROFILE_SCHEMA_VERSION
+            } else {
+                SCHEMA_VERSION
+            },
+        )
+        .map_err(storage)?;
         schema::initialize(&tx)?;
+        if native_resources {
+            schema::initialize_resources(&tx)?;
+        }
         tx.execute(
             "INSERT INTO ledger_identity VALUES (1,?1,?2)",
             params![identity.to_string(), writer_path],
@@ -579,6 +593,7 @@ impl Ledger {
             record_limit: None,
             byte_budget: None,
             native_output: true,
+            native_resources,
         })
     }
 
@@ -590,7 +605,7 @@ impl Ledger {
     fn open_bound(path: &Path, expected_writer_path: Option<&str>) -> Result<Self, LedgerError> {
         let mut db = open_file(path)?;
         let tx = db.transaction().map_err(storage)?;
-        let (identity, writer_path, native_output) = validate_schema(&tx)?;
+        let (identity, writer_path, native_output, native_resources) = validate_schema(&tx)?;
         if writer_path.as_deref() != expected_writer_path {
             return Err(LedgerError::WrongLedger);
         }
@@ -603,6 +618,7 @@ impl Ledger {
             record_limit: None,
             byte_budget: None,
             native_output,
+            native_resources,
         })
     }
 
@@ -1001,7 +1017,9 @@ fn terminal_observation(
 // Validate the actual table contract instead of trusting header markers.
 // A missing/nonunique requests table is not safe to serve even if the old
 // application ID survived. This does not migrate or recreate anything.
-fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>, bool), LedgerError> {
+fn validate_schema(
+    db: &Connection,
+) -> Result<(RequestId, Option<String>, bool, bool), LedgerError> {
     let invalid = |_| LedgerError::InvalidSchema;
     let app: i64 = db
         .pragma_query_value(None, "application_id", |r| r.get(0))
@@ -1009,11 +1027,17 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>, bool),
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(invalid)?;
-    if app != APPLICATION_ID || !matches!(version, PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION) {
+    if app != APPLICATION_ID
+        || !matches!(
+            version,
+            PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION | PROFILE_SCHEMA_VERSION
+        )
+    {
         return Err(LedgerError::InvalidSchema);
     }
-    let native_output = version == SCHEMA_VERSION;
-    schema::validate(db, native_output)?;
+    let native_resources = version == PROFILE_SCHEMA_VERSION;
+    let native_output = version != PREVIOUS_SCHEMA_VERSION;
+    schema::validate(db, native_output, native_resources)?;
     let mut statement = db
         .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;
@@ -1032,6 +1056,7 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>, bool),
         identity.parse().map_err(|_| LedgerError::InvalidSchema)?,
         writer_path,
         native_output,
+        native_resources,
     ))
 }
 fn kind_storage(kind: RequestKind) -> &'static str {

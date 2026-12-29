@@ -254,6 +254,122 @@ assert call("result", captured, cursor=0) == first
 assert all_output() == expected
 print("retained private stdout/stderr: bounds, truncation, cursor replay and restart passed")
 print("systemd broker and pinned OpenSSH: peer UID, binding, receipt, cancellation, restart and isolated stop passed")
+# Use a separate fresh ledger only inside this disposable CI service.
+# Stop the legacy fixture before moving its private ledger aside.
+import sqlite3
+ledger_path = Path(f"/var/lib/{unit}/ledger.sqlite")
+dropin = Path(f"/run/systemd/system/{unit}.service.d/profile-fixture.conf")
+def profile_parent(memory):
+    dropin.write_text(f"[Service]\nDelegateSubgroup=broker\nMemoryMax={memory}\nMemorySwapMax=0\n")
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "start", unit], check=True)
+    wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
+
+subprocess.run(["systemctl", "stop", unit], check=True)
+ledger_path.rename(ledger_path.with_name("legacy-fixture.sqlite"))
+settings = json.loads(broker_config.read_text())
+settings.update(retain_output=True, enable_profiles=True)
+broker_config.write_text(json.dumps(settings))
+profile_parent("256M")
+standard3 = dict(profile_version=3, runtime_seconds=300, memory_max_bytes=536870912)
+denied = call("submit_profile", "6" * 32, profile="standard", command="exit 91", **standard3)
+assert (denied["status"], denied["reason"]) == ("rejected", "capacity_or_admission"), denied
+subprocess.run(["systemctl", "stop", unit], check=True)
+profile_parent("2G")
+
+def poll_profile(identifier, binding, terminal_state):
+    def poll():
+        result = call("result_profile", identifier, cursor=0, **binding)
+        return result if result["status"] == terminal_state else None
+    return wait_for(poll)
+
+for digit, name, binding in (
+    ("7", "standard", dict(profile_version=2,runtime_seconds=300)),
+    ("8", "extended", dict(profile_version=2,runtime_seconds=900)),
+    ("9", "standard", standard3),
+    ("b", "extended", dict(profile_version=3,runtime_seconds=900,memory_max_bytes=1073741824)),
+):
+    identifier = digit * 32
+    payload = "printf profile-out; printf profile-err >&2; exit 7"
+    assert call("submit_profile", identifier, profile=name, command=payload, **binding)["status"] == "accepted"
+    result = poll_profile(identifier, binding, "failed")
+    assert (result["stdout"], result["stderr"], result["exit_code"]) == ("profile-out", "", 7), result
+    assert result["cursor"] == str(len("profile-out")), result
+    second_page = call("result_profile", identifier, cursor=int(result["cursor"]), **binding)
+    assert (second_page["stdout"], second_page["stderr"], second_page["exit_code"], second_page["cursor"]) == ("", "profile-err", 7, None), second_page
+    assert all(result[k] == v for k, v in binding.items())
+    assert call("submit_profile", identifier, profile=name, command=payload, **binding)["status"] == "accepted"
+    call("submit_profile", identifier, profile=name, command="exit 8", expect_error=True, **binding)
+
+binding = dict(profile_version=2,runtime_seconds=300)
+task_pressure = """import subprocess
+children = []
+try:
+    for _ in range(32):
+        children.append(subprocess.Popen(['/bin/sleep', '10']))
+except BlockingIOError:
+    pass
+else:
+    raise AssertionError('missing task limit')
+finally:
+    for child in children:
+        child.terminate()
+    for child in children:
+        child.wait()
+raise SystemExit(7)
+"""
+for digit, script, code in (
+    ("c", "data = bytearray(160 * 1024 * 1024)\nfor i in range(0,len(data),4096): data[i] = 1", None),
+    ("d", task_pressure, 7),
+):
+    import shlex
+    identifier = digit * 32
+    assert call("submit_profile", identifier, profile="standard",
+                command="exec /usr/bin/python3 -I -c " + shlex.quote(script), **binding)["status"] == "accepted"
+    result = poll_profile(identifier, binding, "failed")
+    assert result["exit_code"] == code
+
+active, blocked = "e" * 32, "f" * 32
+assert call("submit_profile", active, profile="standard", command="exec /bin/sleep 20", **binding)["status"] == "accepted"
+assert call("submit_profile", blocked, profile="standard", command="exit 91", **binding)["reason"] == "capacity_or_admission"
+def profile_sleep_started():
+    group = Path(f"/sys/fs/cgroup/system.slice/{unit}.service/gway-{active}")
+    for pid in (group / "cgroup.procs").read_text().splitlines():
+        try:
+            if (Path("/proc") / pid / "comm").read_text().strip() == "sleep":
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+wait_for(profile_sleep_started)
+assert call("cancel_profile", active, **binding)["status"] == "cancel_requested"
+poll_profile(active, binding, "cancelled")
+subprocess.run(["systemctl", "restart", unit], check=True)
+wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
+assert poll_profile("9" * 32, standard3, "failed")["stdout"] == "profile-out"
+with sqlite3.connect(ledger_path.as_uri() + "?mode=ro", uri=True) as db:
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 13
+    for digit, want_oom, want_tasks, code in (("c", True, False, None), ("d", False, True, 7)):
+        oom, tasks, recorded = db.execute(
+            "SELECT oom_kills,task_limit_hits,exit_code FROM linux_resource_evidence JOIN linux_process_evidence USING(request_id,event_no) WHERE request_id=?",
+            (digit * 32,),
+        ).fetchone()
+        assert (oom > 0, tasks > 0, recorded) == (want_oom, want_tasks, code)
+    for identifier, seconds in (("7" * 32, 300), ("b" * 32, 900)):
+        assert db.execute("SELECT expires_at-created_at FROM request_current WHERE request_id=?", (identifier,)).fetchone()[0] == seconds * 1_000_000
+print("profile broker: v2/v3 SSH receipts, budgets, restart, pressure, cancellation and single-job admission passed")
+
+# Restore the original fixture before the existing Rust-client compatibility check.
+subprocess.run(["systemctl", "stop", unit], check=True)
+ledger_path.rename(ledger_path.with_name("profile-fixture.sqlite"))
+ledger_path.with_name("legacy-fixture.sqlite").rename(ledger_path)
+settings.update(retain_output=False, enable_profiles=False)
+broker_config.write_text(json.dumps(settings))
+dropin.unlink()
+subprocess.run(["systemctl", "daemon-reload"], check=True)
+subprocess.run(["systemctl", "start", unit], check=True)
+wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
+
 PY
 if [ -n "$rust_client_test" ]; then
     # The pinned client replaces the executable only inside the test's

@@ -17,13 +17,13 @@ pub struct WriterSession {
 impl WriterSession {
     /// Record-only compatibility entry point for preview callers.
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true)
+        Self::start(path, record_limit, None, true, false)
     }
 
     /// Record-only compatibility entry point. Never use as fallback when
     /// bounded startup fails.
     pub fn open_existing(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false)
+        Self::start(path, record_limit, None, false, false)
     }
 
     /// Require a protected stationary local installation with one writer.
@@ -33,7 +33,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true)
+        Self::start(path, record_limit, Some(budget), true, false)
     }
 
     /// Supply the installation budget again on every restart. Only clean
@@ -44,7 +44,20 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false)
+        Self::start(path, record_limit, Some(budget), false, false)
+    }
+
+    /// Explicit provisioning of a fresh node ledger for the opt-in profile broker.
+    pub fn create_bounded_profiled(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, Some(budget), true, true)
+    }
+
+    pub fn supports_linux_resources(&self) -> bool {
+        self.ledger.native_resources
     }
 
     fn start(
@@ -52,6 +65,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: Option<WriterByteBudget>,
         create: bool,
+        native_resources: bool,
     ) -> Result<Self, LedgerError> {
         if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
             return Err(LedgerError::Storage);
@@ -67,6 +81,7 @@ impl WriterSession {
                 path,
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
+                native_resources,
                 |db| {
                     if let Some(limit) = budget {
                         limit.validate(db)?;

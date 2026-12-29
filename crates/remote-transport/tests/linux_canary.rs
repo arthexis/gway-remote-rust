@@ -1002,3 +1002,73 @@ fn delegated_tree_disabling_capture_still_reaps_old_output_on_reopen() {
     );
     fs::remove_dir(group_path(&root, fixture.id)).unwrap();
 }
+
+#[test]
+fn delegated_tree_profile_receiver_persists_timeout_for_both_wire_versions() {
+    use remote_ledger::WriterByteBudget;
+    use remote_protocol::ProfileBinding;
+    use std::num::NonZeroU64;
+
+    let Some(root) = tree_fixture() else { return };
+    for profile in [
+        ProfileBinding::from_wire(300, 2, None).unwrap(),
+        ProfileBinding::from_wire(300, 3, Some(536_870_912)).unwrap(),
+    ] {
+        let fixture = Fixture::new();
+        let writer = WriterSession::create_bounded_profiled(
+            &fixture.path(),
+            16.try_into().unwrap(),
+            WriterByteBudget {
+                admission_bytes: 8 * 1024 * 1024,
+                database_bytes: 16 * 1024 * 1024,
+                spare_bytes: NonZeroU64::new(16 * 1024 * 1024).unwrap(),
+            },
+        )
+        .unwrap();
+        let mut backend = LinuxCanaryBackend::new_contained_profiled(
+            writer,
+            fixture.endpoint.clone(),
+            "000000000000000000000001".parse().unwrap(),
+            CgroupRoot::open(&root).unwrap(),
+            (65534, 65534),
+            |_: &LegacyRequest| Some((Command::new("/bin/false"), Duration::from_millis(750))),
+        )
+        .unwrap();
+        let submit = fixture.frame(LegacyOperation::SubmitProfile {
+            command: ShellCommand::new("printf deadline-out; exec /bin/sleep 20".into()).unwrap(),
+            binding: profile,
+        });
+        assert_eq!(
+            fixture.roundtrip(&mut backend, &submit),
+            NodeObservation::Start(StartObservation::Accepted)
+        );
+        let poll = fixture.frame(LegacyOperation::ResultProfile {
+            binding: profile,
+            cursor: LegacyCursor::new(0).unwrap(),
+        });
+        let limit = Instant::now() + Duration::from_secs(5);
+        loop {
+            match fixture.roundtrip(&mut backend, &poll) {
+                NodeObservation::Result(ResultObservation::Terminal {
+                    state: TerminalState::TimedOut,
+                    output,
+                    ..
+                }) => {
+                    assert_eq!(output.stdout(), "deadline-out");
+                    break;
+                }
+                NodeObservation::Result(ResultObservation::Active { .. }) => {
+                    assert!(Instant::now() < limit);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("unexpected receipt: {other:?}"),
+            }
+        }
+        drop(backend);
+        assert_eq!(
+            fixture.reopened().get(fixture.id).unwrap().unwrap().state(),
+            LedgerState::Terminal(TerminalState::TimedOut)
+        );
+        fs::remove_dir(group_path(&root, fixture.id)).unwrap();
+    }
+}

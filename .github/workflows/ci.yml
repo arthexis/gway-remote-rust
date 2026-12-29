@@ -80,7 +80,7 @@ jobs:
             expected=2
             if [ "$binary" = "$runtime_test" ]; then expected=4; fi
             if [ "$binary" = "$ledger_test" ]; then expected=3; fi
-            if [ "$binary" = "$receiver_test" ]; then expected=5; fi
+            if [ "$binary" = "$receiver_test" ]; then expected=6; fi
             test "$(wc -w <<< "$tests")" -eq "$expected"
             for test_name in $tests; do
               namespace=()
