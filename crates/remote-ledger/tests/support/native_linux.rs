@@ -562,3 +562,117 @@ fn delegated_tree_claim_expiry_precedes_staging_and_release() {
         ClaimOutcome::Prior(_)
     ));
 }
+
+#[test]
+fn delegated_tree_never_releases_after_preparation_or_failed_commit() {
+    use remote_ledger::LinuxRuntimeError;
+    use remote_runtime::linux::CgroupRoot;
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    let Some(directory) = std::env::var_os("GWAY_TEST_CGROUP_ROOT").map(PathBuf::from) else {
+        eprintln!("delegated cgroup v2 fixture unavailable");
+        return;
+    };
+    let root = CgroupRoot::open(&directory).unwrap();
+    let scratch = Scratch::new();
+    // Permit the unprivileged workload to write only this existing canary.
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o711)).unwrap();
+    let canary = scratch.0.join("canary");
+    fs::write(&canary, "").unwrap();
+    fs::set_permissions(&canary, fs::Permissions::from_mode(0o666)).unwrap();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", r#"printf ran > "$1""#, "canary"])
+        .arg(&canary);
+    for (key, fail_commit) in [(11, false), (12, true), (13, false)] {
+        let binding = fixture_binding(key, ORDINARY);
+        let request = id(&binding);
+        let now: i64 = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_micros()
+            .try_into()
+            .unwrap();
+        // The expired case presents a valid entry timestamp, but by gate
+        // release the authoritative wall clock is beyond the reservation.
+        let expires_at = if key == 11 { now - 1 } else { now + 10_000_000 };
+        let ClaimOutcome::Claimed(claim) = writer
+            .reserve_and_claim(&binding, now - 2, expires_at)
+            .unwrap()
+        else {
+            panic!("missing claim");
+        };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        if fail_commit {
+            db.execute_batch(
+                "CREATE TRIGGER injected_failure BEFORE INSERT ON linux_process_evidence
+                BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+            )
+            .unwrap();
+        }
+        let launch = writer.launch_linux_tree(claim, &root, &command, (65534, 65534), now - 2);
+        let group = directory.join(format!("gway-{request}"));
+        if key == 13 {
+            let exit = launch
+                .unwrap()
+                .wait(
+                    Instant::now() + Duration::from_secs(3),
+                    &Cancel::new().unwrap(),
+                )
+                .unwrap();
+            assert!(matches!(
+                exit.persist(&mut writer, now + 1).unwrap(),
+                ResultObservation::Terminal {
+                    exit_code: Some(0),
+                    ..
+                }
+            ));
+            assert_eq!(fs::read_to_string(&canary).unwrap(), "ran");
+        } else {
+            assert!(matches!(
+                (launch, fail_commit),
+                (Err(LinuxRuntimeError::Ledger(_)), true)
+                    | (Err(LinuxRuntimeError::Process), false)
+            ));
+            if fail_commit {
+                db.execute_batch("DROP TRIGGER injected_failure;").unwrap();
+            }
+            let checkpoint_count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM linux_process_evidence WHERE request_id=?1",
+                    [request.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(checkpoint_count, i64::from(!fail_commit));
+            assert_eq!(fs::read_to_string(&canary).unwrap(), "");
+            drop(writer);
+            writer = reopen(&path, limit);
+            assert!(matches!(
+                writer.recover_linux_tree(&root, request, now).unwrap(),
+                LinuxRecovery::Uncertain
+            ));
+            assert!(matches!(
+                writer
+                    .reserve_and_claim(&binding, now, now + 10_000_000)
+                    .unwrap(),
+                ClaimOutcome::Prior(_)
+            ));
+        }
+        assert!(
+            fs::read_to_string(group.join("cgroup.events"))
+                .unwrap()
+                .lines()
+                .any(|line| line == "populated 0")
+        );
+        fs::remove_dir(group).unwrap();
+    }
+}

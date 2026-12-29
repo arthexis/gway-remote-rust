@@ -121,7 +121,8 @@ impl WriterSession {
     }
 
     /// Consume a node claim and place its gated helper in a fresh cgroup.
-    /// The command is released only after its group identity commits.
+    /// The command is released only after its group identity commits and
+    /// the real clock still precedes the durable Unix-microsecond deadline.
     pub fn launch_linux_tree(
         &mut self,
         claim: DispatchClaim,
@@ -143,7 +144,9 @@ impl WriterSession {
             }
         };
         self.record_linux_identity(&claim, staged.identity(), now)?;
-        let child = staged.release().map_err(|_| LinuxRuntimeError::Process)?;
+        let child = staged
+            .release(row.expires_at)
+            .map_err(|_| LinuxRuntimeError::Process)?;
         Ok(LinuxExecution {
             child: Running::Tree(child),
             claim,

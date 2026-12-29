@@ -8,8 +8,20 @@ use rustix::{
 use std::{
     io::{Seek, SeekFrom, Write},
     path::{Component, Path},
-    process::{ChildStdin, Stdio},
+    process::{ChildStdin, ChildStdout, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
+
+// Only the fixed, deprivileged helper can write the gate acknowledgement.
+// The payload inherits neither pipe. Its arguments are never shell code here.
+const RELEASE_HELPER: &str = r#"
+    deadline=$1
+    shift
+    now=$(/usr/bin/date +%s%6N) || exit 125
+    [ "$now" -lt "$deadline" ] || exit 125
+    printf '1' || exit 125
+    exec "$@" >/dev/null
+"#;
 
 const CGROUP2_MAGIC: u64 = 0x6367_7270;
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -105,17 +117,30 @@ impl CgroupRoot {
         // or read-only hierarchies.
         let _kill = tree.control("cgroup.kill", OFlags::WRONLY)?;
         let mut gated = Command::new("/bin/sh");
-        gated.env_clear().current_dir("/")
-            .args(["-c",r#"
-                IFS= read -r release && [ "$release" = go ] || exit 125
-                exec </dev/null
-                uid=$1 gid=$2
-                shift 2
-                exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- "$@"
-            "#,"gway-cgroup"])
-            .arg(uid.to_string()).arg(gid.to_string())
-            .arg(command.get_program()).args(command.get_args())
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        gated
+            .env_clear()
+            .current_dir("/")
+            .args([
+                "-c",
+                r#"
+                    IFS= read -r deadline || exit 125
+                    exec </dev/null
+                    uid=$1 gid=$2
+                    shift 2
+                    guard=$1
+                    shift
+                    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- /bin/sh -c "$guard" gway-release "$deadline" "$@"
+                "#,
+                "gway-cgroup",
+            ])
+            .arg(uid.to_string())
+            .arg(gid.to_string())
+            .arg(RELEASE_HELPER)
+            .arg(command.get_program())
+            .args(command.get_args())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         let mut child = SupervisedChild::spawn(request_id, &mut gated)?;
         // Keep the unreaped child owned while writing its PID. It cannot
         // fork the untrusted payload while its input gate remains closed.
@@ -124,11 +149,13 @@ impl CgroupRoot {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let gate = child.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let acknowledgement = child.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         child.process.identity.tree = Some(tree.identity);
         Ok(StagedTree {
             tree: SupervisedTree {
                 tree,
                 child,
+                acknowledgement,
                 finished: false,
             },
             gate,
@@ -250,8 +277,16 @@ impl StagedTree {
     }
 
     /// Release only after the node ledger commits this exact identity.
-    pub fn release(mut self) -> io::Result<SupervisedTree> {
-        self.gate.write_all(b"go\n")?;
+    /// The absolute Unix deadline is also checked by the gated child.
+    pub fn release(mut self, expires_at: i64) -> io::Result<SupervisedTree> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let now = i64::try_from(now.as_micros()).map_err(io::Error::other)?;
+        if now >= expires_at {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        writeln!(self.gate, "{expires_at}")?;
         drop(self.gate);
         Ok(self.tree)
     }
@@ -260,6 +295,7 @@ impl StagedTree {
 pub struct SupervisedTree {
     tree: CgroupTree,
     child: SupervisedChild,
+    acknowledgement: ChildStdout,
     finished: bool,
 }
 
@@ -298,6 +334,11 @@ impl SupervisedTree {
         let status = self.child.child.wait()?;
         self.child.reaped = true;
         self.finished = true;
+        let mut acknowledged = [0];
+        if self.acknowledgement.read(&mut acknowledged)? != 1 || acknowledged != *b"1" {
+            // A helper exit without release is not an observed command exit.
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(ObservedExit {
             code: status.code(),
             signal: status.signal(),
@@ -317,6 +358,30 @@ impl Drop for SupervisedTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn helper_rechecks_deadline_and_only_acknowledges_live_release() {
+        for (deadline, code, ack) in [
+            ("1", 125, b"".as_slice()),
+            ("9223372036854775807", 17, b"1"),
+        ] {
+            let result = Command::new("/bin/sh")
+                .env_clear()
+                .args([
+                    "-c",
+                    RELEASE_HELPER,
+                    "gway-release",
+                    deadline,
+                    "/bin/sh",
+                    "-c",
+                    "echo hidden; exit 17",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(code));
+            assert_eq!(result.stdout, ack);
+        }
+    }
+
     #[test]
     fn requires_unambiguous_populated_flag() {
         assert!(!parse_population("populated 0\nfrozen 0\n").unwrap());

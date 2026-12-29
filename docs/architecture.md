@@ -236,8 +236,11 @@ cgroup per request. The workload account is non-root and has no migration
 write access in the hierarchy. A fixed helper blocks on a pipe before
 executing the workload. The broker moves that unreaped helper into the
 group and commits its process and cgroup identity under the consumed
-claim before opening the gate. The helper clears supplementary groups
-and capabilities and sets no-new-privileges before exec. This first
+claim before opening the gate. The writer checks the durable deadline
+against the wall clock after commit. The helper clears supplementary
+groups and capabilities and sets no-new-privileges, then checks the same
+absolute deadline when it consumes the release. Without the helper's
+acknowledgement the supervisor has no workload exit to report. This first
 adapter accepts an absolute program and arguments with a clean
 environment and no custom working directory.
 
@@ -255,7 +258,7 @@ their directories until durable evidence has been reconciled.
 The direct-child canary remains a separate laboratory path. Wiring this
 backend into the receiver requires protected installation configuration
 for the broker, workload account and subtree. Output retention and
-profile enforcement are separate. The ordinary CI suite verifies the
-fail-closed path. Run the kernel tree and ledger fixtures with
+profile enforcement are separate. The Linux x86_64 CI job also runs the kernel fixtures on its disposable
+VM. To run the kernel tree and ledger fixtures locally, set
 `GWAY_TEST_CGROUP_ROOT` set to a dedicated, disposable root-controlled
 cgroup v2 subtree. A configured but unusable fixture fails the tests.
