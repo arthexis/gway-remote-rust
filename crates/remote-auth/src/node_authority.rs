@@ -3,7 +3,7 @@
 //! cryptographic peer evidence. No routing from caller-supplied addresses.
 use crate::{AuthError, AuthorizedPrincipal, CoreAccess, PrincipalId};
 use remote_protocol::{NodeId, RequestId, Sha256Digest};
-use std::{fmt, net::Ipv4Addr, str::FromStr};
+use std::{fmt, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
 /// SSH host-key SHA-256 is not a command digest or Git revision.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,6 +36,7 @@ pub struct PinnedEndpoint {
     node: NodeId,
     address: Ipv4Addr,
     host_key: HostKeyFingerprint,
+    ssh_port: NonZeroU16,
 }
 impl PinnedEndpoint {
     pub fn new(
@@ -50,8 +51,19 @@ impl PinnedEndpoint {
             node,
             address,
             host_key,
+            ssh_port: NonZeroU16::new(22).unwrap(),
         })
     }
+    #[cfg(unix)]
+    pub(crate) fn with_ssh_port(mut self, port: NonZeroU16) -> Self {
+        self.ssh_port = port;
+        self
+    }
+
+    pub const fn ssh_port(&self) -> u16 {
+        self.ssh_port.get()
+    }
+
     pub fn node(&self) -> &NodeId {
         &self.node
     }

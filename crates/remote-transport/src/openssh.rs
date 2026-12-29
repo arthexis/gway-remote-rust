@@ -44,6 +44,9 @@ impl OpenSshPlan {
         ] {
             args.push(format!("-o{option}"));
         }
+        if endpoint.ssh_port() != 22 {
+            args.extend(["-p".into(), endpoint.ssh_port().to_string()]);
+        }
         args.extend([
             format!("-oHostKeyAlias={}", endpoint.node().as_str()),
             format!("-oHostKeyAlgorithms={}", target.host_key_algorithms()),

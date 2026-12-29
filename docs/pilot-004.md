@@ -23,3 +23,37 @@ The forced command runs the unprivileged relay regardless of `SSH_ORIGINAL_COMMA
 2. At the end of the pilot or after a failed check, disable test admission at the pilot listener. Preserve the private Rust ledger and receipts. Allow verified groups to finish or cancel them through the still-running broker. Stop the broker unit after drain, or stop only its dedicated cgroup hierarchy if containment requires it.
 3. If the ledger has an interrupted rollback journal, leave it with its database and use exclusive offline maintenance. A lost wait leaves uncertain evidence. Preserve that evidence and reconcile by ID before any further action. Never resend these requests to Python.
 4. Disable the dedicated listener and broker using the official route. Keep the pilot data for reconciliation and rollback evidence. Verify the original Python service and routes against the baseline before closing the pilot.
+
+## Existing deployment catalog integration
+
+The normal deployment remains an application of the Python node's
+installed-provider catalog. Keep `gway_remote` as the Python application
+and introduce `gway_remote_rust` as a separate declaration. The current
+004 quality path in Remote Python limits accepted application IDs through
+`manual_deploy_policy.QUALITY_APPLICATIONS` and reads protected
+`<application>.deployment` records in `quality_deploy`. Its schema 1
+requires a full Git revision, protected checkout, and a runner within
+that checkout. Quality registration also verifies the exact runner
+SHA-256. Adding the archive to the Rust repo does not register it or grant
+installation authority.
+
+The existing official owner workflow must authorize this application
+for the quality node and provision its pinned runner. The runner needs a
+reviewed way to consume the merged ARM64 CI artifact, verify its digest
+and source revision, and install or reverse only the pilot paths. The
+provider declaration by itself cannot enable that privileged operation.
+Verify catalog discovery and the official preview before starting a
+deployment. Retain the original deployment ID and reconcile an uncertain
+result under that ID.
+
+For the pilot client use `LegacyEnrollmentSource::new_pilot` with a
+dedicated locally protected pin file and a separately attested numeric
+node ID and approved nondefault port. The API takes trusted installation
+input, rather than a port supplied by a request. The port participates in
+route revalidation and the OpenSSH login diagnostic. The normal Python
+node remains enrolled on its current route and retains its original host
+key and port. Use another host key and separate credentials for the
+pilot. If deploying with a dedicated Rust client, the existing
+Watchtower transport need not carry pilot traffic. Using Watchtower as
+the Rust pilot client requires support for the separate enrolled
+endpoint and port in its owner-controlled transport as a prerequisite.
