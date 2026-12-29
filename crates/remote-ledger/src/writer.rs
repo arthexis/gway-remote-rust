@@ -18,13 +18,13 @@ pub struct WriterSession {
 impl WriterSession {
     /// Record-only compatibility entry point for preview callers.
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true, false)
+        Self::start(path, record_limit, None, true, None)
     }
 
     /// Record-only compatibility entry point. Never use as fallback when
     /// bounded startup fails.
     pub fn open_existing(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false, false)
+        Self::start(path, record_limit, None, false, None)
     }
 
     /// Require a protected stationary local installation with one writer.
@@ -34,7 +34,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true, false)
+        Self::start(path, record_limit, Some(budget), true, None)
     }
 
     /// Supply the installation budget again on every restart. Only clean
@@ -45,26 +45,32 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false, false)
+        Self::start(path, record_limit, Some(budget), false, None)
     }
 
     /// Initialize the authoritative routing store once for the gateway.
-    /// Ordinary node ledgers keep their existing schema.
-    pub fn create_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true, true)
+    /// Commit the complete Python ownership snapshot with the schema.
+    /// Only a gateway with no historical owners can supply an empty snapshot.
+    pub fn create_gateway(
+        path: &Path,
+        record_limit: NonZeroU32,
+        history: &[HistoricalPythonOwner],
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, None, true, Some(history))
     }
 
     /// A missing, ordinary, or invalid database cannot admit new routes.
     pub fn open_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false, true)
+        Self::start(path, record_limit, None, false, Some(&[]))
     }
 
     pub fn create_bounded_gateway(
         path: &Path,
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
+        history: &[HistoricalPythonOwner],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true, true)
+        Self::start(path, record_limit, Some(budget), true, Some(history))
     }
 
     pub fn open_bounded_gateway(
@@ -72,7 +78,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false, true)
+        Self::start(path, record_limit, Some(budget), false, Some(&[]))
     }
 
     fn start(
@@ -80,8 +86,9 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: Option<WriterByteBudget>,
         create: bool,
-        gateway: bool,
+        history: Option<&[HistoricalPythonOwner]>,
     ) -> Result<Self, LedgerError> {
+        let gateway = history.is_some();
         if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
             return Err(LedgerError::Storage);
         }
@@ -97,11 +104,15 @@ impl WriterSession {
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
                 |db| {
-                    if gateway {
+                    if let Some(history) = history {
                         super::gateway_dispatch::initialize(db)?;
+                        super::gateway_dispatch::seed_python_history(db, history, record_limit)?;
                     }
                     if let Some(limit) = budget {
                         limit.validate(db)?;
+                        if let Some(history) = history {
+                            limit.check_pages(db, history.len() as u32)?;
+                        }
                     }
                     Ok(())
                 },

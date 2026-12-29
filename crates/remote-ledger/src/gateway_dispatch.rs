@@ -1,6 +1,6 @@
 //! Immutable backend ownership in the gateway's existing writer database.
 use super::*;
-use remote_auth::{AuthorizedPrincipal, CoreAccess};
+use remote_auth::{AuthorizedPrincipal, CoreAccess, PrincipalId};
 use remote_protocol::NodeId;
 
 pub(super) const GATEWAY_SCHEMA_VERSION: i64 = 12;
@@ -18,19 +18,61 @@ pub enum ExecutionBackend {
     Rust,
 }
 
+/// A projected identity from the original Python ownership authority.
+/// Construct only from the complete, stable cutover snapshot.
+pub struct HistoricalPythonOwner {
+    pub request_id: RequestId,
+    pub principal: PrincipalId,
+    pub node: NodeId,
+}
+
+pub(super) fn seed_python_history(
+    db: &Connection,
+    history: &[HistoricalPythonOwner],
+    limit: NonZeroU32,
+) -> Result<(), LedgerError> {
+    if history.len() > limit.get() as usize {
+        return Err(LedgerError::Capacity);
+    }
+    for owner in history {
+        db.execute(
+            "INSERT INTO gateway_routes VALUES (?1,?2,?3,'python',NULL,'cutover')",
+            params![
+                owner.request_id.to_string(),
+                owner.principal.to_string(),
+                owner.node.as_str()
+            ],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PythonOwnership {
+    Historical,
+    Assigned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GatewayOwnership {
+    Python(PythonOwnership),
+    Rust,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GatewayRouteClaim {
     New(ExecutionBackend),
-    Prior(ExecutionBackend),
+    Prior(GatewayOwnership),
 }
 
 impl WriterSession {
-    pub fn gateway_backend(
+    pub fn gateway_ownership(
         &self,
         id: RequestId,
         principal: AuthorizedPrincipal,
         node: &NodeId,
-    ) -> Result<Option<ExecutionBackend>, LedgerError> {
+    ) -> Result<Option<GatewayOwnership>, LedgerError> {
         self.require_gateway(principal)?;
         lookup_backend(&self.ledger.db, id, principal, node)
     }
@@ -53,7 +95,7 @@ impl WriterSession {
         let id = args.request_id();
         let digest = Sha256::digest(args.command().as_str().as_bytes());
         if let Some(prior) = lookup_backend(&tx, id, principal, args.node())? {
-            if prior == ExecutionBackend::Rust {
+            if prior == GatewayOwnership::Rust {
                 let persisted: Vec<u8> = tx
                     .query_row(
                         "SELECT command_digest FROM gateway_routes WHERE request_id=?1",
@@ -85,7 +127,7 @@ impl WriterSession {
         };
         let stored_digest = (backend == ExecutionBackend::Rust).then_some(&digest[..]);
         tx.execute(
-            "INSERT INTO gateway_routes VALUES (?1,?2,?3,?4,?5)",
+            "INSERT INTO gateway_routes VALUES (?1,?2,?3,?4,?5,'assigned')",
             params![
                 id.to_string(),
                 principal.id().to_string(),
@@ -118,30 +160,33 @@ fn lookup_backend(
     id: RequestId,
     principal: AuthorizedPrincipal,
     node: &NodeId,
-) -> Result<Option<ExecutionBackend>, LedgerError> {
+) -> Result<Option<GatewayOwnership>, LedgerError> {
     let row = db
         .query_row(
-            "SELECT principal,node,backend FROM gateway_routes WHERE request_id=?1",
+            "SELECT principal,node,backend,origin FROM gateway_routes WHERE request_id=?1",
             [id.to_string()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             },
         )
         .optional()
         .map_err(storage)?;
     match row {
-        Some((owner, recorded_node, backend))
+        Some((owner, recorded_node, backend, origin))
             if owner == principal.id().to_string() && recorded_node == node.as_str() =>
         {
-            match backend.as_str() {
-                "python" => Ok(Some(ExecutionBackend::Python)),
-                "rust" => Ok(Some(ExecutionBackend::Rust)),
-                _ => Err(LedgerError::InvalidSchema),
-            }
+            let ownership = match (backend.as_str(), origin.as_str()) {
+                ("python", "cutover") => GatewayOwnership::Python(PythonOwnership::Historical),
+                ("python", "assigned") => GatewayOwnership::Python(PythonOwnership::Assigned),
+                ("rust", "assigned") => GatewayOwnership::Rust,
+                _ => return Err(LedgerError::InvalidSchema),
+            };
+            Ok(Some(ownership))
         }
         Some(_) => Err(LedgerError::BindingMismatch),
         // A retained request with no ownership record may predate this

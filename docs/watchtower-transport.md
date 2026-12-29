@@ -20,18 +20,47 @@ outside this transport increment.
    single dispatch claim through the existing writer. Release the writer
    during SSH operations.
 3. Persist the correlated observation. On lost or uncertain evidence, look
-   up the original request ID using its committed gateway ownership and reconcile with the original backend. Backend selection
-   for followups is an ownership decision, never an availability fallback.
+   up the original request ID using its committed gateway ownership and
+   reconcile with the original backend. Followups use durable ownership
+   across configuration changes.
    Preserve Rust ownership and its enrolled route through admission closure
    and drain. If the owner or enrollment no longer matches, fail closed.
 4. Return the projected durable receipt. Carry its recorded state and any
-   observed exit code independently. This adapter exposes receipts only.
-   Output delivery requires its own expiry and cursor integration.
+   observed exit code independently. The Rust adapter exposes receipts only.
+   Python keeps its existing result and output authority.
 
 This library supplies the client channel and ledger transitions. Wiring the
 public Watchtower entry point, opening a pilot listener through Watchtower,
 and changing any production configuration are separate changes.
 
+## Python history and the dispatch boundary
+
+1. Close submissions at the original Python authority and drain any work
+   that can still create ownership records. From that stable authority,
+   project all retained request IDs, their principals, and their node IDs,
+   including pending and uncertain requests. Keep the original backend
+   available for authenticated result lookup. Compare the imported set with
+   the source before cutover. Missing coverage, conflicting ownership and
+   rows without trustworthy identity block activation.
+2. Initialize the gateway ledger with that complete ownership snapshot.
+   Initialization commits the historical tuples and the schema together.
+   The ledger stores no historical command or receipt for these tuples.
+   An empty snapshot is appropriate for an authority with no retained IDs.
+   After cutover, all new Python and Rust submissions pass through this
+   same writer. Preserve it on restart or rollback and never recreate it
+   as an empty store to resume service.
+3. A historical ID returns a Python lookup handle even when its node now
+   has a Rust selector. A fresh Python ID receives its one dispatch decision
+   after ownership is committed. After restart, the existing assignment
+   yields the same kind of lookup handle with assigned ownership. Neither
+   kind of handle carries a command.
+4. Revalidate the current principal for the lookup. Read through the
+   original Python result authority and correlate the reply to the same
+   node and request ID. A missing receipt or an unavailable observation
+   leaves the outcome uncertain. In particular, a crash after the ownership
+   commit and before dispatcher handoff proves ownership alone. Preserve
+   the ID and reconcile from the original authority; an uncertain result
+   never starts a second dispatch.
 
 ## Remote lab and later field pilot
 
@@ -42,12 +71,8 @@ rejects a foreign key, loses a dispatch observation, reopens the gateway ledger,
 removes the Rust selector, then restores the route to reconcile the original
 ID. It also runs the broker deadline through the same network.
 
-A field run requires an independently reviewed coordinator and a separate
-activation decision. Inventory the existing Python routes and confirm that
-historic Python IDs are represented in the authoritative ownership source
-before enabling dual dispatch. A legacy ledger with unclassified ownership
-requires an explicit cutover decision and remains ineligible for automatic
-adoption.
+A field run requires an independently reviewed coordinator, a verified
+Python ownership cutover, and a separate activation decision.
 
 For 004, agree the exact private endpoint, approved Watchtower source and
 separate enrolled host key. Limit access to that source, install the dedicated

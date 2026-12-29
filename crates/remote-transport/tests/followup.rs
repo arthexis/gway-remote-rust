@@ -692,3 +692,6 @@ fn legacy_submit_at_reservation_expiry_sends_no_bytes() {
     assert_eq!(prior.state(), LedgerState::ExpiredBeforeDispatch);
     assert!(channel.sent.is_empty());
 }
+
+#[path = "support/watchtower_cutover.rs"]
+mod watchtower_cutover;

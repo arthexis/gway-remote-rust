@@ -6,6 +6,8 @@ CREATE TABLE gateway_routes (
     node TEXT NOT NULL,
     backend TEXT NOT NULL CHECK(backend IN ('python','rust')),
     command_digest BLOB,
+    origin TEXT NOT NULL CHECK(origin IN ('assigned','cutover')),
+    CHECK(origin!='cutover' OR backend='python'),
     CHECK((backend='rust' AND length(command_digest) IS 32) OR
           (backend='python' AND command_digest IS NULL))
 ) STRICT, WITHOUT ROWID;

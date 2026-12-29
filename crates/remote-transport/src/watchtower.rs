@@ -7,14 +7,15 @@ use crate::{
 };
 use remote_auth::{
     AuthError, AuthorizedPrincipal, CoreAccess, EnrollmentSnapshot, NodeClass, NodeIntent,
-    NodeRoute, resolve_node_route,
+    NodeRoute, PrincipalId, resolve_node_route,
 };
 use remote_ledger::{
-    ExecutionBackend, GatewayRouteClaim, LedgerError, RequestBinding, RequestSnapshot,
-    WriterSession,
+    ExecutionBackend, GatewayOwnership, GatewayRouteClaim, LedgerError, PythonOwnership,
+    RequestBinding, RequestSnapshot, WriterSession,
 };
 use remote_protocol::{
-    BudgetRequest, GatewayExecArgs, LegacyOperation, LegacyRequest, NodeId, RequestId,
+    BudgetRequest, GatewayExecArgs, LegacyOperation, LegacyRequest, NodeId, NodeObservation,
+    NodeReply, RequestId,
 };
 use std::time::Instant;
 
@@ -28,7 +29,7 @@ pub struct ExecutionRoutes {
 
 pub enum Submission {
     Python(GatewayExecArgs),
-    PythonPrior(RequestId),
+    PythonPrior(PythonRecovery),
     Rust(PilotSubmit),
 }
 
@@ -67,11 +68,16 @@ impl ExecutionRoutes {
         }
         let id = args.request_id();
         let prior = writer
-            .gateway_backend(id, principal, args.node())
+            .gateway_ownership(id, principal, args.node())
             .map_err(ledger)?;
         let selected = self.pilot.as_ref() == Some(args.node());
-        if prior == Some(ExecutionBackend::Python) {
-            return Ok(Submission::PythonPrior(id));
+        if let Some(GatewayOwnership::Python(origin)) = prior {
+            return Ok(Submission::PythonPrior(PythonRecovery::new(
+                id,
+                args.node(),
+                principal,
+                origin,
+            )));
         }
         if prior.is_none() && !selected {
             return match writer
@@ -79,8 +85,13 @@ impl ExecutionRoutes {
                 .map_err(ledger)?
             {
                 GatewayRouteClaim::New(ExecutionBackend::Python) => Ok(Submission::Python(args)),
-                GatewayRouteClaim::Prior(ExecutionBackend::Python) => {
-                    Ok(Submission::PythonPrior(id))
+                GatewayRouteClaim::Prior(GatewayOwnership::Python(origin)) => {
+                    Ok(Submission::PythonPrior(PythonRecovery::new(
+                        id,
+                        args.node(),
+                        principal,
+                        origin,
+                    )))
                 }
                 _ => Err(ledger(LedgerError::BindingMismatch)),
             };
@@ -109,7 +120,7 @@ impl ExecutionRoutes {
             .map_err(ledger)?
         {
             GatewayRouteClaim::New(ExecutionBackend::Rust)
-            | GatewayRouteClaim::Prior(ExecutionBackend::Rust) => {}
+            | GatewayRouteClaim::Prior(GatewayOwnership::Rust) => {}
             _ => return Err(ledger(LedgerError::BindingMismatch)),
         }
         Ok(Submission::Rust(PilotSubmit {
@@ -136,9 +147,9 @@ impl ExecutionRoutes {
             .ok_or(RouteError::Authority(AuthError::NodeRouteDenied))?;
         let route = pilot_route(enrollment, principal, node, now)?;
         if writer
-            .gateway_backend(id, principal, node)
+            .gateway_ownership(id, principal, node)
             .map_err(ledger)?
-            != Some(ExecutionBackend::Rust)
+            != Some(GatewayOwnership::Rust)
         {
             return Err(RouteError::Authority(AuthError::RequestOwnershipMismatch));
         }
@@ -152,6 +163,107 @@ impl ExecutionRoutes {
             return Err(RouteError::Authority(AuthError::RequestOwnershipMismatch));
         }
         Ok(PilotFollowup { route, pending })
+    }
+}
+
+/// The original Python result authority. This interface can read a receipt
+/// but cannot submit or cancel work. Return None for a missing receipt even
+/// after a durable routing assignment. A reply must come from the original
+/// authority for the supplied principal, node and request.
+pub trait PythonReceiptAuthority {
+    fn result(
+        &self,
+        principal: AuthorizedPrincipal,
+        node: &NodeId,
+        id: RequestId,
+    ) -> Result<Option<NodeReply>, ExchangeError>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PythonObservation {
+    Uncertain,
+    Observed(NodeReply),
+}
+
+/// Ownership survives even when no dispatch occurred or no observation was
+/// committed. This handle exposes only the original receipt lookup.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PythonRecovery {
+    id: RequestId,
+    node: NodeId,
+    owner: PrincipalId,
+    origin: PythonOwnership,
+}
+
+impl PythonRecovery {
+    fn new(
+        id: RequestId,
+        node: &NodeId,
+        principal: AuthorizedPrincipal,
+        origin: PythonOwnership,
+    ) -> Self {
+        Self {
+            id,
+            node: node.clone(),
+            owner: principal.id(),
+            origin,
+        }
+    }
+
+    /// Direct result lookup after restart. The caller needs neither the
+    /// original command nor the current pilot selector.
+    pub fn load(
+        writer: &WriterSession,
+        principal: AuthorizedPrincipal,
+        node: &NodeId,
+        id: RequestId,
+    ) -> Result<Self, RouteError> {
+        if principal.access() != CoreAccess::Execute {
+            return Err(RouteError::Authority(AuthError::ScopeDenied));
+        }
+        match writer
+            .gateway_ownership(id, principal, node)
+            .map_err(ledger)?
+        {
+            Some(GatewayOwnership::Python(origin)) => Ok(Self::new(id, node, principal, origin)),
+            Some(GatewayOwnership::Rust) => {
+                Err(RouteError::Authority(AuthError::RequestOwnershipMismatch))
+            }
+            None => Err(ledger(LedgerError::UnknownRequest)),
+        }
+    }
+
+    pub const fn ownership(&self) -> PythonOwnership {
+        self.origin
+    }
+
+    pub const fn request_id(&self) -> RequestId {
+        self.id
+    }
+
+    pub fn reconcile(
+        &self,
+        principal: AuthorizedPrincipal,
+        authority: &impl PythonReceiptAuthority,
+    ) -> Result<PythonObservation, RouteError> {
+        if principal.access() != CoreAccess::Execute {
+            return Err(RouteError::Authority(AuthError::ScopeDenied));
+        }
+        if principal.id() != self.owner {
+            return Err(RouteError::Authority(AuthError::RequestOwnershipMismatch));
+        }
+        match authority.result(principal, &self.node, self.id) {
+            Ok(Some(reply))
+                if reply.identity().request_id() == self.id
+                    && reply.identity().node() == &self.node
+                    && matches!(reply.observation(), NodeObservation::Result(_)) =>
+            {
+                Ok(PythonObservation::Observed(reply))
+            }
+            Ok(Some(_)) => Err(RouteError::Exchange(ExchangeError::Uncertain)),
+            Ok(None) | Err(ExchangeError::Uncertain) => Ok(PythonObservation::Uncertain),
+            Err(error) => Err(RouteError::Exchange(error)),
+        }
     }
 }
 

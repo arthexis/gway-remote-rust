@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
 mod gateway_dispatch;
-pub use gateway_dispatch::{ExecutionBackend, GatewayRouteClaim};
+pub use gateway_dispatch::{
+    ExecutionBackend, GatewayOwnership, GatewayRouteClaim, HistoricalPythonOwner, PythonOwnership,
+};
 mod legacy_import;
 pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,

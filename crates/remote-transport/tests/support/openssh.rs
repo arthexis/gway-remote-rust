@@ -410,7 +410,7 @@ fn watchtower_pilot_admission_is_explicit_and_fail_closed() {
     let routes_dir = Scratch::new();
     let limit = std::num::NonZeroU32::new(8).unwrap();
     let mut writer =
-        remote_ledger::WriterSession::create_gateway(&routes_dir.ledger(), limit).unwrap();
+        remote_ledger::WriterSession::create_gateway(&routes_dir.ledger(), limit, &[]).unwrap();
     let args = |extra: &str| {
         GatewayExecArgs::decode(format!(
             r#"{{"node":"{NAME}","request_id":"00000000000000000000000000000001","command":"exit 0"{extra}}}"#
@@ -603,7 +603,7 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
     .unwrap();
     let record_limit = NonZeroU32::new(8).unwrap();
     let directory_path = directory.join("client-ledger");
-    let mut writer = WriterSession::create_gateway(&directory_path, record_limit).unwrap();
+    let mut writer = WriterSession::create_gateway(&directory_path, record_limit, &[]).unwrap();
     writer.reserve(&binding, now(), now() + 60).unwrap();
     let ready = PendingSubmit::new(binding)
         .unwrap()
