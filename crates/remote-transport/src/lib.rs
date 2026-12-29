@@ -213,3 +213,8 @@ pub use openssh::OpenSshPlan;
 
 #[cfg(target_os = "linux")]
 pub use openssh::SshCancel;
+
+#[cfg(target_os = "linux")]
+mod receiver;
+#[cfg(target_os = "linux")]
+pub use receiver::{ExecutionReceiver, LegacyExecutionBackend, ReceiveError};

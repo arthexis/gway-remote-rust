@@ -262,6 +262,7 @@ dependencies = [
  "remote-ledger",
  "remote-protocol",
  "rustix",
+ "sha2",
 ]
 
 [[package]]

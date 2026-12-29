@@ -135,9 +135,17 @@ with both legacy pairings before cutover. The local loopback check uses syntheti
 keys and an ephemeral port in a disposable copy. Hosted CI runs without SSH
 connections.
 
-## Submit interoperability (PR #28 preview)
+## Submit interoperability (integrated in #28)
 
 The local laboratory uses real OpenSSH and the Python protocol at
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f` with a mocked executor and
 synthetic keys. Ordinary, v2 and v3 requests exercise the Rust sender and
 Python decoder. The reciprocal pairing awaits a Rust receiver.
+
+## Reciprocal legacy wire compatibility (PR #29 preview)
+
+The eleven pinned Python receipts match the Rust encoder. In loopback,
+the pinned Python SSH sender exercised ordinary, v2 and v3 submit, result
+and cancel against the Rust receiver with a synthetic job backend.
+Production forced-command configuration, worker durability, profile
+admission and actual process cancellation await service integration.

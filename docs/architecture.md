@@ -147,10 +147,17 @@ uses nonblocking pipes, pidfd and eventfd with the exchange deadline.
 Readiness waits share that deadline. Synchronous filesystem reads, authority
 callbacks, process creation and teardown can take longer.
 
-## Initial legacy submit (PR #28 preview)
+## Initial legacy submit (integrated in #28)
 
 Authenticate the same OpenSSH connection that will carry the submission.
 The writer checks the expected immutable binding, reads the verified private
 payload and prepares the bounded frame before taking the durable claim.
 Release the writer before sending. A repeated ID with the same binding
 returns the prior state once claimed. A different binding is a conflict.
+
+## Linux legacy execution receiver (PR #29 preview)
+
+The embedding service supplies a forced-command session, a managed node
+identity and a job backend. The receiver checks the effective UID, reads one
+bounded JSON request through EOF and dispatches typed submit, result or
+cancel operations. Only a validated correlated reply reaches stdout.

@@ -377,7 +377,7 @@ its child on abort. A failed write, missing or malformed receipt, or nonzero
 exit after transmission begins returns uncertainty. The claim remains consumed.
 Record state changes only after a clean, correlated exchange and reconciliation.
 
-## Durable claim before legacy submit (PR #28 preview)
+## Durable claim before legacy submit (integrated in #28)
 
 The one-shot claim must commit before the first write. Authentication failure
 and frame construction failure leave a reserved row unclaimed. A dropped
@@ -385,3 +385,11 @@ claim leaves Dispatching. Correlated acceptance confirms dispatch. Only
 documented capacity or admission rejections are conclusive. Ambiguous
 submission stays uncertain. Reopening the ledger preserves the consumed
 claim, even when storing the observation failed. Reconcile by original ID.
+
+## Node-side job contract (PR #29 preview)
+
+Before side effects the backend must bind the request ID to the original
+command and profile atomically. Return prior evidence for duplicates, reject
+changed bindings and correlate result and cancel with the same stored
+identity. Cancellation intent and terminal cancellation remain distinct.
+The receiver tests substitute a backend and establish only the wire contract.

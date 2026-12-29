@@ -547,3 +547,14 @@ fn result_cursors_cannot_advance_more_than_one_worker_page() {
     last_page["reply"]["progress"]["available_bytes"] = json!(1_048_576);
     assert!(decode(&original(&last_page), &last_page["reply"]).is_ok());
 }
+
+#[test]
+fn rust_receiver_emits_the_python_corpus_receipts() {
+    for case in fixtures() {
+        let request = original(&case);
+        let reply = decode(&request, &case["reply"]).unwrap();
+        let frame = NodeReply::encode_for(&request, reply.observation()).unwrap();
+        let encoded: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(encoded, case["reply"], "{}", case["name"]);
+    }
+}
