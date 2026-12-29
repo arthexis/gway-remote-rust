@@ -4,7 +4,7 @@
 mod linux {
     use remote_auth::PinnedEndpoint;
     use remote_ledger::{WriterByteBudget, WriterSession};
-    use remote_protocol::LegacyOperation;
+    use remote_protocol::{LEGACY_RUNTIME_SECONDS, LegacyOperation};
     use remote_runtime::linux::CgroupRoot;
     use remote_transport::{ExecutionReceiver, LinuxCanaryBackend, relay_broker};
     use rustix::{
@@ -143,7 +143,10 @@ mod linux {
                 };
                 let mut shell = Command::new("/bin/sh");
                 shell.args(["-c", command.as_str()]);
-                Some((shell, Duration::from_secs(60)))
+                Some((
+                    shell,
+                    Duration::from_secs(u64::from(LEGACY_RUNTIME_SECONDS)),
+                ))
             },
         )
         .map_err(|_| Stage::Cgroup)?;

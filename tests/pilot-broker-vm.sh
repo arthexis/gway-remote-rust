@@ -45,13 +45,13 @@ useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /
 # Ubuntu's OpenSSH requires an unlocked account for public-key auth.
 # Password authentication stays disabled in the dedicated listener.
 passwd -d "$ssh_user"
-install -d -m 0700 "$config"
+install -d -m 0755 "$config"
 install -d -m 0755 /run/sshd
 install -Dm0755 "$binary" "$installed"
 install -Dm0644 packaging/linux/$unit.service "$unitfile"
 ssh-keygen -q -t ed25519 -N '' -f "$scratch/client"
 ssh-keygen -q -t ed25519 -N '' -f "$config/ssh_host_ed25519_key"
-install -m 0600 "$scratch/client.pub" "$config/authorized_keys"
+install -m 0644 "$scratch/client.pub" "$config/authorized_keys"
 port=$(python3 - <<'PY'
 import socket
 with socket.socket() as sock:
