@@ -1,4 +1,4 @@
--- Schema 6 (unshipped): the request binding is immutable. State is a stream.
+-- Schema 7 (unshipped): the request binding is immutable. State is a stream.
 CREATE TABLE ledger_identity (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     id TEXT NOT NULL,
@@ -32,7 +32,13 @@ CREATE TABLE requests (
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
     profile_id TEXT REFERENCES profile_definitions(profile_id),
-    CHECK((kind='profiled')=(profile_id IS NOT NULL))
+    become_requested INTEGER NOT NULL CHECK(become_requested IN (0,1)),
+    CHECK((kind='profiled')=(profile_id IS NOT NULL)),
+    CHECK(kind!='deployment' OR become_requested=0)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE request_payloads (
+    request_id TEXT PRIMARY KEY NOT NULL REFERENCES requests(request_id),
+    payload TEXT NOT NULL CHECK(length(payload)>0 AND length(CAST(payload AS BLOB))<=4096)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE request_events (
     request_id TEXT NOT NULL REFERENCES requests(request_id),
@@ -71,7 +77,7 @@ SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,r.payload_digest,
        e.state,r.created_at,r.expires_at,e.observed_at AS updated_at,
        p.runtime_seconds,p.wire_version AS profile_version,
        p.wire_memory_bytes AS memory_max_bytes,
-       e.worker_evidence,e.cancel_requested,e.event_no,e.origin
+       e.worker_evidence,e.cancel_requested,r.become_requested,e.event_no,e.origin
 FROM requests r
 LEFT JOIN request_events e ON e.request_id=r.request_id
     AND e.event_no=(SELECT MAX(event_no) FROM request_events WHERE request_id=r.request_id)
@@ -79,7 +85,7 @@ LEFT JOIN profile_definitions p ON p.profile_id=r.profile_id;
 
 CREATE VIEW request_history AS
 SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,
-       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin
+       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin,r.become_requested
 FROM request_events e JOIN requests r ON r.request_id=e.request_id;
 
 -- SQL enforces the append-only shape and local chronology. Typed Rust owns
@@ -149,4 +155,12 @@ CREATE TRIGGER profile_definitions_no_replace BEFORE INSERT ON profile_definitio
 WHEN EXISTS(SELECT 1 FROM profile_definitions WHERE profile_id=NEW.profile_id
     OR (profile=NEW.profile AND wire_version=NEW.wire_version
         AND runtime_seconds=NEW.runtime_seconds AND effective_memory_bytes=NEW.effective_memory_bytes))
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+
+CREATE TRIGGER request_payloads_no_update BEFORE UPDATE ON request_payloads
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_payloads_no_delete BEFORE DELETE ON request_payloads
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_payloads_no_replace BEFORE INSERT ON request_payloads
+WHEN EXISTS(SELECT 1 FROM request_payloads WHERE request_id=NEW.request_id)
 BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;

@@ -41,7 +41,7 @@ fn schema_guards_immutable_tables_and_requires_sequential_referenced_events() {
         "INSERT INTO request_events VALUES ('fixture-orphan',1,'reserved','none',0,100,'reservation')",
         "INSERT INTO request_events SELECT request_id,2,'fixture-missing-state','none',0,110,'dispatch' FROM requests",
         "INSERT INTO request_events SELECT request_id,2,'dispatching','none',0,110,'fixture-origin' FROM requests",
-        "INSERT INTO requests VALUES ('fixture-profile','p','n','k','profiled','d',100,200,'fixture-profile')",
+        "INSERT INTO requests VALUES ('fixture-profile','p','n','k','profiled','d',100,200,'fixture-profile',0)",
     ] {
         let result = db.execute(sql, []);
         assert!(

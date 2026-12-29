@@ -214,3 +214,21 @@ Operator review also requested private exact command persistence as well as
 the digest. That will be implemented next, not in schema 6. The earlier
 digest-only descriptions are historical, and the future payload must remain
 outside public projections, logs, CI and default responses.
+
+## Private payload and typed elevation (schema 7, unshipped)
+
+The operator requested exact command text with SHA-256 for private audit,
+and Ansible-style `node_exec.become` (boolean, false by default). Schema
+7 stores the immutable complete reviewed payload in a separate FK table,
+requires it before a new reservation, preserves it on duplicate requests,
+and verifies the binding again before a claim / explicit owner-checked
+lookup. Ordinary lookup and SQL views exclude raw payload. The legacy
+projection now retains validated private text in its trusted input carrier
+for the later migration, not in logs or public output. Legacy timestamps
+and prior v2/v3 semantics remain.
+
+`become_requested` is an immutable requested privilege, not another
+approval. No typed true intent can dispatch until the new peer capability and
+runtime evidence exist; the existing Python decoder is explicitly
+incompatible with true. No auth or sudoers changes. See data-model.md for
+canonical digest and compatibility details.

@@ -54,6 +54,7 @@ pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
     // A missing initial event is corruption, never equivalent to a missing ID.
     let invalid: bool=db.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests r WHERE NOT EXISTS(SELECT 1 FROM request_events e WHERE e.request_id=r.request_id AND e.event_no=1))
+            OR EXISTS(SELECT 1 FROM requests r WHERE NOT EXISTS(SELECT 1 FROM request_payloads p WHERE p.request_id=r.request_id))
             OR EXISTS(SELECT 1 FROM request_events GROUP BY request_id HAVING MIN(event_no)<>1 OR MAX(event_no)<>COUNT(*))
             OR EXISTS(
                 SELECT 1 FROM request_events e JOIN requests r ON e.request_id=r.request_id

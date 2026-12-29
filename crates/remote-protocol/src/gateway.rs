@@ -3,7 +3,7 @@
 use crate::legacy::decode_object;
 use crate::{
     ExecutionProfile, LEGACY_MAX_REQUEST_BYTES, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS,
-    Mebibytes, NodeId, ProtocolError, RequestId, Seconds, ShellCommand,
+    Mebibytes, NodeId, ProfileBinding, ProtocolError, RequestId, Seconds, ShellCommand,
 };
 use serde_json::{Map, Value};
 
@@ -86,6 +86,26 @@ impl BudgetRequest {
             Self::Auto(m) => m.candidates(),
         }
     }
+
+    /// Verify the concrete negotiated contract, including the legacy v2
+    /// memory limit. A matching profile name alone is not enough for auto.
+    /// This is budget compatibility, not live capacity or authorization.
+    pub fn accepts_binding(self, binding: Option<ProfileBinding>) -> bool {
+        let candidate = match binding {
+            None => BudgetCandidate::Legacy,
+            Some(profile) => BudgetCandidate::Profile(profile.profile()),
+        };
+        if !self.candidates().contains(&candidate) {
+            return false;
+        }
+        match (self, binding) {
+            (Self::Auto(min), Some(profile)) => {
+                profile.runtime_seconds() >= min.runtime().get()
+                    && profile.memory_bytes() >= min.memory().bytes()
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Public MCP node_exec arguments, no principal field: identity comes from
@@ -97,6 +117,7 @@ pub struct GatewayExecArgs {
     command: ShellCommand,
     wait: WaitSeconds,
     budget: BudgetRequest,
+    become_requested: bool,
 }
 impl GatewayExecArgs {
     pub fn node(&self) -> &NodeId {
@@ -114,6 +135,20 @@ impl GatewayExecArgs {
     pub const fn budget(&self) -> BudgetRequest {
         self.budget
     }
+    /// Request OS privilege elevation by the authorized installation account.
+    /// Not a new authentication grant and not proof that elevation succeeded.
+    pub const fn become_requested(&self) -> bool {
+        self.become_requested
+    }
+    /// Existing Python internal wire has no typed elevation request or receipt.
+    /// Never encode it as a shell prefix or silently downgrade it.
+    pub fn require_legacy_compatible(&self) -> Result<(), ProtocolError> {
+        if self.become_requested {
+            Err(ProtocolError::UnsupportedElevation)
+        } else {
+            Ok(())
+        }
+    }
     /// Negotiated or automatic profile execution uses asynchronous receipts.
     pub const fn effective_inline_wait(&self) -> WaitSeconds {
         match self.budget {
@@ -125,11 +160,12 @@ impl GatewayExecArgs {
     pub fn decode(raw: &[u8]) -> Result<Self, ProtocolError> {
         let fields = decode_object(raw, LEGACY_MAX_REQUEST_BYTES)?;
         const REQUIRED: [&str; 3] = ["node", "request_id", "command"];
-        const OPTIONAL: [&str; 4] = [
+        const OPTIONAL: [&str; 5] = [
             "wait_seconds",
             "profile",
             "min_runtime_seconds",
             "min_memory_mib",
+            "become",
         ];
         if REQUIRED.iter().any(|k| !fields.contains_key(*k))
             || fields
@@ -164,12 +200,17 @@ impl GatewayExecArgs {
             )?,
         };
         let budget = parse_budget(&fields)?;
+        let become_requested = match fields.get("become") {
+            None => false,
+            Some(v) => v.as_bool().ok_or(ProtocolError::InvalidBecome)?,
+        };
         Ok(Self {
             node,
             request_id,
             command,
             wait,
             budget,
+            become_requested,
         })
     }
 }

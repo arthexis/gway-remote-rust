@@ -395,3 +395,75 @@ fn unexpected_fields_and_unavailable_cancel_are_not_valid_observations() {
         Err(ProtocolError::InvalidJson)
     );
 }
+
+#[test]
+fn gateway_become_is_strict_boolean_and_old_receipts_cannot_confirm_elevation() {
+    let args = |value: &str| {
+        format!(
+            r#"{{"node":"gway-999","request_id":"0123456789abcdef0123456789abcdef","command":"synthetic"{value}}}"#
+        )
+    };
+    for extra in ["", r#","become":false"#] {
+        let ordinary = GatewayExecArgs::decode(args(extra).as_bytes()).unwrap();
+        assert!(!ordinary.become_requested());
+        assert_eq!(ordinary.require_legacy_compatible(), Ok(()));
+    }
+    for extra in [
+        r#","become":null"#,
+        r#","become":1"#,
+        r#","become":"true""#,
+        r#","become":[] "#,
+    ] {
+        assert_eq!(
+            GatewayExecArgs::decode(args(extra).as_bytes()),
+            Err(ProtocolError::InvalidBecome)
+        );
+    }
+    let elevated = GatewayExecArgs::decode(args(r#","become":true"#).as_bytes()).unwrap();
+    assert!(elevated.become_requested());
+    assert_eq!(
+        elevated.require_legacy_compatible(),
+        Err(ProtocolError::UnsupportedElevation)
+    );
+    assert!(matches!(
+        GatewayStartReceipt::decode_for(&elevated, b"{}"),
+        Err(ProtocolError::UnsupportedElevation)
+    ));
+    assert!(GatewayExecArgs::decode(args(r#","become":false,"become":true"#).as_bytes()).is_err());
+}
+
+#[test]
+fn auto_receipt_enforces_the_same_effective_memory_floor_for_each_wire_version() {
+    let high = json!({
+        "node": NODE, "request_id": ID, "command": "synthetic",
+        "profile": "auto", "min_runtime_seconds": 240, "min_memory_mib": 256,
+    });
+    let mut fits_v2 = high.clone();
+    fits_v2["min_memory_mib"] = json!(128);
+
+    for profile in [ExecutionProfile::Standard, ExecutionProfile::Extended] {
+        let mut reply = json!({
+            "node": NODE, "request_id": ID, "status": "dispatched",
+            "profile": profile.wire_name(), "runtime_seconds": profile.runtime_seconds(),
+            "profile_version": 2,
+        });
+        assert_eq!(start(&high, &reply), Err(ProtocolError::MismatchedReceipt));
+        assert_eq!(
+            start(&fits_v2, &reply).unwrap().binding().profile(),
+            Some(ProfileBinding::new(
+                profile,
+                ProfileWireVersion::RuntimeOnly
+            ))
+        );
+
+        reply["profile_version"] = json!(3);
+        reply["memory_max_bytes"] = json!(profile.memory_bytes().get());
+        assert_eq!(
+            start(&high, &reply).unwrap().binding().profile(),
+            Some(ProfileBinding::new(
+                profile,
+                ProfileWireVersion::RuntimeAndMemory
+            ))
+        );
+    }
+}

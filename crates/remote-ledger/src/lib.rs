@@ -3,10 +3,11 @@
 //! never safe to resend solely because an acknowledgement is unavailable.
 #![forbid(unsafe_code)]
 
-use remote_auth::{AuthenticatedNodeCall, RequestKind, RequestOwner};
+use remote_auth::{AuthenticatedNodeCall, NodeClass, RequestKind, RequestOwner};
 use remote_protocol::{
-    ActiveState, CancelObservation, NodeObservation, NodeReply, ProfileBinding, ProfileWireVersion,
-    RequestId, ResultObservation, Sha256Digest, ShellCommand, StartRejection, TerminalState,
+    ActiveState, CancelObservation, CommitSha, GatewayExecArgs, NodeObservation, NodeReply,
+    ProfileBinding, ProfileWireVersion, RequestId, ResultObservation, Sha256Digest, ShellCommand,
+    StartRejection, TerminalState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -22,7 +23,7 @@ mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -36,6 +37,8 @@ pub enum LedgerError {
     WrongLedger,
     WriterBusy,
     Capacity,
+    MissingPayload,
+    ElevationUnsupported,
 }
 impl LedgerError {
     pub const fn code(self) -> &'static str {
@@ -50,6 +53,8 @@ impl LedgerError {
             Self::WrongLedger => "wrong_ledger",
             Self::WriterBusy => "ledger_writer_busy",
             Self::Capacity => "ledger_capacity",
+            Self::MissingPayload => "missing_private_payload",
+            Self::ElevationUnsupported => "unsupported_elevation",
         }
     }
 }
@@ -63,36 +68,87 @@ fn storage<T>(_: T) -> LedgerError {
     LedgerError::Storage
 }
 
-/// Immutable owner, payload digest and negotiated execution profile. Digest
-/// construction for execution uses the legacy compact JSON tuple, preserving
-/// exact command bytes and v2/v3 distinction. No command text is persisted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Full immutable payload carried privately. Deliberately neither Serialize
+/// nor derived Debug; ordinary records and status views never expose text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PrivateRequestPayload(String);
+impl PrivateRequestPayload {
+    /// Call only at an authorized, explicit diagnostic/execution boundary.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for PrivateRequestPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrivateRequestPayload")
+            .field("bytes", &self.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Immutable owner, payload digest, profile and requested elevation.
+/// Full text is a private input carrier; identity equality intentionally
+/// compares the canonical digest instead of retaining text in observations.
+#[derive(Clone, Debug)]
 pub struct RequestBinding {
     owner: RequestOwner,
     payload_digest: Sha256Digest,
     profile: Option<ProfileBinding>,
+    become_requested: bool,
+    payload: Option<PrivateRequestPayload>,
 }
+impl PartialEq for RequestBinding {
+    fn eq(&self, other: &Self) -> bool {
+        self.owner == other.owner
+            && self.payload_digest == other.payload_digest
+            && self.profile == other.profile
+            && self.become_requested == other.become_requested
+    }
+}
+impl Eq for RequestBinding {}
 impl RequestBinding {
-    /// Only for trusted ledger import/decoded records or a provider-owned
-    /// immutable deployment digest. Never accept a digest from public input.
+    /// Only for trusted ledger decoded records or offline evidence. A new
+    /// request cannot be reserved from this digest-only carrier.
     pub fn from_trusted_digest(
         owner: RequestOwner,
         payload_digest: Sha256Digest,
         profile: Option<ProfileBinding>,
     ) -> Result<Self, LedgerError> {
-        if (owner.kind() == RequestKind::ProfiledExecution) != profile.is_some() {
+        Self::from_stored_digest(owner, payload_digest, profile, false)
+    }
+    fn from_stored_digest(
+        owner: RequestOwner,
+        payload_digest: Sha256Digest,
+        profile: Option<ProfileBinding>,
+        become_requested: bool,
+    ) -> Result<Self, LedgerError> {
+        if (owner.kind() == RequestKind::ProfiledExecution) != profile.is_some()
+            || (owner.kind() == RequestKind::Deployment && become_requested)
+        {
             return Err(LedgerError::BindingMismatch);
         }
         Ok(Self {
             owner,
             payload_digest,
             profile,
+            become_requested,
+            payload: None,
         })
     }
+    /// Legacy-compatible default: no explicit elevation requested, including
+    /// historical commands whose text itself might contain "sudo".
     pub fn execution(
         owner: RequestOwner,
         command: &ShellCommand,
         profile: Option<ProfileBinding>,
+    ) -> Result<Self, LedgerError> {
+        Self::execution_with_become(owner, command, profile, false)
+    }
+    pub fn execution_with_become(
+        owner: RequestOwner,
+        command: &ShellCommand,
+        profile: Option<ProfileBinding>,
+        become_requested: bool,
     ) -> Result<Self, LedgerError> {
         if !matches!(
             (owner.kind(), profile),
@@ -100,9 +156,65 @@ impl RequestBinding {
         ) {
             return Err(LedgerError::BindingMismatch);
         }
+        let mut binding = Self::with_payload(owner, command.as_str(), profile, become_requested)?;
+        binding.payload = Some(PrivateRequestPayload(command.as_str().to_owned()));
+        Ok(binding)
+    }
+    /// Construct a serving submission from the current authenticated call,
+    /// not from an RPC-supplied principal or route. Become never widens the
+    /// restricted relay or provider-only boundary.
+    pub fn authenticated_execution(
+        call: &AuthenticatedNodeCall,
+        args: &GatewayExecArgs,
+        profile: Option<ProfileBinding>,
+    ) -> Result<Self, LedgerError> {
+        if call.route().endpoint().node() != args.node() {
+            return Err(LedgerError::BindingMismatch);
+        }
+        if args.become_requested() && call.route().class() != NodeClass::Managed {
+            return Err(LedgerError::ElevationUnsupported);
+        }
+        if !args.budget().accepts_binding(profile) {
+            return Err(LedgerError::BindingMismatch);
+        }
+        let owner = call
+            .bind_new_request(args.request_id())
+            .map_err(|_| LedgerError::BindingMismatch)?;
+        Self::execution_with_become(owner, args.command(), profile, args.become_requested())
+    }
+    /// Canonical provider deployment binding, not shell execution.
+    pub fn deployment(
+        owner: RequestOwner,
+        application: &str,
+        revision: CommitSha,
+    ) -> Result<Self, LedgerError> {
+        let bytes = application.as_bytes();
+        if owner.kind() != RequestKind::Deployment
+            || !(2..=40).contains(&bytes.len())
+            || !bytes[0].is_ascii_lowercase()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+        {
+            return Err(LedgerError::BindingMismatch);
+        }
+        let canonical = format!(
+            "deployment:{}",
+            serde_json::to_string(&[application, &revision.to_string()]).map_err(storage)?
+        );
+        let mut binding = Self::with_payload(owner, &canonical, None, false)?;
+        binding.payload = Some(PrivateRequestPayload(canonical));
+        Ok(binding)
+    }
+    fn with_payload(
+        owner: RequestOwner,
+        text: &str,
+        profile: Option<ProfileBinding>,
+        become_requested: bool,
+    ) -> Result<Self, LedgerError> {
         let mut tuple = vec![
             serde_json::json!(owner.node().as_str()),
-            serde_json::json!(command.as_str()),
+            serde_json::json!(text),
             serde_json::json!(owner.principal().to_string()),
             serde_json::json!(owner.host_key().storage_digest().to_string()),
         ];
@@ -116,9 +228,14 @@ impl RequestBinding {
                 tuple.push(serde_json::json!(binding.memory_bytes().get()));
             }
         }
+        // Preserve the exact legacy digest for default/false. The typed
+        // noninteractive elevation request has its own versioned suffix.
+        if become_requested {
+            tuple.push(serde_json::json!(["gway-elevation-v1", true]));
+        }
         let canonical = serde_json::to_vec(&tuple).map_err(storage)?;
         let digest = Sha256Digest::from_bytes(Sha256::digest(canonical).into());
-        Self::from_trusted_digest(owner, digest, profile)
+        Self::from_stored_digest(owner, digest, profile, become_requested)
     }
     pub fn owner(&self) -> &RequestOwner {
         &self.owner
@@ -129,7 +246,18 @@ impl RequestBinding {
     pub const fn profile(&self) -> Option<ProfileBinding> {
         self.profile
     }
-
+    pub const fn become_requested(&self) -> bool {
+        self.become_requested
+    }
+    fn without_payload(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            payload_digest: self.payload_digest,
+            profile: self.profile,
+            become_requested: self.become_requested,
+            payload: None,
+        }
+    }
     fn storage_profile_id(&self) -> Option<&'static str> {
         use ProfileWireVersion::{RuntimeAndMemory, RuntimeOnly};
         use remote_protocol::ExecutionProfile::{Extended, Standard};
@@ -382,6 +510,25 @@ impl Ledger {
         lookup(&self.db, id)
     }
 
+    /// Explicit read of the private payload. Uses the same current
+    /// authenticated ownership as result/cancel; no new approval.
+    pub fn private_payload(
+        &mut self,
+        call: &AuthenticatedNodeCall,
+        id: RequestId,
+    ) -> Result<PrivateRequestPayload, LedgerError> {
+        let tx = self.db.transaction().map_err(storage)?;
+        let snapshot = lookup(&tx, id)?.ok_or(LedgerError::UnknownRequest)?;
+        snapshot
+            .binding
+            .owner
+            .verify_followup(call, id)
+            .map_err(|_| LedgerError::BindingMismatch)?;
+        let payload = load_private_payload(&tx, &snapshot)?;
+        tx.commit().map_err(storage)?;
+        Ok(payload)
+    }
+
     /// The first committed binding wins. Duplicate matching requests return
     /// existing state and original deadline without touching the journal.
     pub fn reserve(
@@ -411,10 +558,14 @@ impl Ledger {
                 return Err(LedgerError::Capacity);
             }
         }
+        let payload = binding
+            .payload
+            .as_ref()
+            .ok_or(LedgerError::MissingPayload)?;
         let owner = &binding.owner;
         let profile_id = binding.storage_profile_id();
         tx.execute(
-            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 owner.request_id().to_string(),
                 owner.principal().to_string(),
@@ -424,8 +575,14 @@ impl Ledger {
                 binding.payload_digest.to_string(),
                 now,
                 expires,
-                profile_id
+                profile_id,
+                i64::from(binding.become_requested)
             ],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "INSERT INTO request_payloads VALUES (?1,?2)",
+            params![owner.request_id().to_string(), payload.as_str()],
         )
         .map_err(storage)?;
         tx.execute(
@@ -434,7 +591,7 @@ impl Ledger {
         )
         .map_err(storage)?;
         let snapshot = RequestSnapshot {
-            binding: binding.clone(),
+            binding: binding.without_payload(),
             state: LedgerState::Reserved,
             worker_evidence: WorkerEvidence::None,
             cancel_requested: false,
@@ -472,11 +629,19 @@ impl Ledger {
             tx.commit().map_err(storage)?;
             return Ok(ClaimOutcome::Prior(snapshot));
         }
+        // This increment persists the typed intent but does not implement
+        // a capable peer transport. Until that contract exists, no elevated
+        // submission may win a dispatch claim or silently use legacy wire.
+        if snapshot.binding.become_requested {
+            return Err(LedgerError::ElevationUnsupported);
+        }
+        // Do not claim a mutation with absent or corrupted private payload.
+        load_private_payload(&tx, &snapshot)?;
         transition(&tx, &mut snapshot, LedgerState::Dispatching, now)?;
         tx.commit().map_err(storage)?;
         Ok(ClaimOutcome::Claimed(DispatchClaim {
             ledger_id: self.identity,
-            binding: binding.clone(),
+            binding: binding.without_payload(),
         }))
     }
 
@@ -557,6 +722,11 @@ impl Ledger {
             .owner
             .verify_followup(call, request_id)
             .map_err(|_| LedgerError::BindingMismatch)?;
+        // Legacy NodeReply lacks effective elevation evidence. Its arrival
+        // is not permission to claim this request ran with elevated rights.
+        if binding.become_requested {
+            return Err(LedgerError::ElevationUnsupported);
+        }
         if !matches!(
             binding.owner.kind(),
             RequestKind::OrdinaryExecution | RequestKind::ProfiledExecution
@@ -694,13 +864,13 @@ fn kind_storage(kind: RequestKind) -> &'static str {
 }
 fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
     let row = db.query_row(
-        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested FROM request_current WHERE request_id=?1",
+        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested,become_requested FROM request_current WHERE request_id=?1",
         [id.to_string()], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
             row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
             row.get::<_, i64>(6)?, row.get::<_, i64>(7)?, row.get::<_, i64>(8)?,
             row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?, row.get::<_, Option<i64>>(11)?,
-            row.get::<_, String>(12)?, row.get::<_, i64>(13)?,
+            row.get::<_, String>(12)?, row.get::<_, i64>(13)?, row.get::<_,i64>(14)?,
         )),
     ).optional().map_err(|_| LedgerError::InvalidSchema)?;
     let Some((
@@ -718,6 +888,7 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         memory,
         worker_evidence,
         cancel_requested,
+        become_requested,
     )) = row
     else {
         return Ok(None);
@@ -765,7 +936,12 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         ),
         _ => return Err(LedgerError::InvalidSchema),
     };
-    let binding = RequestBinding::from_trusted_digest(owner, digest, profile)
+    let become_requested = match become_requested {
+        0 => false,
+        1 => true,
+        _ => return Err(LedgerError::InvalidSchema),
+    };
+    let binding = RequestBinding::from_stored_digest(owner, digest, profile, become_requested)
         .map_err(|_| LedgerError::InvalidSchema)?;
     Ok(Some(RequestSnapshot {
         binding,
@@ -776,6 +952,54 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         expires_at: expires,
         updated_at: updated,
     }))
+}
+fn load_private_payload(
+    db: &Connection,
+    snapshot: &RequestSnapshot,
+) -> Result<PrivateRequestPayload, LedgerError> {
+    let text = db
+        .query_row(
+            "SELECT payload FROM request_payloads WHERE request_id=?1",
+            [snapshot.binding.owner.request_id().to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| LedgerError::InvalidSchema)?
+        .ok_or(LedgerError::MissingPayload)?;
+    let original = &snapshot.binding;
+    let computed = match original.owner.kind() {
+        RequestKind::Deployment => {
+            let body = text
+                .strip_prefix("deployment:")
+                .ok_or(LedgerError::InvalidSchema)?;
+            let [app, rev]: [String; 2] =
+                serde_json::from_str(body).map_err(|_| LedgerError::InvalidSchema)?;
+            let revision = rev
+                .parse::<CommitSha>()
+                .map_err(|_| LedgerError::InvalidSchema)?;
+            let computed = RequestBinding::deployment(original.owner.clone(), &app, revision)
+                .map_err(|_| LedgerError::InvalidSchema)?;
+            if computed.payload.as_ref().map(PrivateRequestPayload::as_str) != Some(text.as_str()) {
+                return Err(LedgerError::InvalidSchema);
+            }
+            computed
+        }
+        _ => {
+            let command =
+                ShellCommand::new(text.clone()).map_err(|_| LedgerError::InvalidSchema)?;
+            RequestBinding::execution_with_become(
+                original.owner.clone(),
+                &command,
+                original.profile,
+                original.become_requested,
+            )
+            .map_err(|_| LedgerError::InvalidSchema)?
+        }
+    };
+    if computed != *original {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(PrivateRequestPayload(text))
 }
 fn require_binding(
     snapshot: &RequestSnapshot,
