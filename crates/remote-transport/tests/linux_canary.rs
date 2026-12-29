@@ -75,6 +75,7 @@ impl Fixture {
             command: ShellCommand::new("synthetic".into()).unwrap(),
         })
     }
+    #[track_caller]
     fn roundtrip(
         &self,
         backend: &mut impl LegacyExecutionBackend<Error = DurableExecutionError>,
@@ -91,7 +92,14 @@ impl Fixture {
                 .unwrap();
             bytes
         } else {
-            NodeReply::encode_for(request, &backend.dispatch(request).unwrap()).unwrap()
+            let observation = backend.dispatch(request).unwrap_or_else(|error| {
+                panic!(
+                    "synthetic request {} {:?}: {error:?}",
+                    request.request_id(),
+                    request.operation()
+                )
+            });
+            NodeReply::encode_for(request, &observation).unwrap()
         };
         NodeReply::decode_for(request, &bytes)
             .unwrap()
@@ -589,6 +597,15 @@ fn delegated_tree_receiver_recovers_after_abrupt_exit() {
             fixture.roundtrip(&mut backend, &fixture.submit()),
             NodeObservation::Start(StartObservation::Accepted)
         );
+        let procs = group_path(&root, fixture.id).join("cgroup.procs");
+        let limit = Instant::now() + Duration::from_secs(1);
+        while fs::read_to_string(&procs).unwrap().lines().count() < 2 {
+            assert!(
+                Instant::now() < limit,
+                "payload did not create its descendant"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // Process exit bypasses the backend destructor and the parent-owned
         // wait handle. The dedicated kernel group stays behind.
         std::process::exit(0);
@@ -605,7 +622,6 @@ fn delegated_tree_receiver_recovers_after_abrupt_exit() {
             .env("GWAY_TEST_CRASH_ID", fixture.id.to_string())
             .env("GWAY_TEST_CRASH_SECONDS", if cancel { "10" } else { "2" })
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .status()
             .unwrap();
         assert!(status.success());
