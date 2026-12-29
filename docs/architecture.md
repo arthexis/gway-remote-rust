@@ -220,3 +220,10 @@ reconciles a lost observation as uncertain. No claim is renewed. A
 pending notification is in memory until the exit observation commits.
 Deployment, descendant containment and private output retention are
 separate integration work.
+
+Admission to the canary checks both the current supervisor and the durable
+slot before creating a new claim. After reopen, a matching live child still
+occupies the slot, including when its result receipt has expired. An absent
+task or a different start time releases the slot without signalling that
+PID. A claim without a process identity or an inconclusive probe keeps
+admission closed pending reconciliation.

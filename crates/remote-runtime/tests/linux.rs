@@ -104,7 +104,12 @@ fn persisted_identity_only_reattaches_to_matching_live_task() {
         let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         record[field] = bad;
         let other: ProcessIdentity = serde_json::from_value(record).unwrap();
-        assert!(other.reattach(id).unwrap().is_none(), "{field}");
+        let observed = other.reattach(id);
+        if matches!(field, "pid" | "namespace_inode" | "namespace_device") {
+            assert!(observed.is_err(), "{field}");
+        } else {
+            assert!(observed.unwrap().is_none(), "{field}");
+        }
     }
 
     let handle = restored.reattach(id).unwrap().unwrap();

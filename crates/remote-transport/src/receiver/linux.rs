@@ -124,13 +124,15 @@ where
         let maximum = Duration::from_secs(u64::from(
             profile.map_or(LEGACY_RUNTIME_SECONDS, ProfileBinding::runtime_seconds),
         ));
-        let prepared = if state.active.is_none() && profile.is_none() {
+        let occupied = state.active.is_some()
+            || (profile.is_none() && state.writer.linux_slot_occupied().map_err(Ledger)?);
+        let prepared = if !occupied && profile.is_none() {
             (self.prepare)(request)
         } else {
             None
         };
         let prepared = prepared.filter(|(_, duration)| !duration.is_zero());
-        if profile.is_none() && state.active.is_none() && prepared.is_none() {
+        if profile.is_none() && !occupied && prepared.is_none() {
             return Err(Runtime);
         }
         let cancel = Cancel::new().map_err(|_| Runtime)?;

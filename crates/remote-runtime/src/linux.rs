@@ -37,22 +37,23 @@ impl ProcessIdentity {
     }
 
     /// Restore an observation handle for the same request and live task.
-    /// None means identity unavailable. It cannot establish an exit status
-    /// or authorize starting another process for this request.
+    /// For the original request, None means the old task is absent or its
+    /// identity no longer matches. An error leaves liveness unresolved.
+    /// Neither result supplies an exit code or authorizes replay.
     pub fn reattach(self, request_id: RequestId) -> io::Result<Option<ProcessHandle>> {
         if self.request_id != request_id || self.boot_id != boot_id()? {
             return Ok(None);
         }
-        if self.pid <= 0 {
-            return Ok(None);
+        let namespace = fs::metadata("/proc/self/ns/pid")?;
+        if self.pid <= 0
+            || (namespace.dev(), namespace.ino()) != (self.namespace_device, self.namespace_inode)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         let pid = Pid::from_raw(self.pid).ok_or(io::ErrorKind::InvalidData)?;
         let handle = match ProcessHandle::open(request_id, pid) {
             Ok(handle) => handle,
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    || error.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
-            {
+            Err(error) if error.raw_os_error() == Some(Errno::SRCH.raw_os_error()) => {
                 return Ok(None);
             }
             Err(error) => return Err(error),

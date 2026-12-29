@@ -304,3 +304,110 @@ fn expiry_stays_expired_and_profiles_are_refused_before_launch() {
     );
     assert_eq!(fixture.result(&mut backend), expired);
 }
+
+#[test]
+fn recovered_live_child_occupies_the_only_slot_until_it_exits() {
+    use remote_auth::{RequestKind, RequestOwner};
+    use remote_ledger::{ClaimOutcome, RequestBinding};
+    use remote_protocol::StartRejection;
+
+    for expired in [false, true] {
+        let fixture = Fixture::new();
+        let principal = "000000000000000000000001".parse().unwrap();
+        let binding = RequestBinding::execution(
+            RequestOwner::from_trusted_ledger(
+                fixture.id,
+                principal,
+                fixture.endpoint.node().clone(),
+                fixture.endpoint.host_key(),
+                RequestKind::OrdinaryExecution,
+            ),
+            &ShellCommand::new("synthetic".into()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let mut writer = fixture.writer();
+        let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap()
+        else {
+            panic!("new claim");
+        };
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        let prior = writer.launch_linux(claim, &mut command, 101).unwrap();
+        if expired {
+            let result = fixture.frame(LegacyOperation::Result {
+                cursor: LegacyCursor::new(0).unwrap(),
+            });
+            let raw = NodeReply::encode_for(
+                &result,
+                &NodeObservation::Result(ResultObservation::Expired {
+                    state: TerminalState::Succeeded,
+                }),
+            )
+            .unwrap();
+            writer
+                .reconcile_local(
+                    &binding,
+                    &NodeReply::decode_for(&result, &raw).unwrap(),
+                    102,
+                )
+                .unwrap();
+        }
+        drop(writer);
+
+        let submit = || {
+            LegacyRequest::new(
+                fixture.endpoint.node().clone(),
+                RequestId::generate().unwrap(),
+                LegacyOperation::Submit {
+                    command: ShellCommand::new("synthetic".into()).unwrap(),
+                },
+            )
+        };
+        let mut starts = 0;
+        {
+            let mut backend = LinuxCanaryBackend::new(
+                fixture.reopened(),
+                fixture.endpoint.clone(),
+                principal,
+                |_: &LegacyRequest| {
+                    starts += 1;
+                    Some((Command::new("/bin/true"), Duration::from_secs(3)))
+                },
+            );
+            let blocked = submit();
+            for _ in 0..2 {
+                assert_eq!(
+                    fixture.roundtrip(&mut backend, &blocked),
+                    NodeObservation::Start(StartObservation::Rejected(
+                        StartRejection::CapacityExhausted
+                    ))
+                );
+            }
+            let cancel = backend.dispatch(&fixture.frame(LegacyOperation::Cancel));
+            if expired {
+                assert_eq!(
+                    cancel,
+                    Ok(NodeObservation::Cancel(CancelObservation::Terminal(
+                        TerminalState::Succeeded
+                    )))
+                );
+                assert_eq!(
+                    fixture.result(&mut backend),
+                    NodeObservation::Result(ResultObservation::Expired {
+                        state: TerminalState::Succeeded
+                    })
+                );
+            } else {
+                assert_eq!(cancel, Err(DurableExecutionError::Uncertain));
+            }
+            assert!(prior.identity().reattach(fixture.id).unwrap().is_some());
+            drop(prior);
+            assert_eq!(
+                fixture.roundtrip(&mut backend, &submit()),
+                NodeObservation::Start(StartObservation::Accepted)
+            );
+        }
+        assert_eq!(starts, 1);
+    }
+}
