@@ -88,3 +88,74 @@ transaction. It retains the private ledger and the staged artifacts.
 Activation failure takes the same rollback path. An interrupted activation
 leaves a journal for explicit reconciliation. The current Python listener
 and package pointer are outside this transaction.
+
+
+## Recover the installed 004 listener after a reboot
+
+The fixed recovery entry point is separate from the fixed installer.
+Provision the reviewed `quality-deploy` bytes at
+`/usr/libexec/gway-remote-rust-pilot-quality-recovery` through the existing
+authorized owner route. Verify the recovery runner and unit bytes against the
+reviewed recovery commit. Leave the existing installer, deployment pin, staged
+ARM64 archive and activation transaction on the installed revision.
+
+The authorized owner stages a root-owned mode-0600 recovery plan at
+`/var/lib/gway-remote-rust-pilot-quality/listener-recovery.json`.
+
+```json
+{
+  "revision": "<installed artifact commit>",
+  "reservation": "<owner-verified address reservation identifier>",
+  "address": "10.254.99.7/32",
+  "interface": "lo",
+  "ledger_id": "<owner-verified installation ledger ID>"
+}
+```
+
+The reservation identifies an external inventory check. The runner checks
+the exact local address, route, port and nftables table. A route via a
+gateway does not attest a reservation. Recovery compares the committed
+SQLite ledger identity with the protected plan and, for new installations,
+with the identity in the protected installation record associated with that artifact. The activation receipt keeps its existing schema. Another valid ledger
+at the same path fails this check before any network or receipt update.
+
+For older receipts with no ledger ID, use the verified recovery runner's
+`--inspect-legacy-ledger` operation under owner coordination. It reports
+the observed ID and SHA-256 read-only, without changing the old evidence
+or treating the observation as proof of provenance. Reconcile those values
+against independently retained activation evidence or a verified ledger
+backup. If the original identity cannot be established, leave recovery
+disabled. Obtain explicit authorization to record the independently
+reconciled ID in the protected plan. The first successful recovery archives
+the old receipt intact before recording new service invocations.
+A replacement ledger with the same schema is insufficient. The recovery
+must match the original ledger ID and leave the old receipt unchanged.
+Treat the live inspection and the post-start SSH receipt as separate
+observations. Neither supplies missing activation provenance.
+
+Provision the reviewed `40-recovery-loopback.conf` at
+`/etc/systemd/system/gway-remote-rust-pilot-ssh.service.d/40-recovery-loopback.conf`
+and the dedicated recovery unit before enabling it. Run systemd daemon
+reload using the owner maintenance route. The recovery unit expects
+`nft` and `bpftool` and verifies the Linux cgroup interface attachments
+before the listener can bind and again before recording success. Its narrow nftables rule guards the address
+during startup. The socket's service cgroup remains restricted to loopback
+during normal nftables reload, even if that reload clears the dedicated
+table. Restart the recovery unit to reconcile the verified running
+listener and restore its owned nftables rule.
+
+The hosted ARM64 test exercises the installed listener and rejects a
+substituted ledger. On systemd builds without the BPF framework it
+verifies that recovery refuses before configuring the address.
+The separate network-isolated Debian QEMU test enables the real recovery unit,
+reboots the guest, reloads the guest firewall, calibrates an inbound
+non-loopback path on a separate socket and checks the original
+authenticated receipt before and after reload. It also checks rollback.
+
+For rollback, disable and stop the dedicated recovery service before
+invoking `--rollback-listener-recovery` on the fixed recovery executable.
+It stops the pilot listener and removes the owned loopback address before
+removing its ingress guard. Remove the reviewed drop-in only after rollback
+completes. Preserve the activation archives, execution ledger and any
+ownership record needed for a failed rollback. Run this operation before
+the original full pilot rollback.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover the enrolled 004 Rust pilot listener on loopback
+After=network.target nftables.service ssh.service
+ConditionPathExists=/var/lib/gway-remote-rust-pilot-quality/listener-recovery.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gway-remote-rust-pilot-quality-recovery --recover-listener
+RemainAfterExit=yes
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target
