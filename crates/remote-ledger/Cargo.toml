@@ -9,15 +9,26 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+demand-audit = ["dep:tree-sitter", "dep:tree-sitter-bash", "rusqlite/hooks", "time/formatting"]
+
+[[bin]]
+name = "gway-node-exec-demand-audit"
+required-features = ["demand-audit"]
+
+[[test]]
+name = "demand_audit_cli"
+required-features = ["demand-audit"]
+
 [dependencies]
 remote-protocol = { path = "../remote-protocol" }
 remote-auth = { path = "../remote-auth" }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "limits", "hooks"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "limits"] }
 serde_json = "1"
 sha2 = "0.11"
-time = { version = "0.3", features = ["parsing", "formatting"] }
-tree-sitter = "=0.25.10"
-tree-sitter-bash = "=0.25.0"
+time = { version = "0.3", features = ["parsing"] }
+tree-sitter = { version = "=0.25.10", optional = true }
+tree-sitter-bash = { version = "=0.25.0", optional = true }
 fs2 = { version = "0.4.3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]

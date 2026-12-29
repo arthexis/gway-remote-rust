@@ -102,7 +102,7 @@ impl Counts {
         };
         json!({
             "schema": 1,
-            "classifier": "gway-shell-demand-v1",
+            "classifier": "gway-shell-demand-v2",
             "dialect": "posix-sh-approximated-by-bash",
             "start_utc": start.to_string(),
             "end_utc_exclusive": end.to_string(),
@@ -197,6 +197,8 @@ fn check_projection(db: &Connection) -> Result<(), LedgerError> {
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_list
             WHERE schema='main' AND name='requests' AND type='table' AND wr=0)
+          AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo('requests', 'main')
+            WHERE lower(name) IN ('rowid','_rowid_','oid'))
           AND 3=(SELECT count(*) FROM pragma_table_xinfo('requests', 'main')
             WHERE name IN ('created_at','command','state') AND type='TEXT' AND hidden=0)",
             [],

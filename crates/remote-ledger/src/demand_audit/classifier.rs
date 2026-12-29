@@ -174,9 +174,8 @@ fn setup(node: Node<'_>, input: &[u8], link: Option<Link>) -> Option<(&'static s
                 && link == Some(Link::And);
             Some(("cwd_prefix", exact))
         }
-        (_, Some(b"set")) if node.child_by_field_name("argument").is_some() => {
-            Some(("set_prefix", false))
-        }
+        (_, Some(b"set")) => Some(("set_prefix", false)),
+        (_, Some(b"export")) => Some(("env_prefix", false)),
         ("variable_assignment" | "variable_assignments", _) => {
             let category = if input[node.byte_range()].starts_with(b"PWD=") {
                 "pwd_prefix"
@@ -226,23 +225,27 @@ pub(super) fn analyze(parser: &mut Parser, input: &[u8], expires: Instant) -> Sh
     let (mut units, mut links) = (Vec::new(), Vec::new());
     flatten(root, input, &mut units, &mut links, Link::Implicit);
 
-    let mut leading = 0;
+    let only_and = links.iter().all(|link| *link == Link::And);
+    let mut proven_cwd = 0;
+    let mut setup_unknown = false;
     for (index, &unit) in units.iter().enumerate() {
         let link = links.get(index).copied();
         let Some((category, equivalent)) = setup(unit, input, link) else {
             break;
         };
-        if link == Some(Link::Background) {
-            break;
-        }
-        if !equivalent || features.contains(category) || links.contains(&Link::Or) {
-            features.insert("setup_review");
-        }
         features.insert(category);
-        leading += 1;
+        if equivalent && index == 0 && only_and {
+            proven_cwd = 1;
+        } else {
+            setup_unknown = true;
+        }
     }
-    let units = &units[leading..];
-    let links = &links[leading.min(links.len())..];
+    if setup_unknown {
+        features.insert("setup_review");
+        proven_cwd = 0;
+    }
+    let units = &units[proven_cwd..];
+    let links = &links[proven_cwd.min(links.len())..];
     for &unit in units {
         match command(unit, input) {
             Some(b"test" | b"[" | b"true" | b"false" | b"/usr/bin/test") => {
@@ -277,6 +280,7 @@ pub(super) fn analyze(parser: &mut Parser, input: &[u8], expires: Instant) -> Sh
     .into_iter()
     .any(|flag| features.contains(flag));
     let sequence = match units.len() {
+        _ if setup_unknown => "setup_unknown",
         _ if opaque => "opaque",
         0 => "no_operation",
         1 => "single",
@@ -286,7 +290,7 @@ pub(super) fn analyze(parser: &mut Parser, input: &[u8], expires: Instant) -> Sh
         _ if links.contains(&Link::Or) => "mixed_conditional",
         _ => "mixed",
     };
-    let steps = if opaque {
+    let steps = if opaque || setup_unknown {
         "unknown"
     } else {
         match units.len() {
@@ -305,20 +309,14 @@ pub(super) fn analyze(parser: &mut Parser, input: &[u8], expires: Instant) -> Sh
         )
     });
     let candidate = match sequence {
-        "opaque" => "complex_or_unknown",
+        "opaque" | "setup_unknown" => "complex_or_unknown",
         "single" | "no_operation" if !semantic => "no_array_needed",
-        "and_chain" | "continuation_list"
-            if !semantic && units.len() <= 8 && units.iter().all(|n| argv(*n, input)) =>
-        {
-            if sequence == "and_chain" {
-                "stop_candidate"
-            } else {
-                "continue_candidate"
-            }
+        "and_chain" if !semantic && units.len() <= 8 && units.iter().all(|n| argv(*n, input)) => {
+            "stop_candidate"
         }
         _ => "shell_or_manual_review",
     };
-    let families = if !opaque && (2..=8).contains(&units.len()) {
+    let families = if !opaque && !setup_unknown && (2..=8).contains(&units.len()) {
         units.iter().map(|u| family(*u, input).0).collect()
     } else {
         Vec::new()

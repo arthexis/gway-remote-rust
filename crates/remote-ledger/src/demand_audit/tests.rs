@@ -35,13 +35,17 @@ impl Fixture {
     }
 
     fn create(&self) -> Connection {
+        self.create_with_schema(DDL)
+    }
+
+    fn create_with_schema(&self, schema: &str) -> Connection {
         let db = Connection::open(self.path()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(self.path(), fs::Permissions::from_mode(0o600)).unwrap();
         }
-        db.execute_batch(DDL).unwrap();
+        db.execute_batch(schema).unwrap();
         db
     }
 }
@@ -94,7 +98,7 @@ fn audit_lexical_forms_preserve_dataflow_and_control() {
             "git status\ngh status",
             "continuation_list",
             "2",
-            "continue_candidate",
+            "shell_or_manual_review",
         ),
         (
             "cat file | grep value > result",
@@ -124,9 +128,9 @@ fn audit_lexical_forms_preserve_dataflow_and_control() {
         ("echo $(id); ls", "opaque", "unknown", "complex_or_unknown"),
         (
             "set -eu; PWD=/tmp; git status; gh status",
-            "continuation_list",
-            "2",
-            "shell_or_manual_review",
+            "setup_unknown",
+            "unknown",
+            "complex_or_unknown",
         ),
         (
             "sudo -n id && ls",
@@ -320,4 +324,114 @@ fn audit_pages_observe_one_snapshot_despite_a_concurrent_commit() {
     tx.rollback().unwrap();
     let new = scan(&reader, start, end, until, 5, 1).unwrap();
     assert_eq!(new.syntax.get("and_chain"), Some(&4));
+}
+
+#[test]
+fn audit_retains_ambiguous_setup_outside_eligible_demand() {
+    let fixture = Fixture::new();
+    let db = fixture.create();
+    for (i, (command, flag)) in [
+        ("export; git status", "env_prefix"),
+        ("export X=value && git status && gh status", "env_prefix"),
+        ("set -eu && git status && gh status", "set_prefix"),
+        ("set; git status", "set_prefix"),
+        ("PWD=/tmp; git status", "pwd_prefix"),
+        ("X=value; git status", "assignment_prefix"),
+        ("cd /tmp; git status", "cwd_prefix"),
+        ("cd /tmp && git status || gh status", "cwd_prefix"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shape = shape(command);
+        assert!(shape.features.contains(flag), "{command}");
+        assert!(shape.features.contains("setup_review"), "{command}");
+        assert_eq!(shape.sequence, "setup_unknown", "{command}");
+        assert_eq!(shape.steps, "unknown", "{command}");
+        assert_eq!(shape.candidate, "complex_or_unknown", "{command}");
+        assert!(shape.families.is_empty(), "{command}");
+        insert(&db, i as i64 + 1, NOON, "succeeded", command);
+    }
+    insert(&db, 9, NOON, "succeeded", "git status; gh status");
+    insert(
+        &db,
+        10,
+        NOON,
+        "succeeded",
+        "cd /tmp && git status && gh status",
+    );
+    let report = report(&fixture);
+    assert_eq!(
+        report["sequence"],
+        json!({"setup_unknown":8,"continuation_list":1,"and_chain":1})
+    );
+    assert_eq!(report["steps"], json!({"unknown":8,"2":2}));
+    assert_eq!(
+        report["reducibility"],
+        json!({"complex_or_unknown":8,"shell_or_manual_review":1,"stop_candidate":1})
+    );
+}
+
+#[test]
+fn audit_rejects_case_insensitive_declared_rowid_aliases_before_paging() {
+    for alias in ["RoWiD", "_RoWiD_", "OiD"] {
+        let fixture = Fixture::new();
+        let db = fixture.create_with_schema(&format!(
+            "CREATE TABLE requests(request_id TEXT PRIMARY KEY, principal TEXT,
+             created_at TEXT, state TEXT, command TEXT, {alias} INTEGER DEFAULT 7)"
+        ));
+        for id in 1..=PAGE + 3 {
+            db.execute(
+                "INSERT INTO requests(request_id, created_at, state, command)
+                VALUES (?1, ?2, 'succeeded', 'id')",
+                params![id.to_string(), NOON],
+            )
+            .unwrap();
+        }
+        let (start, end) = dates();
+        assert_eq!(
+            legacy_snapshot_report(&fixture.path(), start, end),
+            Err(LedgerError::InvalidSchema),
+            "{alias}"
+        );
+    }
+}
+
+#[test]
+fn audit_accepts_pinned_python_requests_schema_and_preserves_pages() {
+    // requests table DDL from watchtower_exec_transport.py at Python
+    // 0731157f7281f8be82d7766f3c5ebc1bc39cd50f. Payloads are synthetic.
+    let fixture = Fixture::new();
+    let db = fixture.create_with_schema(
+        "CREATE TABLE IF NOT EXISTS requests (
+        request_id TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        principal TEXT NOT NULL,
+        host_key_sha256 TEXT NOT NULL,
+        command_sha256 TEXT NOT NULL,
+        command TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    );
+    for id in 1..=PAGE * 2 + 3 {
+        // Timestamp/state/command are intentionally identical across both
+        // page boundaries. Request IDs sort in reverse of storage order.
+        db.execute(
+            "INSERT INTO requests VALUES
+            (?1,'fixture','fixture',?2,?2,'git status && gh status',?3,'succeeded',?3,?3)",
+            params![format!("{:032x}", u32::MAX - id), "0".repeat(64), NOON],
+        )
+        .unwrap();
+    }
+    let total = PAGE * 2 + 3;
+    let report = report(&fixture);
+    assert_eq!(report["counts"]["scanned"], total);
+    assert_eq!(report["sequence"]["and_chain"], total);
+    assert_eq!(
+        report["family_combinations"],
+        json!([[["git", "gh"], total]])
+    );
 }
