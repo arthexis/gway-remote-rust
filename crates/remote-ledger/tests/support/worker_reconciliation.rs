@@ -96,7 +96,7 @@ pub(super) fn ordinary_peer() -> AuthenticatedNodeCall {
     peer(1, NODE, KEY, NodeIntent::OrdinaryExecution)
 }
 
-fn reply(
+pub(super) fn reply(
     node: &str,
     rid: RequestId,
     operation: &str,
@@ -133,7 +133,7 @@ fn reply(
     NodeReply::decode_for(&request, &serde_json::to_vec(&receipt).unwrap()).unwrap()
 }
 
-fn result(status: &str) -> Value {
+pub(super) fn result(status: &str) -> Value {
     json!({"schema": 1, "status": status, "stdout": "", "stderr": "", "truncated": false,
            "cursor": null, "exit_code": (status == "succeeded").then_some(0),
            "started_at": null, "finished_at": null})

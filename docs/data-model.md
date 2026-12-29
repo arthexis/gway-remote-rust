@@ -1,6 +1,9 @@
 # GWay Remote Rust: database model
 
-Status: schema 7 implementation, unshipped, after operator review on 2026-12-28 (CST).
+See [design status](design-status.md) for the integrated baseline, preview
+limits, and pending runtime decisions.
+
+Status: schema 7 integrated and unshipped; schema 8 is a PR #18 preview.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -30,7 +33,7 @@ authoritative. Proposed entities are marked as such.
   authority and transport. FKs within this owned database strengthen
   consistency without introducing copied permissions.
 
-## Implemented physical model (schema 7; not deployed)
+## Physical model (schema 7 integrated; schema 8 changes in preview)
 
 - `ledger_identity(singleton PK, id, writer_path)`: one per file. Serving
   path immutable. Explicit offline migration/rebind only; no second
@@ -54,7 +57,8 @@ authoritative. Proposed entities are marked as such.
   owner/binding. Exactly profiled requests have a profile reference. Null is
   deliberate for ordinary/deployment, rather than an invented default.
 - `request_events(request_id FK, event_no, state FK, worker_evidence FK,
-  cancel_requested, observed_at, origin FK, PRIMARY KEY(request_id,event_no))`:
+  cancel_requested, observed_at, origin FK, [schema 8 preview: legacy_exit_code],
+  PRIMARY KEY(request_id,event_no))`:
   append a complete state/evidence observation only when it changes. First
   event is reservation or explicit imported snapshot: historical source
   provenance recorded, no fabricated history. Event numbers are local to
@@ -106,10 +110,9 @@ allowing necessary reconciliation. No new external authorization.
    Regression: ID collision, orphan event, duplicate polls no writes,
    concurrent claims, corrupt state, terminal and cancellation evidence,
    profile reference stability, view reads and index plan.
-3. Add exact private command storage, owner-checked point lookup, and
-   versioned deployment payload contract. Verify command digest, privacy
-   redaction, match/no replay, optional private export only. No leaking
-   commands into public GitHub, config, fixtures or diagnostics.
+3. Completed in schema 7: exact private command or canonical deployment
+   payload, owner-checked point lookup, and digest verification before claim.
+   Private export and retention policies remain pending.
 4. Adapt read-only Python corpus joins and staged import/export to the revised
    model. Map historic terminal evidence without fabricating a trail; reconcile
    unresolved records and retain old outputs/receipts separately. Test
@@ -154,16 +157,22 @@ store. Exact command storage is now implemented in schema 7; actual source
 database import and all R6/R7 runtime entities remain pending. Update this file with each subsequent physical
 model change.
 
-## Exit evidence and low-write journal (planned; operator review 18:45 CST)
+## Legacy exit evidence (schema 8 preview) and planned runtime journal
 
-Terminal worker observations should store the actually observed return code
-with the terminal request event, using a typed exit-status variant rather
-than inferring it from success/failure. Preserve Linux normal exit code
-vs signal termination, Windows unsigned process exit code, timeout/cancel
-reason separately, and unknown when historical/transport evidence did not
-contain an observed code. PID/boot/start identity belongs to the node.
-Matching duplicate observations should not append or overwrite exit evidence;
-contradictory terminal codes must fail correlation.
+Schema 8 adds nullable `legacy_exit_code` to the append-only observation
+and to both views. The Rust API introduces a signed 32-bit value only from
+a correlated terminal result. A later status, cancel acknowledgement or
+expiry preserves an observed code. The same terminal state may acquire
+a previously missing code from a correlated delayed result, even after
+expiry. Contradictory codes fail; identical evidence appends no event.
+An imported terminal state, timeout without code, or bare terminal status
+preserves absence. Zero is an observation and never a default.
+SQL enforces the storage shape and startup checks stored code evidence.
+
+Platform-native outcome is separate planned work: keep observed Linux exit
+vs signal, Windows unsigned exit, and deadline, cancellation or OOM reason
+distinct. Verified node process identity and an event-driven lifecycle
+belong to R6/R7.
 
 Distinguish durable lifecycle evidence from application logging:
 
@@ -189,9 +198,9 @@ Distinguish durable lifecycle evidence from application logging:
   sink. Verify restarts, unexpected process loss, journal retention and
   measured bytes written on the lab node before production.
   
-Actual exit-code persistence and the OS-specific error journal are separate
-follow-up implementation increments; the schema 6 state/event split is
-their foundation.
+Platform-native outcomes and the OS-specific error journal remain follow-up
+work. Schema 8 is an unshipped legacy evidence preview, with no in-place
+upgrade of the previous development schemas.
 
 Schema review correction: all physical tables are STRICT, WITHOUT ROWID to prevent replacement through hidden physical row identifiers. On open, verify initial event origin/state, chronology, contiguous sequence, nondecreasing evidence and cancellation, and no terminal state change or identical duplicate event. Corrupt restored data must fail closed even when the exact schema objects are present.
 

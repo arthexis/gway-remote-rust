@@ -1,13 +1,17 @@
 # ADR 0001: independent typed control plane
 
+See [design status](design-status.md) for the integrated baseline, preview
+limits, and pending runtime decisions.
+
 Status: accepted for implementation; no fleet cutover.
 
 ## Boundaries
 
 - `remote-protocol`: typed IDs, operation DTOs, limits, state/error variants,
   serialization and documented legacy encoding. No I/O or provider imports.
-- Later crates: auth (identity and pure policy), ledger (single-writer durable
-  state), transport (existing authenticated SSH bridge), federation (manifest,
+- Integrated libraries: auth (identity, policy and read-side adapters) and
+  ledger (single-writer durable state and historical projection).
+- Planned crates: transport (authenticated SSH bridge), federation (manifest,
   discovery and MCP invocation), runtime (OS-specific worker, artifacts and
   generic deployment runner).
 - Binaries: Watchtower gateway, node agent, CLI. Rust core should run with no

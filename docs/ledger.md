@@ -1,5 +1,8 @@
 # R3 durable request ledger
 
+See [design status](design-status.md) for the integrated baseline, preview
+limits, and pending runtime decisions.
+
 ## R3a: durable immutable binding and single dispatch claim
 
 A request identity is not a device reservation or a second approval. The serving
@@ -232,3 +235,15 @@ approval. No typed true intent can dispatch until the new peer capability and
 runtime evidence exist; the existing Python decoder is explicitly
 incompatible with true. No auth or sudoers changes. See data-model.md for
 canonical digest and compatibility details.
+
+## Legacy exit code (schema 8 preview, PR #18)
+
+`legacy_exit_code` records an actual signed 32-bit code from a
+correlated terminal legacy result. Current and historical views expose it
+as optional evidence. Terminal status, expiry, cancellation, lost delivery,
+and historical import do not synthesize a code. An absent code can be filled
+by a later same-state terminal result, including after output expires. Old
+observations cannot clear it, conflicts fail, and identical observations do
+not write. Event append groups status, evidence, cancel flag, code and origin
+in one typed observation. The platform-native outcome, verified process
+identity, and reasons such as deadline, cancellation and OOM are R6/R7 work.

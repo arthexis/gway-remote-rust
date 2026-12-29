@@ -29,7 +29,7 @@ fn schema_guards_immutable_tables_and_requires_sequential_referenced_events() {
         "DELETE FROM profile_definitions",
         "REPLACE INTO profile_definitions SELECT 'fixture-other-id',profile,wire_version,runtime_seconds,wire_memory_bytes,effective_memory_bytes FROM profile_definitions WHERE profile_id='standard-v2'",
         "REPLACE INTO worker_evidence_kinds VALUES ('fixture-other-rank',1)",
-        "INSERT INTO request_events SELECT request_id,3,'dispatching','none',0,110,'dispatch' FROM requests",
+        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin) SELECT request_id,3,'dispatching','none',0,110,'dispatch' FROM requests",
     ] {
         let result = db.execute(sql, []);
         assert!(
@@ -38,9 +38,9 @@ fn schema_guards_immutable_tables_and_requires_sequential_referenced_events() {
         );
     }
     for sql in [
-        "INSERT INTO request_events VALUES ('fixture-orphan',1,'reserved','none',0,100,'reservation')",
-        "INSERT INTO request_events SELECT request_id,2,'fixture-missing-state','none',0,110,'dispatch' FROM requests",
-        "INSERT INTO request_events SELECT request_id,2,'dispatching','none',0,110,'fixture-origin' FROM requests",
+        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin) VALUES ('fixture-orphan',1,'reserved','none',0,100,'reservation')",
+        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin) SELECT request_id,2,'fixture-missing-state','none',0,110,'dispatch' FROM requests",
+        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin) SELECT request_id,2,'dispatching','none',0,110,'fixture-origin' FROM requests",
         "INSERT INTO requests VALUES ('fixture-profile','p','n','k','profiled','d',100,200,'fixture-profile',0)",
     ] {
         let result = db.execute(sql, []);
@@ -300,7 +300,7 @@ fn opening_rejects_out_of_order_events_and_contradictory_terminal_states() {
         ),
         (
             "events_append",
-            "INSERT INTO request_events SELECT request_id,4,'failed','terminal_status',0,160,'worker' FROM requests",
+            "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin) SELECT request_id,4,'failed','terminal_status',0,160,'worker' FROM requests",
         ),
     ] {
         let scratch = Scratch::new();

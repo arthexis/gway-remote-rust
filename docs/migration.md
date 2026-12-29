@@ -1,5 +1,8 @@
 # Work packages and migration
 
+See [design status](design-status.md) for the integrated baseline, preview
+limits, and pending runtime decisions.
+
 Track in [epic #1](https://github.com/arthexis/gway-remote-rust/issues/1).
 
 | Package | Deliverable | Exit gate |
