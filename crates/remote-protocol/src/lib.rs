@@ -13,6 +13,7 @@ mod gateway_receipt;
 mod ids;
 mod legacy;
 mod receipt;
+mod unified_budget;
 
 pub use budget::{
     Bytes, ExecutionProfile, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS, Mebibytes,
@@ -33,6 +34,11 @@ pub use ids::{CommitSha, NodeId, RequestId, Sha256Digest};
 pub use legacy::{
     LegacyCursor, LegacyOperation, LegacyRequest, MAX_COMMAND_BYTES, MAX_LEGACY_CURSOR,
     ShellCommand,
+};
+
+pub use unified_budget::{
+    LegacyBudgetBinding, UNIFIED_BUDGET_POLICY_VERSION, UnifiedBudget, UnifiedBudgetRequest,
+    UnifiedProfile,
 };
 
 pub use receipt::{

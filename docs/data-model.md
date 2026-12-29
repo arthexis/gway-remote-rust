@@ -3,7 +3,7 @@
 See [design status](design-status.md) for the integrated baseline, preview
 limits, and pending runtime decisions.
 
-Status: schema 8 integrated and unshipped; schema 9 is a PR #19 preview.
+Status: schema 9 integrated in #19 and unshipped. PR #20 previews a pure policy.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -33,7 +33,7 @@ authoritative. Proposed entities are marked as such.
   authority and transport. FKs within this owned database strengthen
   consistency without introducing copied permissions.
 
-## Physical model (schema 8 integrated; schema 9 changes in preview)
+## Physical model (schema 9 integrated)
 
 - `ledger_identity(singleton PK, id, writer_path)`: one per file. Serving
   path immutable. Explicit offline migration/rebind only; no second
@@ -50,10 +50,10 @@ authoritative. Proposed entities are marked as such.
   runtime_seconds, wire_memory_bytes, effective_memory_bytes)`: immutable
   profile definitions keyed to exact negotiated values. v2 has NULL wire
   memory and retains effective legacy 128 MiB; v3 standard 512 MiB and
-  extended 1 GiB. Future budget revisions add rows. A UNIQUE exact contract
+  extended 1 GiB. A UNIQUE exact contract
   and Rust validation prevent numeric drift and unknown profiles.
 - `requests(request_id PK, principal, node, host_key, kind FK,
-  payload_digest, created_at, expires_at, profile_id FK nullable, become_requested)`: immutable
+  payload_digest, created_at, expires_at, profile_id FK nullable, become_requested, context_requested)`: immutable
   owner/binding. Exactly profiled requests have a profile reference. Null is
   deliberate for ordinary/deployment, rather than an invented default.
 - `request_events(request_id FK, event_no, state FK, worker_evidence FK,
@@ -199,7 +199,7 @@ Distinguish durable lifecycle evidence from application logging:
   measured bytes written on the lab node before production.
   
 Platform-native outcomes and the OS-specific error journal remain follow-up
-work. Schema 8 is an unshipped legacy evidence preview, with no in-place
+work. Schema 8 introduced legacy evidence, with no in-place
 upgrade of the previous development schemas.
 
 Schema review correction: all physical tables are STRICT, WITHOUT ROWID to prevent replacement through hidden physical row identifiers. On open, verify initial event origin/state, chronology, contiguous sequence, nondecreasing evidence and cancellation, and no terminal state change or identical duplicate event. Corrupt restored data must fail closed even when the exact schema objects are present.
@@ -245,7 +245,7 @@ The only valid states for `become_requested=true` are `reserved` and
 reject any other state. Expiry before claim records no exit code. A future
 contract must verify effective elevation before accepting worker evidence.
 
-## Execution context (schema 9 preview)
+## Execution context (schema 9 integrated)
 
 `requests.context_requested` is an immutable boolean and the only
 context-related field in the two views. `request_payloads.context_json`
@@ -255,5 +255,14 @@ at startup. Explicit private reads validate syntax, canonical bytes and
 binding digest, including revalidating the stored working-directory style.
 Canonical JSON stores the exact path spelling; its inferred style is derived
 on read and adds no digest field. A private lookup does not authorize launch. The current schema restricts
-contextual histories to reservation or expiry before dispatch. Schema 8
-remains the integrated baseline and is not upgraded in place by this preview.
+contextual histories to reservation or expiry before dispatch. Schema 9 has no in-place upgrade from schema 8.
+
+## Native budget persistence (future)
+
+PR #20 introduces no storage change. Preserve the exact legacy wire binding
+and digest. For native negotiation, bind the policy version, selected profile,
+effective seconds, MiB and weighted slots immutably before dispatch. Record the
+actual selected legacy contract when translating. Keep the requested minima
+distinct from that allocation. Auto is a selector. Validate bounded values
+against versioned policy rules instead of seeding every possible pair.
+Verify correlated receipts and recover the same choice after restart.
