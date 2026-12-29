@@ -29,6 +29,8 @@ pub struct ProcessIdentity {
     start_ticks: u64,
     namespace_device: u64,
     namespace_inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<TreeIdentity>,
 }
 
 impl ProcessIdentity {
@@ -36,11 +38,18 @@ impl ProcessIdentity {
         self.request_id
     }
 
+    pub const fn tree(self) -> Option<TreeIdentity> {
+        self.tree
+    }
+
     /// Restore an observation handle for the same request and live task.
     /// For the original request, None means the old task is absent or its
     /// identity no longer matches. An error leaves liveness unresolved.
     /// Neither result supplies an exit code or authorizes replay.
     pub fn reattach(self, request_id: RequestId) -> io::Result<Option<ProcessHandle>> {
+        if self.tree.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         if self.request_id != request_id || self.boot_id != boot_id()? {
             return Ok(None);
         }
@@ -112,6 +121,7 @@ impl ProcessHandle {
                 start_ticks,
                 namespace_device: ns.dev(),
                 namespace_inode: ns.ino(),
+                tree: None,
             },
             pidfd,
         })
@@ -260,3 +270,6 @@ impl Drop for SupervisedChild {
         }
     }
 }
+
+mod cgroup;
+pub use cgroup::{CgroupRoot, CgroupTree, StagedTree, SupervisedTree, TreeIdentity};

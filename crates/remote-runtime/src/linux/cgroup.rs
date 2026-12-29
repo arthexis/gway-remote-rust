@@ -1,0 +1,394 @@
+//! Explicit Linux cgroup v2 containment. Trusted installation code owns the
+//! hierarchy and account. Workloads cannot write its migration controls.
+use super::*;
+use rustix::{
+    fs::{Mode, OFlags, fstat, fstatfs, mkdirat, open, openat},
+    process::geteuid,
+};
+use std::{
+    io::{Seek, SeekFrom, Write},
+    path::{Component, Path},
+    process::{ChildStdin, ChildStdout, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+// Only the fixed, deprivileged helper can write the gate acknowledgement.
+// The payload inherits neither pipe. Its arguments are never shell code here.
+const RELEASE_HELPER: &str = r#"
+    deadline=$1
+    shift
+    now=$(/usr/bin/date +%s%6N) || exit 125
+    [ "$now" -lt "$deadline" ] || exit 125
+    printf '1' || exit 125
+    exec "$@" >/dev/null
+"#;
+
+const CGROUP2_MAGIC: u64 = 0x6367_7270;
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeIdentity {
+    request_id: RequestId,
+    boot_id: RequestId,
+    root_device: u64,
+    root_inode: u64,
+    device: u64,
+    inode: u64,
+}
+
+/// A dedicated, exclusively broker-managed cgroup v2 subtree. Open it from
+/// protected installation configuration. Do not accept the root from RPCs.
+pub struct CgroupRoot {
+    directory: OwnedFd,
+}
+
+impl CgroupRoot {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if !geteuid().is_root()
+            || !path.is_absolute()
+            || !path.starts_with("/sys/fs/cgroup")
+            || path == Path::new("/sys/fs/cgroup")
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut directory = open("/", DIRECTORY, Mode::empty())?;
+        for component in path.components().skip(1) {
+            let Component::Normal(name) = component else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            directory = openat(&directory, name, DIRECTORY, Mode::empty())?;
+            protected(&directory)?;
+            if fstatfs(&directory)?.f_type as u64 == CGROUP2_MAGIC {
+                // Migration to a sibling also requires write access at the
+                // common ancestor. The workload account must lack it.
+                let members = openat(
+                    &directory,
+                    "cgroup.procs",
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )?;
+                protected(&members)?;
+            }
+        }
+        if fstatfs(&directory)?.f_type as u64 != CGROUP2_MAGIC {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(Self { directory })
+    }
+
+    /// Create a fresh per-request group and move a gated helper into it.
+    /// The fixed helper never executes the requested program before release.
+    /// Only absolute programs with no custom cwd or environment are supported.
+    /// The installation chooses a non-privileged account that cannot move
+    /// tasks out of this subtree. No ambient or inherited capabilities remain.
+    pub fn stage(
+        &self,
+        request_id: RequestId,
+        command: &Command,
+        uid: u32,
+        gid: u32,
+    ) -> io::Result<StagedTree> {
+        if uid == 0
+            || gid == 0
+            || !Path::new(command.get_program()).is_absolute()
+            || command.get_current_dir().is_some()
+            || command.get_envs().next().is_some()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        mkdirat(
+            &self.directory,
+            group_name(request_id),
+            Mode::RUSR | Mode::WUSR | Mode::XUSR,
+        )?;
+        let tree = self.open_group(request_id)?;
+        if tree.populated()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if read_small(tree.control("cgroup.type", OFlags::RDONLY)?)?.trim() != "domain" {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let mut members = tree.control("cgroup.procs", OFlags::WRONLY)?;
+        // Open kill before spawning to fail closed on unsupported kernels
+        // or read-only hierarchies.
+        let _kill = tree.control("cgroup.kill", OFlags::WRONLY)?;
+        let mut gated = Command::new("/bin/sh");
+        gated
+            .env_clear()
+            .current_dir("/")
+            .args([
+                "-c",
+                r#"
+                    IFS= read -r deadline || exit 125
+                    exec </dev/null
+                    uid=$1 gid=$2
+                    shift 2
+                    guard=$1
+                    shift
+                    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- /bin/sh -c "$guard" gway-release "$deadline" "$@"
+                "#,
+                "gway-cgroup",
+            ])
+            .arg(uid.to_string())
+            .arg(gid.to_string())
+            .arg(RELEASE_HELPER)
+            .arg(command.get_program())
+            .args(command.get_args())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = SupervisedChild::spawn(request_id, &mut gated)?;
+        // Keep the unreaped child owned while writing its PID. It cannot
+        // fork the untrusted payload while its input gate remains closed.
+        // cgroup.procs parses each write as a separate PID.
+        members.write_all(child.child.id().to_string().as_bytes())?;
+        if !tree.populated()? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let gate = child.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let acknowledgement = child.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        child.process.identity.tree = Some(tree.identity);
+        Ok(StagedTree {
+            tree: SupervisedTree {
+                tree,
+                child,
+                acknowledgement,
+                finished: false,
+            },
+            gate,
+        })
+    }
+
+    pub fn reopen(&self, identity: TreeIdentity, request_id: RequestId) -> io::Result<CgroupTree> {
+        if identity.request_id != request_id || identity.boot_id != boot_id()? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let tree = self.open_group(request_id)?;
+        if tree.identity != identity {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(tree)
+    }
+
+    fn open_group(&self, request_id: RequestId) -> io::Result<CgroupTree> {
+        let directory = openat(
+            &self.directory,
+            group_name(request_id),
+            DIRECTORY,
+            Mode::empty(),
+        )?;
+        protected(&directory)?;
+        if fstatfs(&directory)?.f_type as u64 != CGROUP2_MAGIC {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let root = fstat(&self.directory)?;
+        let group = fstat(&directory)?;
+        Ok(CgroupTree {
+            directory,
+            identity: TreeIdentity {
+                request_id,
+                boot_id: boot_id()?,
+                root_device: root.st_dev,
+                root_inode: root.st_ino,
+                device: group.st_dev,
+                inode: group.st_ino,
+            },
+        })
+    }
+}
+
+fn group_name(id: RequestId) -> String {
+    format!("gway-{id}")
+}
+
+fn protected(fd: &OwnedFd) -> io::Result<()> {
+    let info = fstat(fd)?;
+    if info.st_uid != 0 || info.st_mode & 0o022 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+pub struct CgroupTree {
+    directory: OwnedFd,
+    identity: TreeIdentity,
+}
+
+impl CgroupTree {
+    fn control(&self, name: &str, access: OFlags) -> io::Result<File> {
+        let fd = openat(
+            &self.directory,
+            name,
+            access | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        protected(&fd)?;
+        Ok(File::from(fd))
+    }
+
+    pub fn populated(&self) -> io::Result<bool> {
+        populated(&mut self.control("cgroup.events", OFlags::RDONLY)?)
+    }
+
+    /// Kernel cgroup.kill covers concurrent fork and descendants. The FD
+    /// stays scoped to the verified cgroup and never refers to numeric PIDs.
+    pub fn kill(&self) -> io::Result<()> {
+        self.control("cgroup.kill", OFlags::WRONLY)?.write_all(b"1")
+    }
+}
+
+fn read_small(reader: impl Read) -> io::Result<String> {
+    let mut text = String::new();
+    reader.take(1025).read_to_string(&mut text)?;
+    if text.len() > 1024 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
+
+fn populated(events: &mut File) -> io::Result<bool> {
+    events.seek(SeekFrom::Start(0))?;
+    let text = read_small(events)?;
+    parse_population(&text)
+}
+
+fn parse_population(text: &str) -> io::Result<bool> {
+    let mut matching = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("populated "));
+    match (matching.next(), matching.next()) {
+        (Some("0"), None) => Ok(false),
+        (Some("1"), None) => Ok(true),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+pub struct StagedTree {
+    tree: SupervisedTree,
+    gate: ChildStdin,
+}
+
+impl StagedTree {
+    pub fn identity(&self) -> ProcessIdentity {
+        self.tree.child.identity()
+    }
+
+    /// Release only after the node ledger commits this exact identity.
+    /// The absolute Unix deadline is also checked by the gated child.
+    pub fn release(mut self, expires_at: i64) -> io::Result<SupervisedTree> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let now = i64::try_from(now.as_micros()).map_err(io::Error::other)?;
+        if now >= expires_at {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        writeln!(self.gate, "{expires_at}")?;
+        drop(self.gate);
+        Ok(self.tree)
+    }
+}
+
+pub struct SupervisedTree {
+    tree: CgroupTree,
+    child: SupervisedChild,
+    acknowledgement: ChildStdout,
+    finished: bool,
+}
+
+impl SupervisedTree {
+    pub fn identity(&self) -> ProcessIdentity {
+        self.child.identity()
+    }
+    pub fn wait(mut self, deadline: Instant, cancel: &Cancel) -> io::Result<ObservedExit> {
+        let mut events = self.tree.control("cgroup.events", OFlags::RDONLY)?;
+        let mut stop_requested = None;
+        while populated(&mut events)? {
+            if stop_requested.is_some() {
+                let mut fds = [PollFd::new(&events, PollFlags::PRI)];
+                match poll(&mut fds, None) {
+                    Ok(_) | Err(Errno::INTR) => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let mut fds = [
+                PollFd::new(&events, PollFlags::PRI),
+                PollFd::new(&*cancel.0, PollFlags::IN),
+            ];
+            let timeout = Timespec::try_from(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| io::ErrorKind::InvalidInput)?;
+            let reason = match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => StopRequest::Deadline,
+                Ok(_) if fds[1].revents().contains(PollFlags::IN) => StopRequest::Cancellation,
+                Ok(_) | Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if populated(&mut events)? {
+                self.tree.kill()?;
+                stop_requested = Some(reason);
+            }
+        }
+        let status = self.child.child.wait()?;
+        self.child.reaped = true;
+        self.finished = true;
+        let mut acknowledged = [0];
+        if self.acknowledgement.read(&mut acknowledged)? != 1 || acknowledged != *b"1" {
+            // A helper exit without release is not an observed command exit.
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(ObservedExit {
+            code: status.code(),
+            signal: status.signal(),
+            stop_requested,
+        })
+    }
+}
+
+impl Drop for SupervisedTree {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.tree.kill();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn helper_rechecks_deadline_and_only_acknowledges_live_release() {
+        for (deadline, code, ack) in [
+            ("1", 125, b"".as_slice()),
+            ("9223372036854775807", 17, b"1"),
+        ] {
+            let result = Command::new("/bin/sh")
+                .env_clear()
+                .args([
+                    "-c",
+                    RELEASE_HELPER,
+                    "gway-release",
+                    deadline,
+                    "/bin/sh",
+                    "-c",
+                    "echo hidden; exit 17",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(code));
+            assert_eq!(result.stdout, ack);
+        }
+    }
+
+    #[test]
+    fn requires_unambiguous_populated_flag() {
+        assert!(!parse_population("populated 0\nfrozen 0\n").unwrap());
+        assert!(parse_population("populated 1\nfrozen 0\n").unwrap());
+        for invalid in ["", "populated 2\n", "populated 0\npopulated 1\n"] {
+            assert!(parse_population(invalid).is_err());
+        }
+    }
+}

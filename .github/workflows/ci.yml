@@ -55,4 +55,30 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - run: cargo test --workspace --locked
+      - name: Exercise real cgroup v2 containment on the disposable VM
+        if: matrix.target == 'linux-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_binary() {
+            cargo test --locked -p "$1" --test "$2" --no-run --message-format=json |
+              python3 -c 'import json, sys; (binary,) = [entry["executable"] for line in sys.stdin for entry in [json.loads(line)] if entry["reason"] == "compiler-artifact" and entry["target"]["name"] == sys.argv[1] and entry.get("executable")]; print(binary)' "$2"
+          }
+          runtime_test=$(test_binary remote-runtime cgroup)
+          ledger_test=$(test_binary remote-ledger dispatch_conformance)
+          root="/sys/fs/cgroup/gway-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo mkdir -m 0700 -- "$root"
+          cleanup() {
+            sudo sh -c 'echo 1 > "$1/cgroup.kill"' cleanup "$root" || true
+            sudo find "$root" -depth -type d -exec rmdir -- {} + || true
+          }
+          trap cleanup EXIT
+          for binary in "$runtime_test" "$ledger_test"; do
+            tests=$("$binary" --list delegated_tree | awk '/: test$/ {print $1}')
+            test "$(wc -w <<< "$tests")" -eq 2
+            for test_name in $tests; do
+              sudo env -i PATH=/usr/bin:/bin GWAY_TEST_CGROUP_ROOT="$root" \
+                timeout 30s "$binary" --exact "${test_name%:}" --nocapture
+            done
+          done
       - run: cargo build --workspace --locked --release
