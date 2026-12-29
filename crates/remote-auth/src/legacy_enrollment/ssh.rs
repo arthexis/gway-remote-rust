@@ -56,12 +56,11 @@ impl LegacyEnrollmentSource {
         {
             return Err(AuthError::PeerMismatch);
         }
-        let config: PinConfig = read_json(&self.pins, self.expected_owner, 0o022, PIN_LIMIT)?;
-        let pin = config
-            .validate()?
+        let pin = self
+            .load_pins()?
             .and_then(|mut pins| pins.remove(node.as_str()))
             .ok_or(AuthError::NodeNotEnrolled)?;
-        let (endpoint, class) = pin.validate_endpoint(node)?;
+        let (endpoint, class) = self.endpoint(&pin, node)?;
         if &endpoint != route.endpoint() || class != route.class() {
             return Err(AuthError::PeerMismatch);
         }

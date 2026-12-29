@@ -165,7 +165,7 @@ fn nonblocking(fd: &impl AsFd) -> io::Result<()> {
 // OpenSSH 10.0p2 local diagnostic contract. Only enable the login function
 // on the separate -E pipe. Never treat a banner, remote stderr, stdout,
 // key offer or a successful spawn as authentication. Fail closed on drift.
-fn verified_login(raw: &[u8], pid: u32, addr: std::net::Ipv4Addr) -> bool {
+fn verified_login(raw: &[u8], pid: u32, addr: std::net::Ipv4Addr, port: u16) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
@@ -176,7 +176,7 @@ fn verified_login(raw: &[u8], pid: u32, addr: std::net::Ipv4Addr) -> bool {
         return false;
     };
     let expected = format!(
-        " (bin=/usr/bin/ssh, pid={pid}): Authenticated to {addr} ([{addr}]:22) using \"publickey\"."
+        " (bin=/usr/bin/ssh, pid={pid}): Authenticated to {addr} ([{addr}]:{port}) using \"publickey\"."
     );
     line.strip_suffix(&expected)
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -250,7 +250,12 @@ impl LegacyChannel for Channel<'_> {
                 break;
             }
         }
-        if !verified_login(&buf[..len], child.id(), route.endpoint().address()) {
+        if !verified_login(
+            &buf[..len],
+            child.id(),
+            route.endpoint().address(),
+            route.endpoint().ssh_port(),
+        ) {
             return Err(denied(()));
         }
         let (fresh, principal) = (self.current)(deadline)?;
@@ -333,6 +338,25 @@ impl Drop for Channel<'_> {
         if let Some(child) = self.child.as_mut() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verified_login;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn login_diagnostic_must_confirm_the_exact_enrolled_port() {
+        let addr = Ipv4Addr::new(10, 254, 99, 7);
+        for port in [22, 24004] {
+            let line = format!(
+                "sshconnect2.c:ssh_userauth2():384 (bin=/usr/bin/ssh, pid=42): Authenticated to {addr} ([{addr}]:{port}) using \"publickey\".\r\n"
+            );
+            assert!(verified_login(line.as_bytes(), 42, addr, port));
+            assert!(!verified_login(line.as_bytes(), 42, addr, port + 1));
+            assert!(!verified_login(line.as_bytes(), 43, addr, port));
         }
     }
 }

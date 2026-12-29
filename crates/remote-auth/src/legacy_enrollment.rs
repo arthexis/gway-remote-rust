@@ -12,6 +12,7 @@ use std::{
     fs,
     io::Read,
     net::Ipv4Addr,
+    num::NonZeroU16,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -34,6 +35,7 @@ pub struct LegacyEnrollmentSource {
     pins: PathBuf,
     expected_owner: u32,
     now_unix_seconds: i64,
+    pilot: Option<(NodeId, NonZeroU16)>,
 }
 impl LegacyEnrollmentSource {
     pub fn new(
@@ -47,17 +49,65 @@ impl LegacyEnrollmentSource {
             pins,
             expected_owner,
             now_unix_seconds,
+            pilot: None,
         }
+    }
+
+    /// Opt into one separately enrolled pilot endpoint. The protected
+    /// installation supplies the pilot ID, nondefault port and dedicated
+    /// pin file. The ordinary legacy source stays on port 22.
+    pub fn new_pilot(
+        inventory: PathBuf,
+        pins: PathBuf,
+        expected_owner: u32,
+        now_unix_seconds: i64,
+        node: NodeId,
+        port: NonZeroU16,
+    ) -> Result<Self, AuthError> {
+        if port.get() == 22 || !managed_name(&node) {
+            return Err(AuthError::InvalidEndpoint);
+        }
+        let mut source = Self::new(inventory, pins, expected_owner, now_unix_seconds);
+        source.pilot = Some((node, port));
+        Ok(source)
+    }
+
+    fn endpoint(
+        &self,
+        pin: &PinEntry,
+        node: &NodeId,
+    ) -> Result<(PinnedEndpoint, NodeClass), AuthError> {
+        let (endpoint, class) = pin.validate_endpoint(node)?;
+        if let Some((pilot, port)) = &self.pilot {
+            if pilot != node || class != NodeClass::Managed {
+                return Err(AuthError::PeerMismatch);
+            }
+            return Ok((endpoint.with_ssh_port(*port), class));
+        }
+        Ok((endpoint, class))
+    }
+
+    fn load_pins(&self) -> Result<Option<PinMap>, AuthError> {
+        let config: PinConfig = read_json(&self.pins, self.expected_owner, 0o022, PIN_LIMIT)?;
+        let pins = config.validate()?;
+        if let (Some((pilot, _)), Some(pins)) = (&self.pilot, &pins)
+            && (pins.len() != 1 || !pins.contains_key(pilot.as_str()))
+        {
+            return Err(AuthError::EnrollmentUnavailable);
+        }
+        Ok(pins)
     }
 }
 impl EnrollmentSnapshot for LegacyEnrollmentSource {
     fn resolve(&self, node: &NodeId) -> Result<Option<NodeEnrollment>, AuthError> {
+        if self.pilot.as_ref().is_some_and(|(pilot, _)| pilot != node) {
+            return Ok(None);
+        }
         let inventory: Inventory =
             read_json(&self.inventory, self.expected_owner, 0o027, INVENTORY_LIMIT)?;
         let valid_until = inventory.valid_until(self.now_unix_seconds)?;
         let entries = inventory.validate_nodes()?;
-        let pins: PinConfig = read_json(&self.pins, self.expected_owner, 0o022, PIN_LIMIT)?;
-        let Some(pins) = pins.validate()? else {
+        let Some(pins) = self.load_pins()? else {
             // Legacy installation explicitly disabled. Do not create a
             // separate enablement flag in Rust or silently promote it.
             return Ok(entries
@@ -73,7 +123,7 @@ impl EnrollmentSnapshot for LegacyEnrollmentSource {
         let Some(pin) = pins.get(node.as_str()) else {
             return Ok(Some(NodeEnrollment::RegisteredOnly));
         };
-        let (endpoint, class) = pin.validate_endpoint(node)?;
+        let (endpoint, class) = self.endpoint(pin, node)?;
         if endpoint.address() != row.address {
             return Err(AuthError::PeerMismatch);
         }

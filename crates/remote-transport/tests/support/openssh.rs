@@ -341,3 +341,59 @@ fn cancelled_channel_never_reads_authority_or_consumes_another_claim() {
         ClaimOutcome::Prior(_)
     ));
 }
+
+#[test]
+fn separate_pilot_source_pins_port_without_changing_legacy_argv() {
+    let fixture = Fixture::new();
+    let pilot = NAME.parse().unwrap();
+    let uid = fixture._scratch.0.metadata().unwrap().uid();
+    let inventory = fixture._scratch.0.join("inventory");
+    let source = LegacyEnrollmentSource::new_pilot(
+        inventory.clone(),
+        fixture.pins.clone(),
+        uid,
+        NOW,
+        pilot,
+        24004.try_into().unwrap(),
+    )
+    .unwrap();
+    let node = NAME.parse().unwrap();
+    let route =
+        resolve_node_route(&source, user(1), &node, NodeIntent::OrdinaryExecution, NOW).unwrap();
+    let plan = OpenSshPlan::prepare(&source, &route, user(1)).unwrap();
+    assert_eq!(route.endpoint().ssh_port(), 24004);
+    assert!(
+        plan.arguments()
+            .windows(2)
+            .any(|args| args == ["-p", "24004"])
+    );
+    assert!(
+        !fixture
+            .plan()
+            .unwrap()
+            .arguments()
+            .iter()
+            .any(|arg| arg == "-p")
+    );
+    assert!(OpenSshPlan::prepare(&source, &fixture.route, user(1)).is_err());
+    assert!(OpenSshPlan::prepare(&fixture.source, &route, user(1)).is_err());
+
+    let changed = LegacyEnrollmentSource::new_pilot(
+        inventory,
+        fixture.pins.clone(),
+        uid,
+        NOW,
+        node,
+        24005.try_into().unwrap(),
+    )
+    .unwrap();
+    assert!(OpenSshPlan::prepare(&changed, &route, user(1)).is_err());
+
+    let contents = fs::read_to_string(&fixture.pins).unwrap();
+    let pin = format!("{{{}", contents.trim_start_matches(r#"{"enabled":true,"#));
+    let other = pin.replace(NAME, "gway-987654322");
+    let shared = format!(r#"{{"enabled":true,"nodes":[{pin},{other}]}}"#);
+    write(&fixture.pins, shared);
+    assert!(fixture.plan().is_ok());
+    assert!(OpenSshPlan::prepare(&source, &route, user(1)).is_err());
+}
