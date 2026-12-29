@@ -42,7 +42,7 @@ fn marker_binds_both_images_and_the_prior_projection_without_replacing_evidence(
         .unwrap();
     let manifest = trusted();
     let expected = format!(
-        "[\"gway-legacy-stage-v1\",10,\"{}\",{},{},\"{}\",{},\"{}\",{},\"{}\"]\n",
+        "[\"gway-legacy-stage-v1\",11,\"{}\",{},{},\"{}\",{},\"{}\",{},\"{}\"]\n",
         id,
         manifest.records,
         manifest.bytes,

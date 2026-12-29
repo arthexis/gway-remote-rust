@@ -721,3 +721,284 @@ fn delegated_tree_receiver_recovers_after_abrupt_exit() {
         fs::remove_dir(group).unwrap();
     }
 }
+
+#[test]
+fn delegated_tree_receiver_retains_bounded_private_pages_until_expiry() {
+    let Some(root) = tree_fixture() else { return };
+    let fixture = Fixture::new();
+    let principal = "000000000000000000000001".parse().unwrap();
+    let prepare = |_: &LegacyRequest| {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"
+            /usr/bin/head -c 4095 /dev/zero | /usr/bin/tr '\000' a
+            printf 'é'
+            /usr/bin/head -c 30000 /dev/zero | /usr/bin/tr '\000' b
+            printf 'private-stderr\377' >&2
+            /usr/bin/head -c 30000 /dev/zero | /usr/bin/tr '\000' c >&2
+        "#,
+        ]);
+        Some((command, Duration::from_secs(6)))
+    };
+    let mut backend = LinuxCanaryBackend::new_contained_retaining_output(
+        fixture.writer(),
+        fixture.endpoint.clone(),
+        principal,
+        CgroupRoot::open(&root).unwrap(),
+        (65534, 65534),
+        prepare,
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.roundtrip(&mut backend, &fixture.submit()),
+        NodeObservation::Start(StartObservation::Accepted)
+    );
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let first = loop {
+        match fixture.result(&mut backend) {
+            NodeObservation::Result(ResultObservation::Terminal {
+                state: TerminalState::Succeeded,
+                output,
+                ..
+            }) => break output,
+            NodeObservation::Result(ResultObservation::Active { output, .. }) => {
+                assert!(output.stdout().is_empty() && output.stderr().is_empty());
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    };
+    assert_eq!(first.stdout(), "a".repeat(4095));
+    assert_eq!(first.next_cursor().unwrap().get(), 4095);
+    assert!(first.truncated());
+    drop(backend);
+
+    let reopen = |writer, principal| {
+        LinuxCanaryBackend::new_contained_retaining_output(
+            writer,
+            fixture.endpoint.clone(),
+            principal,
+            CgroupRoot::open(&root).unwrap(),
+            (65534, 65534),
+            |_: &LegacyRequest| panic!("original claim replayed"),
+        )
+        .unwrap()
+    };
+    let mut wrong = reopen(
+        fixture.reopened(),
+        "000000000000000000000002".parse().unwrap(),
+    );
+    let result = |cursor| fixture.frame(LegacyOperation::Result { cursor });
+    assert_eq!(
+        wrong.dispatch(&result(LegacyCursor::new(0).unwrap())),
+        Err(DurableExecutionError::Ledger(LedgerError::BindingMismatch))
+    );
+    drop(wrong);
+    let mut backend = reopen(fixture.reopened(), principal);
+    let mut cursor = LegacyCursor::new(0).unwrap();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    loop {
+        let NodeObservation::Result(ResultObservation::Terminal {
+            state: TerminalState::Succeeded,
+            output,
+            exit_code: Some(0),
+            ..
+        }) = fixture.roundtrip(&mut backend, &result(cursor))
+        else {
+            panic!("retained terminal page");
+        };
+        if cursor.get() == 0 {
+            assert_eq!(output, first);
+        }
+        stdout.push_str(output.stdout());
+        stderr.push_str(output.stderr());
+        assert!(output.truncated());
+        let Some(next) = output.next_cursor() else {
+            break;
+        };
+        assert!(next.get() > cursor.get());
+        cursor = next;
+    }
+    let cap = remote_runtime::linux::STREAM_LIMIT;
+    assert_eq!(
+        stdout,
+        format!("{}é{}", "a".repeat(4095), "b".repeat(cap - 4097))
+    );
+    assert_eq!(stderr, format!("private-stderr�{}", "c".repeat(cap - 15)));
+    drop(backend);
+
+    let mut writer = fixture.reopened();
+    let prior = writer.get(fixture.id).unwrap().unwrap();
+    let expires = prior.updated_at() + 300_000_000;
+    assert!(matches!(
+        writer
+            .retained_linux_result(prior.binding(), LegacyCursor::new(0).unwrap(), expires - 1)
+            .unwrap(),
+        Some(ResultObservation::Terminal { .. })
+    ));
+    writer.expire_linux_output(expires).unwrap();
+    drop(writer);
+    let mut backend = reopen(fixture.reopened(), principal);
+    assert_eq!(
+        fixture.result(&mut backend),
+        NodeObservation::Result(ResultObservation::Expired {
+            state: TerminalState::Succeeded
+        })
+    );
+    assert_eq!(
+        fixture.roundtrip(&mut backend, &fixture.submit()),
+        NodeObservation::Start(StartObservation::Accepted)
+    );
+    drop(backend);
+    fs::remove_dir(group_path(&root, fixture.id)).unwrap();
+}
+
+#[test]
+fn delegated_tree_output_pressure_keeps_terminal_exit_evidence() {
+    use remote_ledger::WriterByteBudget;
+    use std::num::NonZeroU64;
+
+    let Some(root) = tree_fixture() else { return };
+    let fixture = Fixture::new();
+    drop(fixture.writer());
+    let file_bytes = fs::metadata(fixture.path()).unwrap().len();
+    let budget = WriterByteBudget {
+        admission_bytes: file_bytes + 48 * 1024,
+        database_bytes: file_bytes + 256 * 1024,
+        spare_bytes: NonZeroU64::new(1024).unwrap(),
+    };
+    let writer =
+        WriterSession::open_bounded(&fixture.path(), 16.try_into().unwrap(), budget).unwrap();
+    let mut backend = LinuxCanaryBackend::new_contained_retaining_output(
+        writer,
+        fixture.endpoint.clone(),
+        "000000000000000000000001".parse().unwrap(),
+        CgroupRoot::open(&root).unwrap(),
+        (65534, 65534),
+        |_: &LegacyRequest| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf private-pressure; exit 17"]);
+            Some((command, Duration::from_secs(4)))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.roundtrip(&mut backend, &fixture.submit()),
+        NodeObservation::Start(StartObservation::Accepted)
+    );
+    let limit = Instant::now() + Duration::from_secs(3);
+    loop {
+        match fixture.result(&mut backend) {
+            NodeObservation::Result(ResultObservation::Active { .. }) => {
+                assert!(Instant::now() < limit);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            NodeObservation::Result(ResultObservation::Expired {
+                state: TerminalState::Failed,
+            }) => break,
+            reply => panic!("unexpected receipt: {reply:?}"),
+        }
+    }
+    drop(backend);
+    let writer =
+        WriterSession::open_bounded(&fixture.path(), 16.try_into().unwrap(), budget).unwrap();
+    let row = writer.get(fixture.id).unwrap().unwrap();
+    assert_eq!(row.state(), LedgerState::Terminal(TerminalState::Failed));
+    assert_eq!(row.legacy_exit_code(), Some(17));
+    fs::remove_dir(group_path(&root, fixture.id)).unwrap();
+}
+
+#[test]
+fn delegated_tree_disabling_capture_still_reaps_old_output_on_reopen() {
+    use remote_auth::{RequestKind, RequestOwner};
+    use remote_ledger::{ClaimOutcome, RequestBinding};
+    use remote_runtime::linux::Cancel;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let Some(root) = tree_fixture() else { return };
+    let fixture = Fixture::new();
+    let portal = CgroupRoot::open(&root).unwrap();
+    let principal = "000000000000000000000001".parse().unwrap();
+    let mut writer = fixture.writer();
+    let binding = RequestBinding::execution(
+        RequestOwner::from_trusted_ledger(
+            fixture.id,
+            principal,
+            fixture.endpoint.node().clone(),
+            fixture.endpoint.host_key(),
+            RequestKind::OrdinaryExecution,
+        ),
+        &ShellCommand::new("synthetic".into()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_micros(),
+    )
+    .unwrap();
+    let past = now - 301_000_000;
+    let ClaimOutcome::Claimed(claim) = writer
+        .reserve_and_claim(&binding, past, now + 10_000_000)
+        .unwrap()
+    else {
+        panic!("fresh synthetic claim");
+    };
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "printf prior-capture; exit 17"]);
+    writer
+        .launch_linux_tree_retained(claim, &portal, &command, (65534, 65534), past)
+        .unwrap()
+        .wait(
+            Instant::now() + Duration::from_secs(3),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap()
+        .persist_retained(&mut writer, past)
+        .unwrap();
+    assert!(matches!(
+        writer.retained_linux_result(&binding, LegacyCursor::new(0).unwrap(), past).unwrap(),
+        Some(ResultObservation::Terminal { output, .. }) if output.stdout() == "prior-capture"
+    ));
+    drop(writer);
+
+    let mut backend = LinuxCanaryBackend::new_contained(
+        fixture.reopened(),
+        fixture.endpoint.clone(),
+        principal,
+        portal,
+        (65534, 65534),
+        |_: &LegacyRequest| panic!("must not replay"),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.result(&mut backend),
+        NodeObservation::Result(ResultObservation::Expired {
+            state: TerminalState::Failed
+        })
+    );
+    drop(backend);
+    let mut writer = fixture.reopened();
+    let receipt = writer.get(fixture.id).unwrap().unwrap();
+    assert_eq!(receipt.legacy_exit_code(), Some(17));
+    assert_eq!(
+        writer
+            .retained_linux_result(&binding, LegacyCursor::new(0).unwrap(), past)
+            .unwrap(),
+        Some(ResultObservation::Expired {
+            state: TerminalState::Failed
+        })
+    );
+    assert!(
+        !fs::read(fixture.path())
+            .unwrap()
+            .windows(b"prior-capture".len())
+            .any(|w| w == b"prior-capture")
+    );
+    fs::remove_dir(group_path(&root, fixture.id)).unwrap();
+}

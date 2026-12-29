@@ -77,7 +77,9 @@ jobs:
           trap cleanup EXIT
           for binary in "$runtime_test" "$ledger_test" "$receiver_test"; do
             tests=$("$binary" --list delegated_tree | awk '/: test$/ {print $1}')
-            test "$(wc -w <<< "$tests")" -eq 2
+            expected=2
+            if [ "$binary" = "$receiver_test" ]; then expected=5; fi
+            test "$(wc -w <<< "$tests")" -eq "$expected"
             for test_name in $tests; do
               sudo env -i PATH=/usr/bin:/bin GWAY_TEST_CGROUP_ROOT="$root" \
                 timeout 30s "$binary" --exact "${test_name%:}" --nocapture

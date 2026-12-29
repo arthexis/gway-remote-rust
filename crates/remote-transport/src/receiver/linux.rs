@@ -6,8 +6,8 @@ use remote_ledger::{
     LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot, RequestBinding, WorkerEvidence, WriterSession,
 };
 use remote_protocol::{
-    ActiveState, CancelObservation, LEGACY_RUNTIME_SECONDS, OutputChunk, ProfileBinding,
-    ResultObservation, ShellCommand, StartObservation, StartRejection,
+    ActiveState, CancelObservation, LEGACY_RUNTIME_SECONDS, LegacyCursor, OutputChunk,
+    ProfileBinding, ResultObservation, ShellCommand, StartObservation, StartRejection,
 };
 use remote_runtime::linux::{Cancel, CgroupRoot};
 use std::{
@@ -34,10 +34,21 @@ enum Mode {
     Contained {
         root: Arc<CgroupRoot>,
         account: (u32, u32),
+        retain_output: bool,
     },
 }
 
 impl Mode {
+    fn retains_output(&self) -> bool {
+        matches!(
+            self,
+            Self::Contained {
+                retain_output: true,
+                ..
+            }
+        )
+    }
+
     fn recover(
         &self,
         writer: &mut WriterSession,
@@ -100,15 +111,46 @@ where
         account: (u32, u32),
         prepare: F,
     ) -> Result<Self, DurableExecutionError> {
+        Self::contained(writer, endpoint, principal, root, account, prepare, false)
+    }
+
+    /// Opt into private terminal output on a new-format node ledger.
+    pub fn new_contained_retaining_output(
+        writer: WriterSession,
+        endpoint: PinnedEndpoint,
+        principal: PrincipalId,
+        root: CgroupRoot,
+        account: (u32, u32),
+        prepare: F,
+    ) -> Result<Self, DurableExecutionError> {
+        Self::contained(writer, endpoint, principal, root, account, prepare, true)
+    }
+
+    fn contained(
+        mut writer: WriterSession,
+        endpoint: PinnedEndpoint,
+        principal: PrincipalId,
+        root: CgroupRoot,
+        account: (u32, u32),
+        prepare: F,
+        retain_output: bool,
+    ) -> Result<Self, DurableExecutionError> {
         use DurableExecutionError::{Ledger, Runtime};
         if account.0 == 0 || account.1 == 0 {
             return Err(Runtime);
+        }
+        if retain_output && !writer.supports_linux_output() {
+            return Err(Ledger(LedgerError::InvalidSchema));
+        }
+        if writer.supports_linux_output() {
+            writer.expire_linux_output(utc_now()?).map_err(Ledger)?;
         }
         let slot = writer.linux_tree_slot(&root).map_err(Ledger)?;
         let mut backend = Self::new(writer, endpoint, principal, prepare);
         backend.mode = Mode::Contained {
             root: Arc::new(root),
             account,
+            retain_output,
         };
         if let LinuxTreeSlot::Active {
             id,
@@ -144,6 +186,20 @@ where
             state.active = Some(Active { id, cancel });
         }
         Ok(backend)
+    }
+
+    pub fn reap_expired_output(&self) -> Result<(), DurableExecutionError> {
+        let mut state = self
+            .shared
+            .lock()
+            .map_err(|_| DurableExecutionError::Runtime)?;
+        if state.writer.supports_linux_output() {
+            state
+                .writer
+                .expire_linux_output(utc_now()?)
+                .map_err(DurableExecutionError::Ledger)?;
+        }
+        Ok(())
     }
 
     fn owner(&self, id: RequestId, profile: Option<ProfileBinding>) -> RequestOwner {
@@ -270,9 +326,21 @@ where
                     .stderr(Stdio::null());
                 state.writer.launch_linux(claim, &mut command, now)
             }
-            Mode::Contained { root, account } => state
-                .writer
-                .launch_linux_tree(claim, root, &command, *account, now),
+            Mode::Contained {
+                root,
+                account,
+                retain_output,
+            } => {
+                if *retain_output {
+                    state
+                        .writer
+                        .launch_linux_tree_retained(claim, root, &command, *account, now)
+                } else {
+                    state
+                        .writer
+                        .launch_linux_tree(claim, root, &command, *account, now)
+                }
+            }
         }
         .map_err(backend_error)?;
         let stop = cancel.clone();
@@ -288,8 +356,9 @@ where
         &self,
         request: &LegacyRequest,
         profile: Option<ProfileBinding>,
-        cancel: bool,
+        cursor: Option<LegacyCursor>,
     ) -> Result<NodeObservation, DurableExecutionError> {
+        let cancel = cursor.is_none();
         use DurableExecutionError::{Ledger, Runtime, Uncertain};
         let id = request.request_id();
         let mut state = self.shared.lock().map_err(|_| Runtime)?;
@@ -343,6 +412,15 @@ where
         ) {
             return Ok(running());
         }
+        if state.writer.supports_linux_output()
+            && let Some(cursor) = cursor
+            && let Some(result) = state
+                .writer
+                .retained_linux_result(prior.binding(), cursor, utc_now()?)
+                .map_err(Ledger)?
+        {
+            return Ok(NodeObservation::Result(result));
+        }
         recovery
             .receipt()
             .map(NodeObservation::Result)
@@ -382,13 +460,13 @@ where
             LegacyOperation::SubmitProfile { command, binding } => {
                 self.submit(request, command, Some(*binding))
             }
-            LegacyOperation::Result { .. } => self.followup(request, None, false),
-            LegacyOperation::ResultProfile { binding, .. } => {
-                self.followup(request, Some(*binding), false)
+            LegacyOperation::Result { cursor } => self.followup(request, None, Some(*cursor)),
+            LegacyOperation::ResultProfile { binding, cursor } => {
+                self.followup(request, Some(*binding), Some(*cursor))
             }
-            LegacyOperation::Cancel => self.followup(request, None, true),
+            LegacyOperation::Cancel => self.followup(request, None, None),
             LegacyOperation::CancelProfile { binding } => {
-                self.followup(request, Some(*binding), true)
+                self.followup(request, Some(*binding), None)
             }
             _ => Err(DurableExecutionError::Wire(
                 ProtocolError::UnsupportedOperation,
@@ -429,8 +507,13 @@ fn spawn_worker(
                     // Local shutdown and recovered groups supply no new
                     // terminal outcome for the original request.
                     let stored = !state.shutting_down
-                        && completion
-                            .is_some_and(|exit| exit.persist(&mut state.writer, now).is_ok());
+                        && completion.is_some_and(|exit| {
+                            if mode.retains_output() {
+                                exit.persist_retained(&mut state.writer, now).is_ok()
+                            } else {
+                                exit.persist(&mut state.writer, now).is_ok()
+                            }
+                        });
                     if !stored {
                         let _ = mode.recover(&mut state.writer, id, now);
                     }

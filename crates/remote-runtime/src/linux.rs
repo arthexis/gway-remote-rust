@@ -272,4 +272,6 @@ impl Drop for SupervisedChild {
 }
 
 mod cgroup;
-pub use cgroup::{CgroupRoot, CgroupTree, StagedTree, SupervisedTree, TreeIdentity};
+pub use cgroup::{
+    CapturedOutput, CgroupRoot, CgroupTree, STREAM_LIMIT, StagedTree, SupervisedTree, TreeIdentity,
+};

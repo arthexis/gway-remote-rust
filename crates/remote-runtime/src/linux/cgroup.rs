@@ -8,18 +8,22 @@ use rustix::{
 use std::{
     io::{Seek, SeekFrom, Write},
     path::{Component, Path},
-    process::{ChildStdin, ChildStdout, Stdio},
+    process::{ChildStderr, ChildStdin, ChildStdout, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-// Only the fixed, deprivileged helper can write the gate acknowledgement.
-// The payload inherits neither pipe. Its arguments are never shell code here.
+mod capture;
+pub use capture::{CapturedOutput, STREAM_LIMIT};
+
+// Only the fixed, deprivileged helper can write the initial acknowledgement.
+// When capturing output the payload follows it in the same stream.
 const RELEASE_HELPER: &str = r#"
-    deadline=$1
-    shift
+    deadline=$1 capture=$2
+    shift 2
     now=$(/usr/bin/date +%s%6N) || exit 125
     [ "$now" -lt "$deadline" ] || exit 125
     printf '1' || exit 125
+    if [ "$capture" = 1 ]; then exec "$@"; fi
     exec "$@" >/dev/null
 "#;
 
@@ -92,6 +96,27 @@ impl CgroupRoot {
         uid: u32,
         gid: u32,
     ) -> io::Result<StagedTree> {
+        self.stage_inner(request_id, command, uid, gid, false)
+    }
+
+    pub fn stage_captured(
+        &self,
+        request_id: RequestId,
+        command: &Command,
+        uid: u32,
+        gid: u32,
+    ) -> io::Result<StagedTree> {
+        self.stage_inner(request_id, command, uid, gid, true)
+    }
+
+    fn stage_inner(
+        &self,
+        request_id: RequestId,
+        command: &Command,
+        uid: u32,
+        gid: u32,
+        capture: bool,
+    ) -> io::Result<StagedTree> {
         if uid == 0
             || gid == 0
             || !Path::new(command.get_program()).is_absolute()
@@ -125,22 +150,23 @@ impl CgroupRoot {
                 r#"
                     IFS= read -r deadline || exit 125
                     exec </dev/null
-                    uid=$1 gid=$2
-                    shift 2
+                    uid=$1 gid=$2 capture=$3
+                    shift 3
                     guard=$1
                     shift
-                    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- /bin/sh -c "$guard" gway-release "$deadline" "$@"
+                    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- /bin/sh -c "$guard" gway-release "$deadline" "$capture" "$@"
                 "#,
                 "gway-cgroup",
             ])
             .arg(uid.to_string())
             .arg(gid.to_string())
+            .arg(if capture { "1" } else { "0" })
             .arg(RELEASE_HELPER)
             .arg(command.get_program())
             .args(command.get_args())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(if capture { Stdio::piped() } else { Stdio::null() });
         let mut child = SupervisedChild::spawn(request_id, &mut gated)?;
         // Keep the unreaped child owned while writing its PID. It cannot
         // fork the untrusted payload while its input gate remains closed.
@@ -151,12 +177,18 @@ impl CgroupRoot {
         }
         let gate = child.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let acknowledgement = child.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let output = if capture {
+            let stderr = child.child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
+            TreeOutput::Captured(capture::Capture::start(acknowledgement, stderr)?)
+        } else {
+            TreeOutput::Discarded(acknowledgement)
+        };
         child.process.identity.tree = Some(tree.identity);
         Ok(StagedTree {
             tree: SupervisedTree {
                 tree,
                 child,
-                acknowledgement,
+                output: Some(output),
                 finished: false,
             },
             gate,
@@ -333,29 +365,51 @@ impl StagedTree {
 pub struct SupervisedTree {
     tree: CgroupTree,
     child: SupervisedChild,
-    acknowledgement: ChildStdout,
+    output: Option<TreeOutput>,
     finished: bool,
+}
+
+enum TreeOutput {
+    Captured(capture::Capture),
+    Discarded(ChildStdout),
 }
 
 impl SupervisedTree {
     pub fn identity(&self) -> ProcessIdentity {
         self.child.identity()
     }
-    pub fn wait(mut self, deadline: Instant, cancel: &Cancel) -> io::Result<ObservedExit> {
+    pub fn wait(self, deadline: Instant, cancel: &Cancel) -> io::Result<ObservedExit> {
+        self.wait_for_output(deadline, cancel).map(|(exit, _)| exit)
+    }
+
+    pub fn wait_for_output(
+        mut self,
+        deadline: Instant,
+        cancel: &Cancel,
+    ) -> io::Result<(ObservedExit, Option<CapturedOutput>)> {
         let stop_requested = self.tree.wait_empty(deadline, cancel)?;
         let status = self.child.child.wait()?;
         self.child.reaped = true;
         self.finished = true;
-        let mut acknowledged = [0];
-        if self.acknowledgement.read(&mut acknowledged)? != 1 || acknowledged != *b"1" {
-            // A helper exit without release is not an observed command exit.
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(ObservedExit {
-            code: status.code(),
-            signal: status.signal(),
-            stop_requested,
-        })
+        let output = self.output.take().ok_or(io::ErrorKind::InvalidData)?;
+        let capture = match output {
+            TreeOutput::Captured(capture) => capture.finish()?,
+            TreeOutput::Discarded(mut stdout) => {
+                let mut acknowledged = [0];
+                if stdout.read(&mut acknowledged)? != 1 || acknowledged != *b"1" {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                None
+            }
+        };
+        Ok((
+            ObservedExit {
+                code: status.code(),
+                signal: status.signal(),
+                stop_requested,
+            },
+            capture,
+        ))
     }
 }
 
@@ -383,6 +437,7 @@ mod tests {
                     RELEASE_HELPER,
                     "gway-release",
                     deadline,
+                    "0",
                     "/bin/sh",
                     "-c",
                     "echo hidden; exit 17",

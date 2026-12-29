@@ -272,3 +272,38 @@ broker with a protected Unix socket. Each end checks the kernel peer UID
 before exchanging its bounded legacy frame. The installation pins a
 separate SSH host key and gateway key. Output retention and profile
 enforcement remain separate. See the [004 pilot plan](pilot-004.md).
+
+## Private terminal output
+
+The contained receiver can opt into private terminal output using protected
+installation configuration. The default remains discarding output. The
+pinned pilot configuration does not enable retention. Profile versions 2
+and 3 remain unavailable on this backend.
+
+Two readers drain the contained process pipes concurrently and retain a
+24 KiB prefix of each stream in memory. The receiver publishes the
+prefixes once in the same transaction as the terminal event and native
+wait evidence. A lost supervisor leaves the claim consumed and cannot
+restore its transient output. A full output budget can expire availability
+while preserving the observed terminal state and exit code as evidence.
+
+The legacy cursor counts raw bytes across the immutable stdout prefix
+followed by the stderr prefix. Pages stop at the stream boundary, preserve
+UTF-8 boundaries when possible, and decode invalid bytes with replacement.
+A result read uses the receiver's authenticated owner, node, request ID
+and exact profile checks. Active results expose no output. Polls of live
+terminal results do not rewrite output or lifecycle evidence.
+
+Schema 11 stores at most 32 retained results. The byte admission
+ceiling still covers private output and reserves the existing margin for
+follow-up evidence. Results expire after five minutes. Startup, new
+completions, reads at expiry and an idle broker check perform bounded
+cleanup even after the installation disables new capture. The expiry event
+and deletion are atomic. Expiry preserves the receipt state and native
+evidence, and hides exit and output bytes in the legacy result. SQLite
+secure deletion clears freed content in the active database. Protect
+backups and rollback journals separately. Schema 10 remains readable
+with output retention disabled, without an implicit schema update.
+
+Next, enforce and measure per-request memory and runtime budgets in the
+contained backend before admitting either version of the legacy profiles.
