@@ -159,3 +159,41 @@ Recovery excludes only recognized terminal/rejected states, so a malformed
 unrecognized state surfaces as an invalid record. Separate first-page and
 cursor queries permit a request-ID index seek. No new data was deployed
 or migrated by changing this preview schema.
+
+## R3c.2a: pure legacy record projection
+
+No live or historical store is opened by this increment. A later snapshot
+adapter will read the exact existing Python gateway schema into borrowed
+`LegacyRequestRow` values, verify related rows (including orphan detection),
+and stage a complete import before serving. No grant is created by reading a
+historical owner. The converter validates the canonical ID, principal, node
+and host-key digest. Recompute the old execution digest with the exact
+stored command, or the old deployment digest with its exact canonical
+application/revision binding. Reject a mismatch. Never store the old command
+or include it in errors/debug output.
+
+The legacy requests table has no kind column. A nonprofiled string beginning
+with `deployment:` may be a shell command or a deployment; do not infer its
+kind from syntax. Require independently correlated historical evidence to
+disambiguate it. A profiled row has an execution type; verify the exact
+name/runtime/memory combination. At a consistent migration snapshot
+`dispatch_allowed` must be zero. It is not carried as an authorization.
+
+Timestamps at the serving boundary will use signed UTC epoch microseconds
+to preserve Python's timezone-aware ISO timestamp precision. The converter
+accepts RFC 3339 with an offset and exact microsecond representability,
+rejecting ambiguous/precision-losing formats and invalid time relationships.
+The same binding and original deadline must remain after import.
+
+The legacy state is preserved, including Dispatching and Uncertain. A
+legacy failed state is a proven pre-dispatch rejection/expiry only when
+the matching typed associated receipt exists. Conflicting evidence fails
+conversion. A historical terminal state is preserved without fabricating
+a current authenticated worker receipt or cancellation request: schema 5
+adds `historical_terminal`, ranked below newly verified terminal_status,
+terminal_result and terminal_expired. No source command, output or credential
+is persisted. The unshipped Rust schema 4 is not silently upgraded.
+
+Actual read-only corpus joins, staging all validated rows, export and
+rollback checks remain follow-up work. A failure must prevent cutover,
+not cause a replacement ledger with missing IDs.

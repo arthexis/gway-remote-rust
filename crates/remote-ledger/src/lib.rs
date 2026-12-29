@@ -12,11 +12,16 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
+mod legacy_import;
+pub use legacy_import::{
+    LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
+    project_legacy_request,
+};
 mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -190,6 +195,8 @@ pub enum WorkerEvidence {
     None,
     Queued,
     Running,
+    /// An imported durable terminal state, without retained worker receipt.
+    HistoricalTerminal,
     TerminalStatus,
     TerminalResult,
     TerminalExpired,
@@ -200,6 +207,7 @@ impl WorkerEvidence {
             Self::None => "none",
             Self::Queued => "queued",
             Self::Running => "running",
+            Self::HistoricalTerminal => "historical_terminal",
             Self::TerminalStatus => "terminal_status",
             Self::TerminalResult => "terminal_result",
             Self::TerminalExpired => "terminal_expired",
@@ -210,6 +218,7 @@ impl WorkerEvidence {
             "none" => Self::None,
             "queued" => Self::Queued,
             "running" => Self::Running,
+            "historical_terminal" => Self::HistoricalTerminal,
             "terminal_status" => Self::TerminalStatus,
             "terminal_result" => Self::TerminalResult,
             "terminal_expired" => Self::TerminalExpired,
@@ -219,7 +228,7 @@ impl WorkerEvidence {
     fn consistent(self, state: LedgerState, cancel_requested: bool) -> bool {
         match state {
             LedgerState::Dispatched => self <= Self::Running,
-            LedgerState::Terminal(_) => self >= Self::TerminalStatus,
+            LedgerState::Terminal(_) => self >= Self::HistoricalTerminal,
             _ => self == Self::None && !cancel_requested,
         }
     }
@@ -350,7 +359,7 @@ impl Ledger {
                 profile_version INTEGER,
                 memory_max_bytes INTEGER,
                 worker_evidence TEXT NOT NULL CHECK(worker_evidence IN ('none','queued','running',
-                    'terminal_status','terminal_result','terminal_expired')),
+                    'historical_terminal','terminal_status','terminal_result','terminal_expired')),
                 cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
                 CHECK(
                     (kind!='profiled' AND runtime_seconds IS NULL AND profile_version IS NULL AND memory_max_bytes IS NULL)
