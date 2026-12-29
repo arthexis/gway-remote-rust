@@ -35,13 +35,15 @@ cleanup() {
     if [ "${succeeded:-}" != yes ]; then
         journalctl -u "$unit" --no-pager -n 30 || true
         cat "$scratch/sshd.log" 2>/dev/null || true
-        python3 - "$state/ledger.sqlite" <<'PYLOG' || true
+        if [ -f "$state/ledger.sqlite" ]; then
+            python3 - "$state/ledger.sqlite" <<'PYLOG' || true
 import sqlite3
 import sys
 with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
     print("Synthetic request states:", db.execute("SELECT request_id,state,worker_evidence,legacy_exit_code FROM request_current").fetchall())
     print("Native evidence types:", db.execute("SELECT request_id,identity_json IS NOT NULL,exit_code,signal,stop_request FROM linux_process_evidence").fetchall())
 PYLOG
+        fi
     fi
     rm -f -- "$installed" "$unitfile"
     rm -rf -- "$config" "$state" "$scratch" "$dropin"
@@ -95,7 +97,7 @@ with (directory / "broker.json").open("x") as stream:
     json.dump(config, stream)
 PY
 install -d -m 0755 "$dropin"
-printf '[Service]\nExecStartPre=/usr/bin/setpriv --reuid %s --regid %s --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- /bin/true\n' \
+printf '[Service]\nExecStartPre=/usr/bin/grep ^Cap /proc/self/status\nExecStartPre=/bin/cat /proc/self/uid_map /proc/self/gid_map\nExecStartPre=/usr/bin/setpriv --reuid %s --regid %s --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- /bin/true\n' \
     "$(id -u "$workload_user")" "$(id -g "$workload_user")" > "$dropin/verify-privilege-drop.conf"
 systemd-analyze verify "$unitfile"
 systemctl daemon-reload

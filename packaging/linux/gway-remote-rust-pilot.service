@@ -17,6 +17,7 @@ KillMode=control-group
 TimeoutStopSec=5s
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
+AmbientCapabilities=CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
