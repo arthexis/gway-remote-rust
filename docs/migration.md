@@ -91,7 +91,7 @@ headroom. Advisory diagnostics and periodic probes are outside this corpus.
    durability barrier, original completeness or safety of reverting a
    service with later receipts.
 
-## Bounded writer restart (PR #23 preview)
+## Bounded writer restart (integrated in #23)
 
 Keep the installation policy outside request data. Supply it again on every
 bounded open. Do not fall back to record-only constructors after a failure.
@@ -103,3 +103,11 @@ exclusive recovery. Never discard a journal to bypass a failed open.
 Before activation, rehearse draining the maximum outstanding workload after
 new admission stops. Include follow-up write failures, recovery and correlated
 receipt retries. Service rollback preserving later receipts remains pending.
+
+## Reopening with pending work (PR #24 preview)
+
+Reopening reapplies the hard limit. The next new admission accounts for the
+existing evidence, including uncertain claims and late result codes. Opening
+an older ledger cannot create room for its outstanding work. Rehearse that
+load separately before cutover and retain the original dispatch identities
+when restoring capacity.

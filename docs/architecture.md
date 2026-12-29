@@ -100,7 +100,7 @@ writers only. Recheck both images against the prior manifest and the
 separately retained marker digest before relying on the result. The marker
 cannot select a writer or prove rollback safety after subsequent activity.
 
-## Writer admission (PR #23 preview)
+## Writer admission (integrated in #23)
 
 The installer supplies a stable per-session byte policy alongside the identity
 count. Use the bounded constructors on creation and every restart. A sampled
@@ -108,3 +108,11 @@ volume check cannot reserve filesystem blocks. Budget separately for active
 work that must finish after admission closes, rollback journals, filesystem
 overhead and competing writes. Keep the existing single writer lease and a
 stationary private directory. See [writer limits](ledger.md).
+
+## Pending receipts (PR #24 preview)
+
+A single writer can have multiple outstanding claims. Before committing a
+new identity, estimate the remaining events for the entire ledger including
+the proposed row. Refuse new work if it would consume this allowance. Keep
+retries and follow-up evidence independent of this admission decision.
+The estimate does not allocate blocks or guarantee successful writes.

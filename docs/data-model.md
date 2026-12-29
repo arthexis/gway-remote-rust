@@ -3,7 +3,7 @@
 See [design status](design-status.md) for the integrated baseline, preview
 limits, and pending runtime decisions.
 
-Status: schema 9 integrated in #19 and unshipped. PR #21 integrated offline staging. integrated in #22s external evidence.
+Status: schema 9 integrated in #19 and unshipped. PR #21 integrated offline staging. PR #22 added external verification evidence.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -282,7 +282,7 @@ backup metadata can invalidate the marker even with identical request JSONL.
 Keep its SHA-256 independently. This artifact adds no schema rows or worker
 receipts and cannot recover the private payload on its own.
 
-## Active writer limits (PR #23 preview)
+## Active writer limits (integrated in #23)
 
 Schema 9 keeps no per-request quota or durable policy row. The main file
 length includes free SQLite pages. Compare it to page count times page size
@@ -291,3 +291,12 @@ the transaction after inserting the request, private payload and first event.
 A rollback removes the entire attempted insertion, including overflow pages.
 The hard page limit also applies to later evidence. Preserve the last durable
 observation on write failure and reconcile against the same request identity.
+
+## Event growth estimate (PR #24 preview)
+
+Derive the allowance from the current view and evidence ranks. A reserved
+ordinary request may still append nine events. A deferred context or become
+request can currently only expire. A proven rejection or pre-dispatch expiry
+has no further events. Even terminal expiry can leave one missing exit code.
+No schema or quota rows change. Review this estimate whenever the state
+graph, event encoding, page layout or indexes change.
