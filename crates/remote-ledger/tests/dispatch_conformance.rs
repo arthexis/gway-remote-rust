@@ -825,3 +825,6 @@ fn version_one_is_not_opened_or_migrated() {
 
 #[path = "support/worker_reconciliation.rs"]
 mod worker_reconciliation;
+
+#[path = "support/writer_lifecycle.rs"]
+mod writer_lifecycle;
