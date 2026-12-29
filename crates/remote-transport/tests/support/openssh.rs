@@ -475,7 +475,7 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
             "nodes": [{
                 "node": cfg["node"], "registered": true, "registration_state": "active",
                 "identity_verified": true, "address": cfg["address"], "reachable": "reachable",
-                "observed_at": stamp, "execute_eligible": true, "execute_available": true
+                "observed_at": stamp, "execute_eligible": true, "execute_available": false
             }]
         }))
         .unwrap(),
