@@ -21,10 +21,11 @@ config=/etc/$unit
 state=/var/lib/$unit
 runtime=/run/$unit
 installed=/usr/libexec/$unit
-unitfile=/usr/lib/systemd/system/$unit.service
+unitfile=/etc/systemd/system/$unit.service
 dropin=/run/systemd/system/$unit.service.d
-for path in "$config" "$state" "$runtime" "$installed" "$unitfile" "$dropin"; do
-    test ! -e "$path"
+hold_dropin=/etc/systemd/system/$unit.service.d
+for path in "$config" "$state" "$runtime" "$installed" "$unitfile" "$dropin" "$hold_dropin"; do
+    test ! -e "$path" && test ! -L "$path"
 done
 for user in "$ssh_user" "$workload_user"; do
     ! getent passwd "$user"
@@ -57,7 +58,7 @@ PYLOG
         fi
     fi
     rm -f -- "$installed" "$unitfile"
-    rm -rf -- "$config" "$state" "$scratch" "$dropin"
+    rm -rf -- "$config" "$state" "$scratch" "$dropin" "$hold_dropin"
     systemctl daemon-reload
     userdel "$ssh_user" || true
     userdel "$workload_user" || true
@@ -258,7 +259,10 @@ legacy_receipt = call("result", ok, cursor=0)
 
 # Use a separate fresh ledger only inside this disposable CI service.
 # Stop the legacy fixture before moving its private ledger aside.
+import hashlib
 import sqlite3
+baseline_config = broker_config.read_bytes()
+baseline_config_hash = hashlib.sha256(baseline_config).hexdigest()
 ledger_path = Path(f"/var/lib/{unit}/ledger.sqlite")
 dropin = Path(f"/run/systemd/system/{unit}.service.d/profile-fixture.conf")
 def profile_parent(memory):
@@ -422,11 +426,31 @@ if real_seconds:
 
 # Restore the original fixture before the existing Rust-client compatibility check.
 subprocess.run(["systemctl", "stop", unit], check=True)
-ledger_path.rename(ledger_path.with_name("profile-fixture.sqlite"))
-ledger_path.with_name("legacy-fixture.sqlite").rename(ledger_path)
-settings.update(retain_output=False, enable_profiles=False)
-broker_config.write_text(json.dumps(settings))
+# Keep the launcher closed through both durable file changes. Interrupt
+# distinct helper processes after each fsync and resume with the same hashes.
+def ledger_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+legacy_digest = ledger_digest(ledger_path.with_name("legacy-fixture.sqlite"))
+profile_digest = ledger_digest(ledger_path)
+recovery = ["python3", "tests/pilot-ledger-rollback.py", str(ledger_path.parent),
+            legacy_digest, profile_digest]
+subprocess.run(recovery + ["--arm", baseline_config_hash], check=True)
+subprocess.run(["systemctl", "daemon-reload"], check=True)
+for fault, code in (("archive", 73), ("restore", 74)):
+    assert subprocess.run(recovery + ["--fault", fault]).returncode == code
+    assert subprocess.run(["systemctl", "start", unit], capture_output=True).returncode != 0
+subprocess.run(recovery, check=True)
+assert ledger_digest(ledger_path) == legacy_digest
+assert ledger_digest(ledger_path.with_name("profile-fixture.sqlite")) == profile_digest
+print("interrupted rollback: both ledgers verified, broker withheld until recovery passed")
+broker_config.write_bytes(baseline_config)
+with broker_config.open("rb") as stream:
+    import os
+    os.fsync(stream.fileno())
 dropin.unlink()
+subprocess.run(["systemctl", "daemon-reload"], check=True)
+subprocess.run(recovery + ["--release"], check=True)
 subprocess.run(["systemctl", "daemon-reload"], check=True)
 subprocess.run(["systemctl", "start", unit], check=True)
 wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())

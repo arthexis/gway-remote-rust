@@ -1,0 +1,29 @@
+name: Linux pilot recovery reboot
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guest-reboot:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'test/node-pilot-interrupted-ledger-rollback')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring
+      - run: |
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/pilot-rollback-reboot-vm.sh
