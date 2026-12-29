@@ -17,11 +17,12 @@ pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
     project_legacy_request,
 };
+mod schema;
 mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -129,16 +130,16 @@ impl RequestBinding {
         self.profile
     }
 
-    fn storage_profile(&self) -> (Option<u32>, Option<u8>, Option<i64>) {
-        match self.profile {
-            None => (None, None, None),
-            Some(binding) => (
-                Some(binding.runtime_seconds()),
-                Some(binding.version().number()),
-                (binding.version() == ProfileWireVersion::RuntimeAndMemory)
-                    .then(|| binding.memory_bytes().get() as i64),
-            ),
-        }
+    fn storage_profile_id(&self) -> Option<&'static str> {
+        use ProfileWireVersion::{RuntimeAndMemory, RuntimeOnly};
+        use remote_protocol::ExecutionProfile::{Extended, Standard};
+        self.profile
+            .map(|binding| match (binding.profile(), binding.version()) {
+                (Standard, RuntimeOnly) => "standard-v2",
+                (Extended, RuntimeOnly) => "extended-v2",
+                (Standard, RuntimeAndMemory) => "standard-v3",
+                (Extended, RuntimeAndMemory) => "extended-v3",
+            })
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,38 +341,7 @@ impl Ledger {
             .map_err(storage)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(storage)?;
-        tx.execute_batch(
-            "CREATE TABLE ledger_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, writer_path TEXT);
-             CREATE TABLE requests (
-                request_id TEXT PRIMARY KEY NOT NULL,
-                principal TEXT NOT NULL,
-                node TEXT NOT NULL,
-                host_key TEXT NOT NULL,
-                kind TEXT NOT NULL CHECK(kind IN ('ordinary','profiled','deployment')),
-                payload_digest TEXT NOT NULL,
-                state TEXT NOT NULL CHECK(state IN ('reserved','dispatching','dispatched','uncertain',
-                    'expired_before_dispatch','capacity_exhausted','capacity_or_admission',
-                    'succeeded','failed','cancelled','timed_out','unknown')),
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
-                updated_at INTEGER NOT NULL CHECK(updated_at>=created_at),
-                runtime_seconds INTEGER,
-                profile_version INTEGER,
-                memory_max_bytes INTEGER,
-                worker_evidence TEXT NOT NULL CHECK(worker_evidence IN ('none','queued','running',
-                    'historical_terminal','terminal_status','terminal_result','terminal_expired')),
-                cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
-                CHECK(
-                    (kind!='profiled' AND runtime_seconds IS NULL AND profile_version IS NULL AND memory_max_bytes IS NULL)
-                    OR (kind='profiled' AND runtime_seconds IS NOT NULL AND runtime_seconds IN (300,900)
-                        AND profile_version IS NOT NULL AND
-                        ((profile_version=2 AND memory_max_bytes IS NULL)
-                         OR (profile_version=3 AND memory_max_bytes IS NOT NULL
-                             AND ((runtime_seconds=300 AND memory_max_bytes=536870912)
-                               OR (runtime_seconds=900 AND memory_max_bytes=1073741824)))))
-                )
-             ) STRICT;",
-        ).map_err(storage)?;
+        schema::initialize(&tx)?;
         tx.execute(
             "INSERT INTO ledger_identity VALUES (1,?1,?2)",
             params![identity.to_string(), writer_path],
@@ -442,9 +412,9 @@ impl Ledger {
             }
         }
         let owner = &binding.owner;
-        let (runtime, version, memory) = binding.storage_profile();
+        let profile_id = binding.storage_profile_id();
         tx.execute(
-            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,'reserved',?7,?8,?7,?9,?10,?11,'none',0)",
+            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 owner.request_id().to_string(),
                 owner.principal().to_string(),
@@ -454,10 +424,13 @@ impl Ledger {
                 binding.payload_digest.to_string(),
                 now,
                 expires,
-                runtime,
-                version,
-                memory
+                profile_id
             ],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "INSERT INTO request_events VALUES (?1,1,'reserved','none',0,?2,'reservation')",
+            params![owner.request_id().to_string(), now],
         )
         .map_err(storage)?;
         let snapshot = RequestSnapshot {
@@ -645,19 +618,15 @@ impl Ledger {
         {
             return Ok(snapshot);
         }
-        let stamp = snapshot.updated_at.max(now);
-        let changed = tx.execute(
-            "UPDATE requests SET state=?1,worker_evidence=?2,cancel_requested=?3,updated_at=?4 WHERE request_id=?5 AND state=?6",
-            params![next_state.as_storage(), next_evidence.as_storage(), i64::from(cancel), stamp,
-                request_id.to_string(), snapshot.state.as_storage()],
-        ).map_err(storage)?;
-        if changed != 1 {
-            return Err(LedgerError::InvalidTransition);
-        }
-        snapshot.state = next_state;
-        snapshot.worker_evidence = next_evidence;
-        snapshot.cancel_requested = cancel;
-        snapshot.updated_at = stamp;
+        append_event(
+            &tx,
+            &mut snapshot,
+            next_state,
+            next_evidence,
+            cancel,
+            now,
+            EventOrigin::Worker,
+        )?;
         tx.commit().map_err(storage)?;
         Ok(snapshot)
     }
@@ -696,38 +665,7 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>), Ledge
     if app != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(LedgerError::InvalidSchema);
     }
-    validate_table(
-        db,
-        "requests",
-        true,
-        &[
-            ("request_id", "TEXT", 1, 1),
-            ("principal", "TEXT", 1, 0),
-            ("node", "TEXT", 1, 0),
-            ("host_key", "TEXT", 1, 0),
-            ("kind", "TEXT", 1, 0),
-            ("payload_digest", "TEXT", 1, 0),
-            ("state", "TEXT", 1, 0),
-            ("created_at", "INTEGER", 1, 0),
-            ("expires_at", "INTEGER", 1, 0),
-            ("updated_at", "INTEGER", 1, 0),
-            ("runtime_seconds", "INTEGER", 0, 0),
-            ("profile_version", "INTEGER", 0, 0),
-            ("memory_max_bytes", "INTEGER", 0, 0),
-            ("worker_evidence", "TEXT", 1, 0),
-            ("cancel_requested", "INTEGER", 1, 0),
-        ],
-    )?;
-    validate_table(
-        db,
-        "ledger_identity",
-        false,
-        &[
-            ("singleton", "INTEGER", 0, 1),
-            ("id", "TEXT", 1, 0),
-            ("writer_path", "TEXT", 0, 0),
-        ],
-    )?;
+    schema::validate(db)?;
     let mut statement = db
         .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;
@@ -747,62 +685,6 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>), Ledge
         writer_path,
     ))
 }
-fn validate_table(
-    db: &Connection,
-    table: &str,
-    strict: bool,
-    expected: &[(&str, &str, i64, i64)],
-) -> Result<(), LedgerError> {
-    let invalid = |_| LedgerError::InvalidSchema;
-    let shape = db
-        .query_row(
-            "SELECT type,ncol,wr,strict FROM pragma_table_list WHERE schema='main' AND name=?1",
-            [table],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .map_err(invalid)?;
-    if shape.0 != "table"
-        || shape.1 != expected.len() as i64
-        || shape.2 != 0
-        || shape.3 != i64::from(strict)
-    {
-        return Err(LedgerError::InvalidSchema);
-    }
-    let mut stmt = db.prepare(r#"SELECT name,type,"notnull",pk,hidden,dflt_value FROM pragma_table_xinfo(?1,'main') ORDER BY cid"#).map_err(invalid)?;
-    let mut rows = stmt.query([table]).map_err(invalid)?;
-    for &(name, ty, not_null, pk) in expected {
-        let row = rows
-            .next()
-            .map_err(invalid)?
-            .ok_or(LedgerError::InvalidSchema)?;
-        let field_name: String = row.get(0).map_err(invalid)?;
-        let field_type: String = row.get(1).map_err(invalid)?;
-        let field_not_null: i64 = row.get(2).map_err(invalid)?;
-        let field_pk: i64 = row.get(3).map_err(invalid)?;
-        let hidden: i64 = row.get(4).map_err(invalid)?;
-        let default: Option<String> = row.get(5).map_err(invalid)?;
-        if field_name != name
-            || field_type != ty
-            || field_not_null != not_null
-            || field_pk != pk
-            || hidden != 0
-            || default.is_some()
-        {
-            return Err(LedgerError::InvalidSchema);
-        }
-    }
-    if rows.next().map_err(invalid)?.is_some() {
-        return Err(LedgerError::InvalidSchema);
-    }
-    Ok(())
-}
 fn kind_storage(kind: RequestKind) -> &'static str {
     match kind {
         RequestKind::OrdinaryExecution => "ordinary",
@@ -812,7 +694,7 @@ fn kind_storage(kind: RequestKind) -> &'static str {
 }
 fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
     let row = db.query_row(
-        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested FROM requests WHERE request_id=?1",
+        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested FROM request_current WHERE request_id=?1",
         [id.to_string()], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
             row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
@@ -820,7 +702,7 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
             row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?, row.get::<_, Option<i64>>(11)?,
             row.get::<_, String>(12)?, row.get::<_, i64>(13)?,
         )),
-    ).optional().map_err(storage)?;
+    ).optional().map_err(|_| LedgerError::InvalidSchema)?;
     let Some((
         principal,
         node,
@@ -905,31 +787,64 @@ fn require_binding(
         Err(LedgerError::BindingMismatch)
     }
 }
+#[derive(Clone, Copy)]
+enum EventOrigin {
+    Dispatch,
+    Worker,
+}
+impl EventOrigin {
+    fn as_storage(self) -> &'static str {
+        match self {
+            Self::Dispatch => "dispatch",
+            Self::Worker => "worker",
+        }
+    }
+}
+
 fn transition(
     db: &Connection,
     snapshot: &mut RequestSnapshot,
     next: LedgerState,
     now: i64,
 ) -> Result<(), LedgerError> {
+    append_event(
+        db,
+        snapshot,
+        next,
+        snapshot.worker_evidence,
+        snapshot.cancel_requested,
+        now,
+        EventOrigin::Dispatch,
+    )
+}
+fn append_event(
+    db: &Connection,
+    snapshot: &mut RequestSnapshot,
+    next: LedgerState,
+    worker_evidence: WorkerEvidence,
+    cancel_requested: bool,
+    now: i64,
+    origin: EventOrigin,
+) -> Result<(), LedgerError> {
     let stamp = snapshot.updated_at.max(now);
-    let changed = db
-        .execute(
-            "UPDATE requests SET state=?1,updated_at=?2 WHERE request_id=?3 AND state=?4",
-            params![
-                next.as_storage(),
-                stamp,
-                snapshot.binding.owner.request_id().to_string(),
-                snapshot.state.as_storage()
-            ],
-        )
-        .map_err(storage)?;
+    let changed=db.execute(
+        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin)
+         SELECT request_id,event_no+1,?1,?2,?3,?4,?5 FROM request_current
+         WHERE request_id=?6 AND state=?7 AND worker_evidence=?8 AND cancel_requested=?9 AND updated_at=?10",
+        params![next.as_storage(),worker_evidence.as_storage(),i64::from(cancel_requested),stamp,origin.as_storage(),
+            snapshot.binding.owner.request_id().to_string(),snapshot.state.as_storage(),snapshot.worker_evidence.as_storage(),
+            i64::from(snapshot.cancel_requested),snapshot.updated_at],
+    ).map_err(storage)?;
     if changed != 1 {
         return Err(LedgerError::InvalidTransition);
     }
     snapshot.state = next;
+    snapshot.worker_evidence = worker_evidence;
+    snapshot.cancel_requested = cancel_requested;
     snapshot.updated_at = stamp;
     Ok(())
 }
+
 fn protected_parent(path: &Path) -> Result<(), LedgerError> {
     if !path.is_absolute() {
         return Err(LedgerError::Storage);
@@ -971,6 +886,10 @@ fn open_file(path: &Path) -> Result<Connection, LedgerError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let db = Connection::open_with_flags(path, flags).map_err(storage)?;
     db.busy_timeout(Duration::from_secs(3)).map_err(storage)?;
+    db.pragma_update(None, "foreign_keys", true)
+        .map_err(storage)?;
+    db.pragma_update(None, "recursive_triggers", true)
+        .map_err(storage)?;
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(storage)?;
     db.pragma_update(None, "trusted_schema", false)

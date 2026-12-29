@@ -156,6 +156,19 @@ fn create_reopen_and_duplicate_create_keep_identity_and_contents() {
     assert_ne!(identity(&path), identity(&second));
 }
 
+// Restore the exact DDL so tests isolate malformed data from schema tampering.
+fn corrupt_fixture(db: &Connection, trigger: &str, sql: &str) {
+    let ddl: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+            [trigger],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute_batch(&format!("DROP TRIGGER {trigger}; {sql}; {ddl};"))
+        .unwrap();
+}
+
 #[test]
 fn rejects_foreign_version_and_identity_without_overwriting_data() {
     let scratch = Scratch::new();
@@ -169,7 +182,17 @@ fn rejects_foreign_version_and_identity_without_overwriting_data() {
         "UPDATE ledger_identity SET id='SYNTHETIC_LEDGER_PLAINTEXT_8fbc2a'",
     ] {
         fs::write(&path, &original).unwrap();
-        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        let db = Connection::open(&path).unwrap();
+        match sql {
+            sql if sql.starts_with("DELETE") => {
+                corrupt_fixture(&db, "ledger_identity_no_delete", sql)
+            }
+            sql if sql.starts_with("UPDATE") => {
+                corrupt_fixture(&db, "ledger_identity_no_update", sql)
+            }
+            sql => db.execute_batch(sql).unwrap(),
+        }
+        drop(db);
         let bytes = fs::read(&path).unwrap();
         let error = Ledger::open_existing(&path).err().unwrap();
         assert_eq!(error, LedgerError::InvalidSchema);
@@ -471,13 +494,16 @@ fn malformed_persisted_binding_fails_closed_without_exposing_row_contents() {
     let mut ledger = Ledger::create_new(&path).unwrap();
     reserve(&mut ledger, &binding);
     drop(ledger);
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE requests SET payload_digest = ?1 WHERE request_id = ?2",
-            [PLAINTEXT, &id(&binding).to_string()],
-        )
-        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    corrupt_fixture(
+        &db,
+        "requests_no_update",
+        &format!(
+            "UPDATE requests SET payload_digest='{PLAINTEXT}' WHERE request_id='{}'",
+            id(&binding)
+        ),
+    );
+    drop(db);
 
     let mut reopened = Ledger::open_existing(&path).unwrap();
     let bytes = fs::read(&path).unwrap();
@@ -520,27 +546,21 @@ fn opening_requires_requests_with_a_primary_key_even_with_valid_markers_and_iden
         drop(ledger);
 
         let db = Connection::open(&path).unwrap();
-        if leave_nonunique_table {
-            let ddl: String = db
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='requests'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let nonunique_ddl = ddl.replacen("request_id TEXT PRIMARY KEY", "request_id TEXT", 1);
-            assert_ne!(nonunique_ddl, ddl);
-            db.execute_batch("ALTER TABLE requests RENAME TO original_requests;")
-                .unwrap();
-            db.execute_batch(&nonunique_ddl).unwrap();
-            db.execute_batch(
-                "INSERT INTO requests SELECT * FROM original_requests;
-                 INSERT INTO requests SELECT * FROM original_requests;
-                 DROP TABLE original_requests;",
+        let ddl: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='requests'",
+                [],
+                |row| row.get(0),
             )
             .unwrap();
-        } else {
-            db.execute_batch("DROP TABLE requests;").unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE requests;")
+            .unwrap();
+        if leave_nonunique_table {
+            let nonunique = ddl
+                .replacen("request_id TEXT PRIMARY KEY", "request_id TEXT", 1)
+                .replacen("STRICT, WITHOUT ROWID", "STRICT", 1);
+            assert_ne!(nonunique, ddl);
+            db.execute_batch(&nonunique).unwrap();
         }
         drop(db);
 
@@ -563,10 +583,11 @@ fn opening_requires_exactly_one_valid_identity_row() {
         let scratch = Scratch::new();
         let path = scratch.ledger();
         drop(Ledger::create_new(&path).unwrap());
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(&format!("PRAGMA ignore_check_constraints=ON; {sql}"))
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA ignore_check_constraints=ON;")
             .unwrap();
+        corrupt_fixture(&db, "ledger_identity_no_update", sql);
+        drop(db);
 
         let original = fs::read(&path).unwrap();
         assert_eq!(
@@ -675,7 +696,7 @@ fn python_execution_digests_and_profiles_survive_reopen() {
         assert_eq!(read_back, snapshot);
         let stored: (Option<i64>, Option<i64>, Option<i64>) = observer
             .query_row(
-                "SELECT runtime_seconds,profile_version,memory_max_bytes FROM requests WHERE request_id=?1",
+                "SELECT runtime_seconds,profile_version,memory_max_bytes FROM request_current WHERE request_id=?1",
                 [id(&binding).to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -764,44 +785,63 @@ fn a_changed_profile_or_budget_conflicts_even_when_trusted_digest_is_unchanged()
 #[test]
 fn malformed_stored_profiles_fail_closed() {
     let cases = [
-        (PROFILED, "runtime_seconds=NULL"),
-        (PROFILED, "runtime_seconds=NULL,profile_version=NULL"),
-        (PROFILED, "profile_version=1"),
-        (PROFILED, "profile_version=3"),
-        (PROFILED, "profile_version=3,memory_max_bytes=-1"),
-        (PROFILED, "profile_version=3,memory_max_bytes=1073741824"),
-        (PROFILED, "memory_max_bytes=134217728"),
-        (ORDINARY, "runtime_seconds=300,profile_version=2"),
-        (DEPLOYMENT, "runtime_seconds=300,profile_version=2"),
+        (
+            PROFILED,
+            "requests_no_update",
+            "UPDATE requests SET profile_id=NULL",
+        ),
+        (
+            PROFILED,
+            "requests_no_update",
+            "UPDATE requests SET profile_id='missing-profile'",
+        ),
+        (
+            ORDINARY,
+            "requests_no_update",
+            "UPDATE requests SET profile_id='standard-v2'",
+        ),
+        (
+            DEPLOYMENT,
+            "requests_no_update",
+            "UPDATE requests SET profile_id='standard-v3'",
+        ),
+        (
+            PROFILED,
+            "profile_definitions_no_update",
+            "UPDATE profile_definitions SET wire_version=1 WHERE profile_id='standard-v2'",
+        ),
+        (
+            PROFILED,
+            "profile_definitions_no_update",
+            "UPDATE profile_definitions SET wire_memory_bytes=134217728 WHERE profile_id='standard-v2'",
+        ),
+        (
+            PROFILED,
+            "profile_definitions_no_update",
+            "UPDATE profile_definitions SET runtime_seconds=60 WHERE profile_id='standard-v2'",
+        ),
     ];
-    for (kind, assignment) in cases {
+    for (kind, trigger, sql) in cases {
         let scratch = Scratch::new();
         let path = scratch.ledger();
-        let binding = fixture_binding(1, kind);
         let mut ledger = Ledger::create_new(&path).unwrap();
-        reserve(&mut ledger, &binding);
+        reserve(&mut ledger, &fixture_binding(1, kind));
         drop(ledger);
 
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(&format!(
-                "PRAGMA ignore_check_constraints=ON; UPDATE requests SET {assignment};"
-            ))
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;")
             .unwrap();
+        corrupt_fixture(&db, trigger, sql);
+        drop(db);
         let original = fs::read(&path).unwrap();
-        let mut reopened = Ledger::open_existing(&path).unwrap();
-        assert_eq!(
-            reopened.get(id(&binding)),
-            Err(LedgerError::InvalidSchema),
-            "{assignment}"
-        );
-        assert!(
-            matches!(
-                reopened.claim(&binding, 150),
-                Err(LedgerError::InvalidSchema)
+        match Ledger::open_existing(&path) {
+            Err(error) => assert_eq!(error, LedgerError::InvalidSchema, "{sql}"),
+            Ok(reopened) => assert_eq!(
+                reopened.get(id(&fixture_binding(1, kind))),
+                Err(LedgerError::InvalidSchema),
+                "{sql}"
             ),
-            "{assignment}"
-        );
+        }
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 }
@@ -828,3 +868,6 @@ mod worker_reconciliation;
 
 #[path = "support/writer_lifecycle.rs"]
 mod writer_lifecycle;
+
+#[path = "support/append_only_schema.rs"]
+mod append_only_schema;

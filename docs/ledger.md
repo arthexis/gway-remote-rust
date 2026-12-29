@@ -197,3 +197,20 @@ is persisted. The unshipped Rust schema 4 is not silently upgraded.
 Actual read-only corpus joins, staging all validated rows, export and
 rollback checks remain follow-up work. A failure must prevent cutover,
 not cause a replacement ledger with missing IDs.
+
+## Relational ledger revision (schema 6, unshipped)
+
+See [data-model.md](data-model.md) for the current model and [schema.sql](../crates/remote-ledger/src/schema.sql)
+for the exact DDL. This revision supersedes the earlier mutable-row storage:
+immutable `requests`, typed reference tables and profile definitions, FK
+constraints, append-only `request_events`, and nonmaterialized views
+`request_current` and `request_history`. Normal state changes insert only
+one event, duplicates do not append; no status table is updated. Existing
+Rust APIs and claim/receipt guarantees remain. Startup checks exact schema,
+reference data, FKs and initial/contiguous events; no automatic upgrade from
+the previous unshipped schema.
+
+Operator review also requested private exact command persistence as well as
+the digest. That will be implemented next, not in schema 6. The earlier
+digest-only descriptions are historical, and the future payload must remain
+outside public projections, logs, CI and default responses.

@@ -1,0 +1,195 @@
+# GWay Remote Rust: database model
+
+Status: schema 6 implementation, unshipped, after operator review on 2026-12-28 (CST).
+This file will be updated in the same PR as each physical schema change. The
+DDL in the ledger crate, its schema version, and conformance tests are
+authoritative. Proposed entities are marked as such.
+
+## Decisions
+
+- Keep a normalized, append-only request/observation ledger rather than
+  mutating a request row every time its state changes.
+- Store stable reference codes and versioned parameter definitions in tables,
+  with foreign keys enabled on every connection. A different protocol/budget
+  definition gets a new key, never a retroactive change to a referenced row.
+- One canonical current-state nonmaterialized view over immutable request
+  metadata and the latest effective events. No second status table, cache or
+  approval system. Duplicate polls leave zero rows and journal bytes changed.
+- Retain the exact authorized shell command (or canonical deployment payload)
+  in a private one-to-one payload record in addition to the SHA-256 binding.
+  Keep payload out of public views, receipt/debug/error output, ordinary logs,
+  telemetry, CI, and public export. Access requires the same authenticated
+  owner/route check as follow-ups, not a second grant. Never persist OAuth
+  headers, credentials from the authorization exchange, stdout or stderr as
+  part of the command. Explicit command text may itself contain sensitive data:
+  use private owner-only storage, bounded retention policy to be designed,
+  skip plaintext in public diagnostics, and prefer secret references when
+  authoring commands.
+- No FK across live external identity catalogs or provider databases. Verify
+  actual current owner and attested endpoint using the existing trusted
+  authority and transport. FKs within this owned database strengthen
+  consistency without introducing copied permissions.
+
+## Implemented physical model (schema 6; not deployed)
+
+- `ledger_identity(singleton PK, id, writer_path)`: one per file. Serving
+  path immutable. Explicit offline migration/rebind only; no second
+  administrator grant.
+- `request_kinds(code PK)`: ordinary, profiled, deployment. Stable protocol
+  identifiers, not configurable per-operation permissions.
+- `request_states(code PK)`: known durable state codes. State graph remains
+  typed Rust. Semantics are not editable by operators at runtime.
+- `worker_evidence_kinds(code PK, rank UNIQUE)`: none, queued, running,
+  historical_terminal, terminal_status, terminal_result, terminal_expired.
+  Version/compatibility rules prevent changed historic meaning.
+- `event_origins(code PK)`: reservation, dispatch, worker, legacy_import.
+- `profile_definitions(profile_id PK, profile, wire_version,
+  runtime_seconds, wire_memory_bytes, effective_memory_bytes)`: immutable
+  profile definitions keyed to exact negotiated values. v2 has NULL wire
+  memory and retains effective legacy 128 MiB; v3 standard 512 MiB and
+  extended 1 GiB. Future budget revisions add rows. A UNIQUE exact contract
+  and Rust validation prevent numeric drift and unknown profiles.
+- `requests(request_id PK, principal, node, host_key, kind FK,
+  payload_digest, created_at, expires_at, profile_id FK nullable)`: immutable
+  owner/binding. Exactly profiled requests have a profile reference. Null is
+  deliberate for ordinary/deployment, rather than an invented default.
+- `request_events(request_id FK, event_no, state FK, worker_evidence FK,
+  cancel_requested, observed_at, origin FK, PRIMARY KEY(request_id,event_no))`:
+  append a complete state/evidence observation only when it changes. First
+  event is reservation or explicit imported snapshot: historical source
+  provenance recorded, no fabricated history. Event numbers are local to
+  request. Ordering by event_no rather than clock handles skew. Record the
+  observation instant in UTC microseconds, nondecreasing from prior state.
+  Rust uses one BEGIN IMMEDIATE transaction to validate current state and insert
+  next event; only the winner of Reserved -> Dispatching can send. Duplicate,
+  stale, or conflicting evidence cannot grow the log. Terminal is immutable
+  except for monotonic evidence upgrades.
+- `request_current`: ordinary SQL view, exposing binding and latest state,
+  timestamps, profile definition and evidence. Does not include payload.
+  Latest row by indexed `(request_id,event_no)`; no materialized view or
+  separate current-state update. Enforce append-only at SQL boundary with
+  constraints/triggers and WITHOUT ROWID tables, and strict startup schema validation. Missing initial
+  event, malformed constants, corrupt relationship, unexpected schema or
+  skipped event sequence fail closed rather than appear as absence.
+- `request_history` is a second ordinary SQL view over all events and
+  their owner binding, omitting command by default. A dedicated authorized lookup can show
+  exact payload when requested.
+
+
+## Next physical increment: private payload (proposed, not implemented)
+
+- `request_payloads(request_id PK/FK, payload TEXT)`: exact full verified
+  payload. The core must not create a serving request without an appropriate
+  payload. Migration imports only validated private historical text; no
+  reconstitution of absent text. Defer if unavailable. Query authorization
+  and safe diagnostic transport explicit; no default dump.
+
+## Data lifetime and security
+
+Working DB starts private and local to each serving installation. The live
+schema is versioned and secret-bearing command records are not public
+artifacts. Source archives and staging migration evidence remain protected.
+Keep request IDs and digests for replay prevention even if a later approved
+retention policy makes old full payloads unavailable. Append-only applies to
+normal lifecycle writes; any future compaction/archive/retention procedure
+must be explicit, preserve durable receipt/identity evidence, and be tested.
+Do not silently drop data to fit capacity. Report full, reject new IDs while
+allowing necessary reconciliation. No new external authorization.
+
+## Next engineering increments
+
+1. Completed R3c.2a pure legacy projection, including timestamp precision
+   validation (no store mutation).
+2. Implemented in this increment normalized reference tables, immutable requests, append-only
+   request events and current view; use FK checks and exact schema contract.
+   Regression: ID collision, orphan event, duplicate polls no writes,
+   concurrent claims, corrupt state, terminal and cancellation evidence,
+   profile reference stability, view reads and index plan.
+3. Add exact private command storage, owner-checked point lookup, and
+   versioned deployment payload contract. Verify command digest, privacy
+   redaction, match/no replay, optional private export only. No leaking
+   commands into public GitHub, config, fixtures or diagnostics.
+4. Adapt read-only Python corpus joins and staged import/export to the revised
+   model. Map historic terminal evidence without fabricating a trail; reconcile
+   unresolved records and retain old outputs/receipts separately. Test
+   synthetic migration and rollback, never deploy an unverified empty ledger.
+5. Keep this document and generated schema/diagram current; issue revised PDF
+   after the implementation and CI are complete, with exact merged revision.
+
+## Future node runtime identity (R6/R7; operator question 18:43 CST)
+
+The gateway request ID is the durable correlation key, not a process ID. The
+node owns a local worker execution record and immutable lifecycle events. On
+Linux record request ID, observed PID + boot ID + start-time ticks (and PID
+namespace identity when relevant); hold pidfd in memory while available, or
+persist a uniquely named systemd unit and invocation ID/cgroup when managed by
+systemd. Poll/cancel only after matching the same OS process identity. Windows
+holds a process handle / Job Object while live and records PID + exact creation
+time and boot/session identity for revalidation; handle values are never
+persisted as reusable authority. After restart, distinguish verified active,
+verified terminal, and uncertain/missing receipt; absence is not proof of
+nonexecution and never permits duplicate dispatch. Watchtower stores correlated
+worker evidence, not a remotely actionable bare PID. Actual platform-specific
+API verification and retention belong to R6/R7.
+
+## Schema integrity and performance
+
+DDL authority: [schema.sql](../crates/remote-ledger/src/schema.sql). The
+reference seed values are immutable for the schema version; a deliberate
+future schema migration adds new definitions without overwriting historic
+ones. On open, compare the SQLite object contract and all reference rows
+against a disposable in-memory instance of the same DDL. Enable foreign
+keys on every connection; check references, initial events and contiguous
+sequence once at opening. Regular reads do not repeat that full scan. The
+two views are nonmaterialized. Append triggers prohibit update/delete,
+conflicting replacement and out-of-order/contradictory observation shape.
+The typed Rust graph remains the source of transition/correlation law;
+triggers provide only storage invariants. No extra application-level
+authorization. Raw SQL is not an interface to execute commands.
+
+Schema 5 (unshipped) remains incompatible and is refused on open. Schema 6
+has no in-place upgrader; the later offline migrator creates a fresh staged
+store. The pending exact command storage and all R6/R7 runtime entities are
+not implemented by this PR. Update this file with each subsequent physical
+model change.
+
+## Exit evidence and low-write journal (planned; operator review 18:45 CST)
+
+Terminal worker observations should store the actually observed return code
+with the terminal request event, using a typed exit-status variant rather
+than inferring it from success/failure. Preserve Linux normal exit code
+vs signal termination, Windows unsigned process exit code, timeout/cancel
+reason separately, and unknown when historical/transport evidence did not
+contain an observed code. PID/boot/start identity belongs to the node.
+Matching duplicate observations should not append or overwrite exit evidence;
+contradictory terminal codes must fail correlation.
+
+Distinguish durable lifecycle evidence from application logging:
+
+- Lifecycle ledger: essential claims, actual state changes, terminal status,
+  exit evidence, and correlated receipts are durable. Loss of these after
+  restart would make ambiguous mutation replay unsafe.
+- Diagnostic journal: normal/debug/information messages use a bounded
+  in-memory ring by default. Read-only diagnostics may show the recent
+  buffer when authorized; restart loses routine messages by design.
+- Persistent errors: bounded, structured error records only (timestamp,
+  request ID when applicable, component/phase, typed error code, severity,
+  sanitized actionable diagnostic). Coalesce repeated identical errors and
+  rate-limit sustained faults; retain real transitions and first/last
+  observations without rewriting counters on every occurrence. Define
+  retention and byte budgets; no unbounded app log growth, full command,
+  authorization token, private output, routine health probes or no-op polls.
+- Keep node diagnostics local; forward correlated error evidence to
+  Watchtower only as needed rather than duplicate every log. Linux
+  integration may use a service-local volatile journald namespace or a
+  memory ring, with deliberate separate persistent error routing. Do not
+  alter global journald policy or turn ordinary stdout into disk writes.
+  Windows equivalent uses an in-process ring and controlled durable error
+  sink. Verify restarts, unexpected process loss, journal retention and
+  measured bytes written on the lab node before production.
+  
+Actual exit-code persistence and the OS-specific error journal are separate
+follow-up implementation increments; the schema 6 state/event split is
+their foundation.
+
+Schema review correction: all physical tables are STRICT, WITHOUT ROWID to prevent replacement through hidden physical row identifiers. On open, verify initial event origin/state, chronology, contiguous sequence, nondecreasing evidence and cancellation, and no terminal state change or identical duplicate event. Corrupt restored data must fail closed even when the exact schema objects are present.
