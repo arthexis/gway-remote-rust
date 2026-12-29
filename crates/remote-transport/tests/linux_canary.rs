@@ -910,3 +910,95 @@ fn delegated_tree_output_pressure_keeps_terminal_exit_evidence() {
     assert_eq!(row.legacy_exit_code(), Some(17));
     fs::remove_dir(group_path(&root, fixture.id)).unwrap();
 }
+
+#[test]
+fn delegated_tree_disabling_capture_still_reaps_old_output_on_reopen() {
+    use remote_auth::{RequestKind, RequestOwner};
+    use remote_ledger::{ClaimOutcome, RequestBinding};
+    use remote_runtime::linux::Cancel;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let Some(root) = tree_fixture() else { return };
+    let fixture = Fixture::new();
+    let portal = CgroupRoot::open(&root).unwrap();
+    let principal = "000000000000000000000001".parse().unwrap();
+    let mut writer = fixture.writer();
+    let binding = RequestBinding::execution(
+        RequestOwner::from_trusted_ledger(
+            fixture.id,
+            principal,
+            fixture.endpoint.node().clone(),
+            fixture.endpoint.host_key(),
+            RequestKind::OrdinaryExecution,
+        ),
+        &ShellCommand::new("synthetic".into()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_micros(),
+    )
+    .unwrap();
+    let past = now - 301_000_000;
+    let ClaimOutcome::Claimed(claim) = writer
+        .reserve_and_claim(&binding, past, now + 10_000_000)
+        .unwrap()
+    else {
+        panic!("fresh synthetic claim");
+    };
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "printf prior-capture; exit 17"]);
+    writer
+        .launch_linux_tree_retained(claim, &portal, &command, (65534, 65534), past)
+        .unwrap()
+        .wait(
+            Instant::now() + Duration::from_secs(3),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap()
+        .persist_retained(&mut writer, past)
+        .unwrap();
+    assert!(matches!(
+        writer.retained_linux_result(&binding, LegacyCursor::new(0).unwrap(), past).unwrap(),
+        Some(ResultObservation::Terminal { output, .. }) if output.stdout() == "prior-capture"
+    ));
+    drop(writer);
+
+    let mut backend = LinuxCanaryBackend::new_contained(
+        fixture.reopened(),
+        fixture.endpoint.clone(),
+        principal,
+        portal,
+        (65534, 65534),
+        |_: &LegacyRequest| panic!("must not replay"),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.result(&mut backend),
+        NodeObservation::Result(ResultObservation::Expired {
+            state: TerminalState::Failed
+        })
+    );
+    drop(backend);
+    let mut writer = fixture.reopened();
+    let receipt = writer.get(fixture.id).unwrap().unwrap();
+    assert_eq!(receipt.legacy_exit_code(), Some(17));
+    assert_eq!(
+        writer
+            .retained_linux_result(&binding, LegacyCursor::new(0).unwrap(), past)
+            .unwrap(),
+        Some(ResultObservation::Expired {
+            state: TerminalState::Failed
+        })
+    );
+    assert!(
+        !fs::read(fixture.path())
+            .unwrap()
+            .windows(b"prior-capture".len())
+            .any(|w| w == b"prior-capture")
+    );
+    fs::remove_dir(group_path(&root, fixture.id)).unwrap();
+}

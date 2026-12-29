@@ -298,7 +298,7 @@ Schema 11 stores at most 32 retained results. The byte admission
 ceiling still covers private output and reserves the existing margin for
 follow-up evidence. Results expire after five minutes. Startup, new
 completions, reads at expiry and an idle broker check perform bounded
-cleanup. The expiry event
+cleanup even after the installation disables new capture. The expiry event
 and deletion are atomic. Expiry preserves the receipt state and native
 evidence, and hides exit and output bytes in the legacy result. SQLite
 secure deletion clears freed content in the active database. Protect

@@ -139,7 +139,10 @@ where
         if account.0 == 0 || account.1 == 0 {
             return Err(Runtime);
         }
-        if retain_output {
+        if retain_output && !writer.supports_linux_output() {
+            return Err(Ledger(LedgerError::InvalidSchema));
+        }
+        if writer.supports_linux_output() {
             writer.expire_linux_output(utc_now()?).map_err(Ledger)?;
         }
         let slot = writer.linux_tree_slot(&root).map_err(Ledger)?;
@@ -186,11 +189,11 @@ where
     }
 
     pub fn reap_expired_output(&self) -> Result<(), DurableExecutionError> {
-        if self.mode.retains_output() {
-            let mut state = self
-                .shared
-                .lock()
-                .map_err(|_| DurableExecutionError::Runtime)?;
+        let mut state = self
+            .shared
+            .lock()
+            .map_err(|_| DurableExecutionError::Runtime)?;
+        if state.writer.supports_linux_output() {
             state
                 .writer
                 .expire_linux_output(utc_now()?)
@@ -409,7 +412,7 @@ where
         ) {
             return Ok(running());
         }
-        if self.mode.retains_output()
+        if state.writer.supports_linux_output()
             && let Some(cursor) = cursor
             && let Some(result) = state
                 .writer

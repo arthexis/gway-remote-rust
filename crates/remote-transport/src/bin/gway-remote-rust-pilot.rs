@@ -164,22 +164,20 @@ mod linux {
         fs::set_permissions(socket, fs::Permissions::from_mode(0o660))
             .map_err(|_| Stage::Socket)?;
         loop {
-            if config.retain_output {
-                // Retention expiry is also implemented by the authorized
-                // read path. Cleanup here bounds idle storage lifetime.
-                let _ = backend.reap_expired_output();
-                let mut fds = [PollFd::new(&listener, PollFlags::IN)];
-                match poll(
-                    &mut fds,
-                    Some(&Timespec {
-                        tv_sec: 30,
-                        tv_nsec: 0,
-                    }),
-                ) {
-                    Ok(0) | Err(rustix::io::Errno::INTR) => continue,
-                    Ok(_) => {}
-                    Err(_) => return Err(Stage::Socket),
-                }
+            // Cleanup applies to previously retained bytes even when the
+            // installation has since disabled capture.
+            let _ = backend.reap_expired_output();
+            let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+            match poll(
+                &mut fds,
+                Some(&Timespec {
+                    tv_sec: 30,
+                    tv_nsec: 0,
+                }),
+            ) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(_) => return Err(Stage::Socket),
             }
             match listener.accept() {
                 Ok((stream, _)) => {
