@@ -111,7 +111,12 @@ else:
 PY
 ledger=/var/lib/$app/ledger.sqlite
 before=$(sha256sum "$ledger")
-invoke --rollback
+if ! invoke --rollback; then
+    namei -l "$control/transaction.json" "/usr/share/$app/active.json" \
+        "/usr/libexec/$app" "/etc/systemd/system/$app.service" \
+        "/etc/systemd/system/$app-ssh.service" || true
+    exit 1
+fi
 test ! -e "$control/transaction.json"
 test ! -e "/usr/share/$app/active.json"
 test ! -e "/usr/libexec/$app"
