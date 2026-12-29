@@ -147,6 +147,7 @@ impl GatewayStartReceipt {
     }
 
     pub fn decode_for(args: &GatewayExecArgs, raw: &[u8]) -> Result<Self, ProtocolError> {
+        args.require_legacy_compatible()?;
         let mut fields = decode_object(raw, MAX_LEGACY_REPLY_BYTES)?;
         correlate(&mut fields, args.node(), args.request_id())?;
         let status = take_text(&mut fields, "status")?;

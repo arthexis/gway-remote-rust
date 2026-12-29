@@ -1,6 +1,6 @@
 # GWay Remote Rust: database model
 
-Status: schema 6 implementation, unshipped, after operator review on 2026-12-28 (CST).
+Status: schema 7 implementation, unshipped, after operator review on 2026-12-28 (CST).
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -30,7 +30,7 @@ authoritative. Proposed entities are marked as such.
   authority and transport. FKs within this owned database strengthen
   consistency without introducing copied permissions.
 
-## Implemented physical model (schema 6; not deployed)
+## Implemented physical model (schema 7; not deployed)
 
 - `ledger_identity(singleton PK, id, writer_path)`: one per file. Serving
   path immutable. Explicit offline migration/rebind only; no second
@@ -50,7 +50,7 @@ authoritative. Proposed entities are marked as such.
   extended 1 GiB. Future budget revisions add rows. A UNIQUE exact contract
   and Rust validation prevent numeric drift and unknown profiles.
 - `requests(request_id PK, principal, node, host_key, kind FK,
-  payload_digest, created_at, expires_at, profile_id FK nullable)`: immutable
+  payload_digest, created_at, expires_at, profile_id FK nullable, become_requested)`: immutable
   owner/binding. Exactly profiled requests have a profile reference. Null is
   deliberate for ordinary/deployment, rather than an invented default.
 - `request_events(request_id FK, event_no, state FK, worker_evidence FK,
@@ -76,13 +76,14 @@ authoritative. Proposed entities are marked as such.
   exact payload when requested.
 
 
-## Next physical increment: private payload (proposed, not implemented)
+## Implemented private payload (schema 7; not deployed)
 
 - `request_payloads(request_id PK/FK, payload TEXT)`: exact full verified
   payload. The core must not create a serving request without an appropriate
   payload. Migration imports only validated private historical text; no
-  reconstitution of absent text. Defer if unavailable. Query authorization
-  and safe diagnostic transport explicit; no default dump.
+  reconstitution of absent text. Defer if unavailable. Explicit private diagnostic lookup checks authenticated current owner, node,
+  key and family; verifies exact command digest. Never select this table in
+  routine state views, logs, or automatic exports.
 
 ## Data lifetime and security
 
@@ -149,8 +150,8 @@ authorization. Raw SQL is not an interface to execute commands.
 
 Schema 5 (unshipped) remains incompatible and is refused on open. Schema 6
 has no in-place upgrader; the later offline migrator creates a fresh staged
-store. The pending exact command storage and all R6/R7 runtime entities are
-not implemented by this PR. Update this file with each subsequent physical
+store. Exact command storage is now implemented in schema 7; actual source
+database import and all R6/R7 runtime entities remain pending. Update this file with each subsequent physical
 model change.
 
 ## Exit evidence and low-write journal (planned; operator review 18:45 CST)
@@ -193,3 +194,37 @@ follow-up implementation increments; the schema 6 state/event split is
 their foundation.
 
 Schema review correction: all physical tables are STRICT, WITHOUT ROWID to prevent replacement through hidden physical row identifiers. On open, verify initial event origin/state, chronology, contiguous sequence, nondecreasing evidence and cancellation, and no terminal state change or identical duplicate event. Corrupt restored data must fail closed even when the exact schema objects are present.
+
+## Optional `node_exec.become` (schema 7; operator request 18:57 CST)
+
+The public request accepts a strictly boolean optional `become`, default
+false. The Rust getter is `become_requested()` (become is a reserved Rust
+keyword). Preserve historical false/default digest compatibility. True
+appends the typed, versioned JSON element `["gway-elevation-v1",true]`
+to the exact legacy binding tuple before SHA-256; the same command and
+same ID with a changed elevation flag is a binding mismatch.
+The request row stores immutable `become_requested`. Historical commands
+containing literal sudo remain exact old commands; false means no explicit
+typed elevation request, not that the script cannot have side effects.
+
+No new user authorization, scope, sudoer exception, or credential.
+For an already enrolled managed node the authenticated current execution
+account must have the existing OS elevation capability. Linux runtime
+will invoke sudo noninteractively via structured process arguments (or
+existing supported equivalent), with root as normal target, never build
+a shell-prefixed command or send a password. Restricted relays and
+provider-only nodes do not gain generic elevated execution. Windows
+requires legitimate existing equivalent; unsupported or denied elevation
+fails without running at a different privilege. Record effective identity
+and typed failure/exit outcome only after actual evidence.
+
+The existing Python wire has no typed flag/effective-enrollment evidence.
+The legacy codec explicitly rejects true; no fallback or reinterpretation
+as literal sudo. This increment decodes, validates and durably binds intent
+but intentionally refuses an elevated dispatch claim until R4/R6 implement
+negotiated wire/effective execution evidence. Continue serving false/default
+via the legacy-compatible digest. The new payload table is STRICT WITHOUT ROWID,
+immutable, bounded (4 KiB UTF-8), FK-linked one-to-one and required at reservation
+and reopen. Raw text appears neither in binding equality nor Debug/receipts/
+views. A digest-only binding cannot reserve a new ID. Before a claim or
+explicit private diagnostic lookup, recompute the exact payload hash.

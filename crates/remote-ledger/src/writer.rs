@@ -45,6 +45,14 @@ impl WriterSession {
         self.ledger.get(id)
     }
 
+    pub fn private_payload(
+        &mut self,
+        call: &AuthenticatedNodeCall,
+        id: RequestId,
+    ) -> Result<PrivateRequestPayload, LedgerError> {
+        self.ledger.private_payload(call, id)
+    }
+
     pub fn reserve(
         &mut self,
         binding: &RequestBinding,

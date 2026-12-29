@@ -97,6 +97,7 @@ pub struct GatewayExecArgs {
     command: ShellCommand,
     wait: WaitSeconds,
     budget: BudgetRequest,
+    become_requested: bool,
 }
 impl GatewayExecArgs {
     pub fn node(&self) -> &NodeId {
@@ -114,6 +115,20 @@ impl GatewayExecArgs {
     pub const fn budget(&self) -> BudgetRequest {
         self.budget
     }
+    /// Request OS privilege elevation by the authorized installation account.
+    /// Not a new authentication grant and not proof that elevation succeeded.
+    pub const fn become_requested(&self) -> bool {
+        self.become_requested
+    }
+    /// Existing Python internal wire has no typed elevation request or receipt.
+    /// Never encode it as a shell prefix or silently downgrade it.
+    pub fn require_legacy_compatible(&self) -> Result<(), ProtocolError> {
+        if self.become_requested {
+            Err(ProtocolError::UnsupportedElevation)
+        } else {
+            Ok(())
+        }
+    }
     /// Negotiated or automatic profile execution uses asynchronous receipts.
     pub const fn effective_inline_wait(&self) -> WaitSeconds {
         match self.budget {
@@ -125,11 +140,12 @@ impl GatewayExecArgs {
     pub fn decode(raw: &[u8]) -> Result<Self, ProtocolError> {
         let fields = decode_object(raw, LEGACY_MAX_REQUEST_BYTES)?;
         const REQUIRED: [&str; 3] = ["node", "request_id", "command"];
-        const OPTIONAL: [&str; 4] = [
+        const OPTIONAL: [&str; 5] = [
             "wait_seconds",
             "profile",
             "min_runtime_seconds",
             "min_memory_mib",
+            "become",
         ];
         if REQUIRED.iter().any(|k| !fields.contains_key(*k))
             || fields
@@ -164,12 +180,17 @@ impl GatewayExecArgs {
             )?,
         };
         let budget = parse_budget(&fields)?;
+        let become_requested = match fields.get("become") {
+            None => false,
+            Some(v) => v.as_bool().ok_or(ProtocolError::InvalidBecome)?,
+        };
         Ok(Self {
             node,
             request_id,
             command,
             wait,
             budget,
+            become_requested,
         })
     }
 }

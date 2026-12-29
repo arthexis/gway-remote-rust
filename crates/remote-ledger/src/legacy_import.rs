@@ -126,7 +126,7 @@ fn profile(
         .map_err(|_| LegacyProjectionError::InvalidProfile)
 }
 
-fn deployment_payload(command: &str) -> Result<(), LegacyProjectionError> {
+fn deployment_payload(command: &str) -> Result<(String, CommitSha), LegacyProjectionError> {
     let invalid = |_| LegacyProjectionError::InvalidPayload;
     let body = command
         .strip_prefix("deployment:")
@@ -138,12 +138,16 @@ fn deployment_payload(command: &str) -> Result<(), LegacyProjectionError> {
         || !bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
-        || revision.parse::<CommitSha>().is_err()
-        || serde_json::to_string(&[application, revision]).map_err(invalid)? != body
+        || serde_json::to_string(&[&application, &revision]).map_err(invalid)? != body
     {
         return Err(LegacyProjectionError::InvalidPayload);
     }
-    Ok(())
+    Ok((
+        application,
+        revision
+            .parse()
+            .map_err(|_| LegacyProjectionError::InvalidPayload)?,
+    ))
 }
 
 /// Project a legacy row into typed, replay-safe historical state. A later
@@ -195,16 +199,8 @@ pub fn project_legacy_request(
     };
     let owner = RequestOwner::from_trusted_ledger(id, principal, node, key, kind);
     let binding = if kind == RequestKind::Deployment {
-        let tuple = [
-            owner.node().as_str(),
-            row.command,
-            &owner.principal().to_string(),
-            &owner.host_key().storage_digest().to_string(),
-        ];
-        let canonical =
-            serde_json::to_vec(&tuple).map_err(|_| LegacyProjectionError::InvalidPayload)?;
-        let calculated = Sha256Digest::from_bytes(Sha256::digest(canonical).into());
-        RequestBinding::from_trusted_digest(owner, calculated, None)
+        let (application, revision) = deployment_payload(row.command)?;
+        RequestBinding::deployment(owner, &application, revision)
             .map_err(|_| LegacyProjectionError::InvalidPayload)?
     } else {
         let command = ShellCommand::new(row.command.to_owned())
