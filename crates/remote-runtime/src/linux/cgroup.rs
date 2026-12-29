@@ -1,8 +1,9 @@
 //! Explicit Linux cgroup v2 containment. Trusted installation code owns the
 //! hierarchy and account. Workloads cannot write its migration controls.
 use super::*;
+use remote_protocol::ProfileBinding;
 use rustix::{
-    fs::{Mode, OFlags, fstat, fstatfs, mkdirat, open, openat},
+    fs::{AtFlags, Mode, OFlags, fstat, fstatfs, mkdirat, open, openat, unlinkat},
     process::geteuid,
 };
 use std::{
@@ -96,7 +97,7 @@ impl CgroupRoot {
         uid: u32,
         gid: u32,
     ) -> io::Result<StagedTree> {
-        self.stage_inner(request_id, command, uid, gid, false)
+        self.stage_inner(request_id, command, uid, gid, false, None)
     }
 
     pub fn stage_captured(
@@ -106,7 +107,21 @@ impl CgroupRoot {
         uid: u32,
         gid: u32,
     ) -> io::Result<StagedTree> {
-        self.stage_inner(request_id, command, uid, gid, true)
+        self.stage_inner(request_id, command, uid, gid, true, None)
+    }
+
+    /// Stage capture under the exact legacy profile memory ceiling and the
+    /// Python worker's 32-task ceiling. The caller still owns admission and
+    /// must enforce its concurrency and deadlines independently.
+    pub fn stage_profiled(
+        &self,
+        request_id: RequestId,
+        command: &Command,
+        uid: u32,
+        gid: u32,
+        profile: ProfileBinding,
+    ) -> io::Result<StagedTree> {
+        self.stage_inner(request_id, command, uid, gid, true, Some(profile))
     }
 
     fn stage_inner(
@@ -116,6 +131,7 @@ impl CgroupRoot {
         uid: u32,
         gid: u32,
         capture: bool,
+        profile: Option<ProfileBinding>,
     ) -> io::Result<StagedTree> {
         if uid == 0
             || gid == 0
@@ -136,6 +152,17 @@ impl CgroupRoot {
         }
         if read_small(tree.control("cgroup.type", OFlags::RDONLY)?)?.trim() != "domain" {
             return Err(io::ErrorKind::Unsupported.into());
+        }
+        if let Some(profile) = profile {
+            // Verify before a helper exists, so unsupported delegation can
+            // neither launch a payload nor leave a partly configured group.
+            let limits = tree
+                .set_ceiling("memory.max", profile.memory_bytes().get())
+                .and_then(|()| tree.set_ceiling("pids.max", 32));
+            if let Err(error) = limits {
+                unlinkat(&self.directory, group_name(request_id), AtFlags::REMOVEDIR)?;
+                return Err(error);
+            }
         }
         let mut members = tree.control("cgroup.procs", OFlags::WRONLY)?;
         // Open kill before spawning to fail closed on unsupported kernels
@@ -251,6 +278,18 @@ pub struct CgroupTree {
 }
 
 impl CgroupTree {
+    fn set_ceiling(&self, control: &str, value: u64) -> io::Result<()> {
+        let fd = self.control(control, OFlags::WRONLY)?;
+        // A cgroup control write is one complete command.
+        let text = value.to_string();
+        if rustix::io::write(&fd, text.as_bytes())? != text.len()
+            || read_small(self.control(control, OFlags::RDONLY)?)?.trim() != text
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
     fn control(&self, name: &str, access: OFlags) -> io::Result<File> {
         let fd = openat(
             &self.directory,

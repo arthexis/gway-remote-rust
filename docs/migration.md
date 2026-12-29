@@ -171,3 +171,15 @@ The writer rejects schema 9 and preserves its contents. Moving an existing
 store to schema 10 requires an explicit migration. A version marker change
 alone cannot create the required schema or restore evidence. Production
 migration and rollback validation remain pending.
+
+
+## Node parity and next gates
+
+| Area | Evidence and remaining work |
+| --- | --- |
+| R6 Linux result | Schema 11 stores private, bounded stdout and stderr with stable cursors and expiration (#39). Capture remains disabled in the current pilot. The hosted broker fixture exercises the opt-in through the pinned SSH receiver and restarts the broker with capture off. |
+| R6 Linux profiles | Python v2 Standard and Extended bind 300 s / 900 s with 128 MiB legacy memory. V3 binds 300 s / 512 MiB and 900 s / 1024 MiB. The Python worker uses TasksMax 32. The Linux runtime stages these memory and task limits before releasing its helper and checks the kernel read-back. Receiver profiles remain gated until this path is connected to the durable claim with verified parent delegation, headroom, exact deadline and the existing one-job admission. Effective ancestor and system pressure can still restrict the child. |
+| R6 command context | The pilot shells the enrolled command under a fixed non-root account with an empty environment and no inherited capabilities. The ledger can bind cwd, env and become (#17/#19). Receiver admission for those fields requires verified process context and the existing OS privilege boundary. |
+| R8 transfer and artifacts | The pilot already has a packaged artifact with reviewed identity. Generic node transfer still needs a content-size and offset contract, owner-bound handles, verified digests, atomic publish and TTL. Start with an isolated download/upload round trip that tests partial transfer, restart, tampered digest and expired access. |
+| R9 federation | Keep provider discovery outside Remote execution. Add a synthetic provider dynamically to the existing discovery path, prove its tools appear and disappear without rebuilding the gateway, and exercise identity rejection and bounded discovery time. |
+| R10 deployment | The isolated pilot packaging and official installation path are evidence for lifecycle work. Provider-owned deployment compatibility remains a separate gate, including reversible handoff and preserved receipts. |
