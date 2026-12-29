@@ -457,3 +457,5 @@ fn result(
         _ => Err(ProtocolError::InvalidReceipt),
     }
 }
+
+mod encode;
