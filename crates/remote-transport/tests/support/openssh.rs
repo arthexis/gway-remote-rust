@@ -292,3 +292,52 @@ fn writable_parent_or_directory_alias_invalidates_material() {
     select(&alias.join("key"));
     f.reject();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelled_channel_never_reads_authority_or_consumes_another_claim() {
+    use remote_ledger::{ClaimOutcome, RequestBinding, WriterSession};
+    use remote_protocol::{RequestId, ShellCommand};
+    use remote_transport::{ExchangeError, Followup, PendingFollowup, SshCancel};
+    use std::time::{Duration, Instant};
+
+    let fixture = Fixture::new();
+    let mut writer = WriterSession::create_new(
+        &fixture._scratch.0.join("ledger.sqlite"),
+        8.try_into().unwrap(),
+    )
+    .unwrap();
+    let id = RequestId::generate().unwrap();
+    let owner = remote_auth::RequestOwner::from_trusted_ledger(
+        id,
+        fixture.route.principal(),
+        fixture.route.endpoint().node().clone(),
+        fixture.route.endpoint().host_key(),
+        remote_auth::RequestKind::OrdinaryExecution,
+    );
+    let binding =
+        RequestBinding::execution(owner, &ShellCommand::new(PRIVATE.into()).unwrap(), None)
+            .unwrap();
+    writer.reserve(&binding, NOW, NOW + 200).unwrap();
+    assert!(matches!(
+        writer.claim(&binding, NOW + 1).unwrap(),
+        ClaimOutcome::Claimed(_)
+    ));
+    let prior = writer.get(id).unwrap();
+    let cancel = SshCancel::new().unwrap();
+    cancel.clone().cancel().unwrap();
+    let reply = PendingFollowup::load(&writer, id, Followup::Cancel)
+        .unwrap()
+        .exchange_openssh(
+            fixture.route,
+            |_| panic!("authority must not be read"),
+            cancel,
+            Instant::now() + Duration::from_secs(10),
+        );
+    assert!(matches!(reply, Err(ExchangeError::Peer)));
+    assert_eq!(writer.get(id).unwrap(), prior);
+    assert!(matches!(
+        writer.claim(&binding, NOW + 2).unwrap(),
+        ClaimOutcome::Prior(_)
+    ));
+}

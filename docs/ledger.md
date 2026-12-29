@@ -369,3 +369,10 @@ the returned snapshot for current state even when the wire reply is older.
 An ambiguous exchange leaves the previous durable observation intact. A
 lost response cannot authorize another claim. After restart, reconcile the
 original identity through the current authenticated route.
+
+## Locally interrupted SSH exchanges (PR #27 preview)
+
+A cancellation signal interrupts local waits and the adapter kills and reaps
+its child on abort. A failed write, missing or malformed receipt, or nonzero
+exit after transmission begins returns uncertainty. The claim remains consumed.
+Record state changes only after a clean, correlated exchange and reconciliation.

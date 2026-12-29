@@ -308,7 +308,7 @@ transport attempt becomes a new schema 9 row. Only a changed observation
 accepted by the ledger appends an event. The store ID survives writer
 restart and distinguishes independent stores with matching request IDs.
 
-## Local SSH preparation (PR #26 preview)
+## Local SSH preparation (integrated in #26)
 
 The route and pin supply ephemeral connection parameters. Schema 9 stores
 neither the argument vector nor SSH material. A local fingerprint match

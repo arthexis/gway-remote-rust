@@ -118,7 +118,7 @@ Synthetic short writes, overflow, exit errors, authority changes and
 reconciliation races exercise the library contract. The real SSH adapter
 and both mixed Python/Rust pairings remain prerequisites for cutover.
 
-## SSH preflight compatibility (PR #26 preview)
+## SSH preflight compatibility (integrated in #26)
 
 Before activation, check installation ownership, protected ancestors,
 literal host aliases, supported algorithms and path syntax. Coordinate
@@ -126,3 +126,11 @@ rotation so the plan and subsequent OpenSSH opens use the same protected
 configuration. Inspect effective options locally with synthetic inputs.
 Configuration expansion alone cannot test a handshake, credential use,
 forced-command enforcement, timeouts or child cleanup.
+
+## OpenSSH channel compatibility (PR #27 preview)
+
+Validate the installed binary, diagnostic format, procfs access and kernel
+support for pidfd and sealed memfd. Exercise ordinary and profiled follow-ups
+with both legacy pairings before cutover. The local loopback check uses synthetic
+keys and an ephemeral port in a disposable copy. Hosted CI runs without SSH
+connections.
