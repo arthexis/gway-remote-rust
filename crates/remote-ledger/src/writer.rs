@@ -94,6 +94,12 @@ impl WriterSession {
         })
     }
 
+    /// Correlate in-flight observations with this store across writer restarts.
+    /// This identifier conveys no authority.
+    pub fn ledger_id(&self) -> RequestId {
+        self.ledger.identity
+    }
+
     pub fn get(&self, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
         self.ledger.get(id)
     }
