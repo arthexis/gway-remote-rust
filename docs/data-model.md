@@ -313,3 +313,11 @@ restart and distinguishes independent stores with matching request IDs.
 The route and pin supply ephemeral connection parameters. Schema 9 stores
 neither the argument vector nor SSH material. A local fingerprint match
 cannot establish delivery, change an event or acquire another claim.
+
+## Initial submission evidence (PR #28 preview)
+
+The initial transport uses the existing private payload and append-only
+events in schema 9. It adds no schema objects. The first event after reserve
+records the durable claim. A later observation may add confirmation,
+documented rejection or uncertainty. Dispatch confirmation proves acceptance
+of the request. Terminal evidence comes from reconciliation.

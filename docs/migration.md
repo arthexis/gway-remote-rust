@@ -127,10 +127,17 @@ configuration. Inspect effective options locally with synthetic inputs.
 Configuration expansion alone cannot test a handshake, credential use,
 forced-command enforcement, timeouts or child cleanup.
 
-## OpenSSH channel compatibility (PR #27 preview)
+## OpenSSH channel compatibility (integrated in #27)
 
 Validate the installed binary, diagnostic format, procfs access and kernel
 support for pidfd and sealed memfd. Exercise ordinary and profiled follow-ups
 with both legacy pairings before cutover. The local loopback check uses synthetic
 keys and an ephemeral port in a disposable copy. Hosted CI runs without SSH
 connections.
+
+## Submit interoperability (PR #28 preview)
+
+The local laboratory uses real OpenSSH and the Python protocol at
+`0731157f7281f8be82d7766f3c5ebc1bc39cd50f` with a mocked executor and
+synthetic keys. Ordinary, v2 and v3 requests exercise the Rust sender and
+Python decoder. The reciprocal pairing awaits a Rust receiver.

@@ -200,7 +200,7 @@ through the client's separate opens. Discard plans on configuration change.
 A future adapter must authenticate the actual peer and recheck authority
 on that channel before sending any request.
 
-## Proof on the live connection (PR #27 preview)
+## Proof on the live connection (integrated in #27)
 
 Require strict host key checking and the positive public-key login diagnostic
 from the local OpenSSH process on its dedicated bounded log pipe. The parser
@@ -212,3 +212,10 @@ Recheck current authority, the selected route, the identity inode and ctime,
 the verified hosts bytes and the complete plan after login and before writing.
 Use a dedicated account, accessible procfs and protected installation inputs.
 Rotate key files atomically.
+
+## Authority for initial submit (PR #28 preview)
+
+Use the current execution route and authenticated principal to verify the
+owner, node, host key, request family and ID. Preserve the exact legacy
+profile binding and use only the command read from the protected ledger.
+Legacy submit continues to reject requested context and elevation.
