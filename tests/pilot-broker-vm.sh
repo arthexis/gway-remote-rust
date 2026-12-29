@@ -240,10 +240,18 @@ assert (result["exit_code"], result["stdout"], result["stderr"]) == (7, "", ""),
 active = "3" * 32
 assert call("submit", active, command="/bin/sleep 30 & wait")["status"] == "accepted"
 group = Path(f"/sys/fs/cgroup/system.slice/{unit}.service/gway-{active}")
-wait_for(lambda: len((group / "cgroup.procs").read_text().splitlines()) > 1)
+def descendants_running():
+    try:
+        return len((group / "cgroup.procs").read_text().splitlines()) > 1
+    except FileNotFoundError:
+        return False
+
+wait_for(descendants_running)
 assert call("cancel", active)["status"] == "cancel_requested"
 wait_for(lambda: terminal(active, "cancelled"))
-assert "populated 0" in (group / "cgroup.events").read_text()
+events = group / "cgroup.events"
+if events.exists():
+    assert "populated 0" in events.read_text().splitlines()
 
 subprocess.run(["systemctl", "stop", unit], check=True)
 assert online()
