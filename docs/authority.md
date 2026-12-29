@@ -213,9 +213,17 @@ the verified hosts bytes and the complete plan after login and before writing.
 Use a dedicated account, accessible procfs and protected installation inputs.
 Rotate key files atomically.
 
-## Authority for initial submit (PR #28 preview)
+## Authority for initial submit (integrated in #28)
 
 Use the current execution route and authenticated principal to verify the
 owner, node, host key, request family and ID. Preserve the exact legacy
 profile binding and use only the command read from the protected ledger.
 Legacy submit continues to reject requested context and elevation.
+
+## Receiver identity boundary (PR #29 preview)
+
+Install a dedicated nonroot account and configure the forced command to
+accept only the enrolled gateway. The library checks the configured UID,
+exact managed node and reserved periodic health IDs. Linux session setup,
+authenticated peer identity, stream deadlines and cleanup belong to the
+service providing the channel. Ignore caller-supplied connection settings.

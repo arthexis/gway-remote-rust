@@ -1,8 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #27
+# GWay Remote Rust — corte de diseño posterior a #28
 
-Base integrada en main `b42023dec6fa9a777c233c282b833e0d07da840a`.
-La rama de #27 registró 4/4 y 199 pruebas Linux antes de integrar.
-[CI 52457363504](https://github.com/arthexis/gway-remote-rust/actions/runs/52457363504).
+Base integrada en main `db5c84517252e50f2fb1b3d633f907ff83ddc406`.
+La rama de #28 registró 4/4 y 204 pruebas Linux antes de integrar.
+[CI 52459120122](https://github.com/arthexis/gway-remote-rust/actions/runs/52459120122).
 Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
@@ -127,14 +127,22 @@ recoge el proceso al abortar. Tras empezar el envío, un fallo deja la
 observación incierta y el claim consumido. La compatibilidad del diagnóstico
 se verificó con OpenSSH 10.0p2 en loopback y queda por validar con otros builds.
 
-## Envío inicial en revisión
+## Envío inicial integrado en #28
 
 La PR #28 autentica el canal de envío, comprueba el vínculo y prepara el
 mensaje antes de tomar el claim durable. Un segundo intento con el mismo ID
 y vínculo obtiene el estado previo. Si se pierde el acuse, el claim sigue
 consumido tras reiniciar. La evidencia de loopback cubre el emisor Rust y
-el protocolo Python con un ejecutor simulado. La combinación inversa queda
-pendiente del receptor Rust.
+el protocolo Python con un ejecutor simulado. La PR #29 ensaya la combinación inversa con el receptor Rust y un backend simulado.
+
+## Receptor legacy Linux en revisión
+
+La PR #29 valida una trama EOF en una sesión de comando forzado provista
+por el servicio. Antes de invocar al backend coteja UID, nodo, operación
+y espacio reservado de IDs. Deriva del mensaje original el nodo, ID y
+perfil de la respuesta. Se verificaron once fixtures Python y nueve
+intercambios OpenSSH desde Python a Rust en loopback. La deduplicación
+durable y la cancelación del proceso pertenecen al backend pendiente.
 
 ## Decisiones de diseño pendientes de implementación
 

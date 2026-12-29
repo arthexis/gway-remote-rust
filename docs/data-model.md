@@ -314,10 +314,17 @@ The route and pin supply ephemeral connection parameters. Schema 9 stores
 neither the argument vector nor SSH material. A local fingerprint match
 cannot establish delivery, change an event or acquire another claim.
 
-## Initial submission evidence (PR #28 preview)
+## Initial submission evidence (integrated in #28)
 
 The initial transport uses the existing private payload and append-only
 events in schema 9. It adds no schema objects. The first event after reserve
 records the durable claim. A later observation may add confirmation,
 documented rejection or uncertainty. Dispatch confirmation proves acceptance
 of the request. Terminal evidence comes from reconciliation.
+
+## Correlated outbound observations (PR #29 preview)
+
+The receiver derives node, request ID and profile from the decoded request.
+It validates the encoded observation using the gateway reply decoder before
+writing any bytes. Backend errors and incompatible observations yield no
+receipt. The receiver introduces no durable storage schema.
