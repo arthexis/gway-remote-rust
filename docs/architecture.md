@@ -138,7 +138,7 @@ paths private. Do not log arguments or turn them into a shell command.
 Preflight stops before process creation and yields no authenticated call.
 See [material requirements](authority.md) and [activation gates](migration.md).
 
-## Linux OpenSSH channel (PR #27 preview)
+## Linux OpenSSH channel (integrated in #27)
 
 The Linux adapter opens one fixed OpenSSH subprocess for a claimed result
 or cancel exchange. It supplies the verified public pins through a sealed
@@ -146,3 +146,11 @@ memfd and the private identity through its retained descriptor. The adapter
 uses nonblocking pipes, pidfd and eventfd with the exchange deadline.
 Readiness waits share that deadline. Synchronous filesystem reads, authority
 callbacks, process creation and teardown can take longer.
+
+## Initial legacy submit (PR #28 preview)
+
+Authenticate the same OpenSSH connection that will carry the submission.
+The writer checks the expected immutable binding, reads the verified private
+payload and prepares the bounded frame before taking the durable claim.
+Release the writer before sending. A repeated ID with the same binding
+returns the prior state once claimed. A different binding is a conflict.

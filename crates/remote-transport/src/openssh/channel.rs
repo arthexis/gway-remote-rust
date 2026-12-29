@@ -49,7 +49,43 @@ impl PendingFollowup {
         cancel: SshCancel,
         deadline: Instant,
     ) -> Result<ReceivedFollowup, ExchangeError> {
-        let owner = self.prior.binding().owner();
+        let channel = Channel::new(
+            self.prior.binding().owner(),
+            route,
+            &mut current,
+            cancel,
+            deadline,
+        )?;
+        self.exchange(channel, deadline)
+    }
+}
+
+impl crate::PendingSubmit {
+    /// Connect using the same pinned OpenSSH adapter as result and cancel.
+    /// The returned value must win the ledger claim before sending.
+    pub fn authenticate_openssh<'a>(
+        self,
+        route: NodeRoute,
+        current: &'a mut impl FnMut(
+            Instant,
+        )
+            -> io::Result<(LegacyEnrollmentSource, AuthorizedPrincipal)>,
+        cancel: SshCancel,
+        deadline: Instant,
+    ) -> Result<crate::AuthenticatedSubmit<impl LegacyChannel + 'a>, ExchangeError> {
+        let channel = Channel::new(self.binding.owner(), route, current, cancel, deadline)?;
+        self.authenticate(channel, deadline)
+    }
+}
+
+impl<'a> Channel<'a> {
+    fn new(
+        owner: &remote_auth::RequestOwner,
+        route: NodeRoute,
+        current: &'a mut Current<'a>,
+        cancel: SshCancel,
+        deadline: Instant,
+    ) -> Result<Self, ExchangeError> {
         if route.endpoint().node() != owner.node()
             || route.endpoint().host_key() != owner.host_key()
             || route.principal() != owner.principal()
@@ -66,16 +102,13 @@ impl PendingFollowup {
         {
             return Err(ExchangeError::Peer);
         }
-        self.exchange(
-            Channel {
-                route: Some(route),
-                current: &mut current,
-                wait: Wait { cancel, deadline },
-                child: None,
-                pid: None,
-            },
-            deadline,
-        )
+        Ok(Self {
+            route: Some(route),
+            current,
+            wait: Wait { cancel, deadline },
+            child: None,
+            pid: None,
+        })
     }
 }
 

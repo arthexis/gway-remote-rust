@@ -370,9 +370,18 @@ An ambiguous exchange leaves the previous durable observation intact. A
 lost response cannot authorize another claim. After restart, reconcile the
 original identity through the current authenticated route.
 
-## Locally interrupted SSH exchanges (PR #27 preview)
+## Locally interrupted SSH exchanges (integrated in #27)
 
 A cancellation signal interrupts local waits and the adapter kills and reaps
 its child on abort. A failed write, missing or malformed receipt, or nonzero
 exit after transmission begins returns uncertainty. The claim remains consumed.
 Record state changes only after a clean, correlated exchange and reconciliation.
+
+## Durable claim before legacy submit (PR #28 preview)
+
+The one-shot claim must commit before the first write. Authentication failure
+and frame construction failure leave a reserved row unclaimed. A dropped
+claim leaves Dispatching. Correlated acceptance confirms dispatch. Only
+documented capacity or admission rejections are conclusive. Ambiguous
+submission stays uncertain. Reopening the ledger preserves the consumed
+claim, even when storing the observation failed. Reconcile by original ID.

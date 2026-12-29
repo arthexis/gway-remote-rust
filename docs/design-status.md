@@ -1,8 +1,9 @@
-# GWay Remote Rust — corte de diseño posterior a #26
+# GWay Remote Rust — corte de diseño posterior a #27
 
-Base integrada en main: `9c31c4584327ec4dbe476a78361869bc6f25f626`.
-[CI de la rama de #26 antes de integrar](https://github.com/arthexis/gway-remote-rust/actions/runs/52455260662):
-4/4 en verde y 198 pruebas Linux. Baseline Python:
+Base integrada en main `b42023dec6fa9a777c233c282b833e0d07da840a`.
+La rama de #27 registró 4/4 y 199 pruebas Linux antes de integrar.
+[CI 52457363504](https://github.com/arthexis/gway-remote-rust/actions/runs/52457363504).
+Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -116,7 +117,7 @@ El plan contiene rutas sensibles. La instalación debe permanecer protegida
 y estable hasta que OpenSSH abra los archivos. Quedan pendientes el proceso,
 la autenticación del par y la comprobación de autoridad en el canal real.
 
-## Canal Linux OpenSSH en revisión
+## Canal Linux OpenSSH integrado en #27
 
 La PR #27 añade un proceso OpenSSH para consultar resultados y solicitar
 cancelación sobre claims existentes. Conserva descriptores de los materiales,
@@ -125,6 +126,15 @@ vigente antes de escribir. Usa el mismo plazo para las esperas de E/S y
 recoge el proceso al abortar. Tras empezar el envío, un fallo deja la
 observación incierta y el claim consumido. La compatibilidad del diagnóstico
 se verificó con OpenSSH 10.0p2 en loopback y queda por validar con otros builds.
+
+## Envío inicial en revisión
+
+La PR #28 autentica el canal de envío, comprueba el vínculo y prepara el
+mensaje antes de tomar el claim durable. Un segundo intento con el mismo ID
+y vínculo obtiene el estado previo. Si se pierde el acuse, el claim sigue
+consumido tras reiniciar. La evidencia de loopback cubre el emisor Rust y
+el protocolo Python con un ejecutor simulado. La combinación inversa queda
+pendiente del receptor Rust.
 
 ## Decisiones de diseño pendientes de implementación
 

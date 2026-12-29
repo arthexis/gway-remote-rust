@@ -1,5 +1,5 @@
-//! One legacy result or cancel exchange on a trusted authenticated channel.
-//! There is no start operation, fallback, retry loop or credential source here.
+//! One legacy execution exchange on a trusted authenticated channel.
+//! The transport has no fallback, retry loop or credential source.
 #![forbid(unsafe_code)]
 
 use remote_auth::{AuthenticatedNodeCall, RequestKind};
@@ -132,26 +132,7 @@ impl PendingFollowup {
             return Err(ExchangeError::DeadlineBeforeSend);
         }
 
-        // One compact JSON body followed by EOF. No newline or SSH command
-        // interpolation. A valid prefix cannot hide an oversized suffix.
-        let uncertain = |_: io::Error| ExchangeError::Uncertain;
-        channel.write_all(&frame).map_err(uncertain)?;
-        channel.flush().map_err(uncertain)?;
-        channel.close_input().map_err(uncertain)?;
-        let mut raw = Vec::new();
-        (&mut channel)
-            .take(MAX_LEGACY_REPLY_BYTES as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(uncertain)?;
-        if raw.len() > MAX_LEGACY_REPLY_BYTES || Instant::now() >= deadline {
-            return Err(ExchangeError::Uncertain);
-        }
-        channel.finish().map_err(uncertain)?;
-        if Instant::now() >= deadline {
-            return Err(ExchangeError::Uncertain);
-        }
-        let reply =
-            NodeReply::decode_for(&self.request, &raw).map_err(|_| ExchangeError::Uncertain)?;
+        let reply = transmit(channel, &self.request, &frame, deadline)?;
         Ok(ReceivedFollowup {
             ledger_id: self.ledger_id,
             prior: self.prior,
@@ -160,6 +141,39 @@ impl PendingFollowup {
         })
     }
 }
+
+fn transmit(
+    mut channel: impl LegacyChannel,
+    request: &LegacyRequest,
+    frame: &[u8],
+    deadline: Instant,
+) -> Result<NodeReply, ExchangeError> {
+    // One compact JSON body followed by EOF. No newline or SSH command
+    // interpolation. A valid prefix cannot hide an oversized suffix.
+    let uncertain = |_: io::Error| ExchangeError::Uncertain;
+    channel.write_all(frame).map_err(uncertain)?;
+    channel.flush().map_err(uncertain)?;
+    channel.close_input().map_err(uncertain)?;
+    let mut raw = Vec::new();
+    (&mut channel)
+        .take(MAX_LEGACY_REPLY_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(uncertain)?;
+    if raw.len() > MAX_LEGACY_REPLY_BYTES || Instant::now() >= deadline {
+        return Err(ExchangeError::Uncertain);
+    }
+    channel.finish().map_err(uncertain)?;
+    if Instant::now() >= deadline {
+        return Err(ExchangeError::Uncertain);
+    }
+    let reply = NodeReply::decode_for(request, &raw).map_err(|_| ExchangeError::Uncertain)?;
+    Ok(reply)
+}
+
+mod submit;
+pub use submit::{
+    AuthenticatedSubmit, ClaimedSubmit, PendingSubmit, StartOutcome, SubmitCompletion,
+};
 
 /// A correlated reply is released only after the writer checks the current
 /// binding and commits (or recognizes an unchanged observation).
