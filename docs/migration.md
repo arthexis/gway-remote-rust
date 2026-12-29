@@ -43,3 +43,28 @@ two gateways dispatching mutations or two workers executing the same request.
 Do not restore an older ledger over newly committed receipts. Provider and
 legacy adapters remain until independent compatibility evidence permits
 retirement.
+
+## Offline request staging (PR #21 preview)
+
+1. Prepare a protected, stationary SQLite backup in rollback mode. Require
+   exclusive control of its directory tree through both scans. Path checks,
+   Unix link and mode checks and SQLite NOFOLLOW do not pin an inode across
+   separate metadata, header and connection opens. Verify Windows ACLs
+   externally. Keep the source and destination in separate directories.
+2. Call `export_legacy_requests` with a separate private sink and explicit
+   limits. Discard the entire stream on any error, including flush failure.
+   Keep the resulting trusted [manifest](ledger.md) separately. Obtain
+   independent evidence that the backup covered the intended requests.
+3. Supply that prior manifest to `stage_legacy_requests` for a fresh path.
+   An error can leave an uninitialized file. Quarantine it and retry in
+   a fresh location. A successful store remains bound to its canonical path.
+   A separate installation procedure must address any relocation.
+4. Check active and uncertain IDs before cutover. Rollback of a failed
+   staging transaction is distinct from restoring a live service. Preserving
+   later receipts and checking all related stores remain future work.
+
+Limits cover source file bytes before open, SQLite length (16,384 bytes),
+records per projected table, cumulative verification bytes before each write
+and whole pages of the staging database. They do not bound aggregate SQLite
+memory, journal space, free disk or subsequent serving writes. Allow separate
+headroom. Advisory diagnostics and periodic probes are outside this corpus.

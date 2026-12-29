@@ -165,15 +165,14 @@ or migrated by changing this preview schema.
 
 ## R3c.2a: pure legacy record projection
 
-No live or historical store is opened by this increment. A later snapshot
-adapter will read the exact existing Python gateway schema into borrowed
-`LegacyRequestRow` values, verify related rows (including orphan detection),
-and stage a complete import before serving. No grant is created by reading a
+No live or historical store is opened by this increment. The offline PR #21
+adapter reads the Python request family into borrowed
+`LegacyRequestRow` values, checks related rows for orphans and stages a new store. No grant is created by reading a
 historical owner. The converter validates the canonical ID, principal, node
 and host-key digest. Recompute the old execution digest with the exact
 stored command, or the old deployment digest with its exact canonical
-application/revision binding. Reject a mismatch. Never store the old command
-or include it in errors/debug output.
+application/revision binding. Reject a mismatch. Preserve the exact validated command in the private payload only.
+Exclude it from the verification stream and diagnostics.
 
 The legacy requests table has no kind column. A nonprofiled string beginning
 with `deployment:` may be a shell command or a deployment; do not infer its
@@ -194,12 +193,25 @@ the matching typed associated receipt exists. Conflicting evidence fails
 conversion. A historical terminal state is preserved without fabricating
 a current authenticated worker receipt or cancellation request: schema 5
 adds `historical_terminal`, ranked below newly verified terminal_status,
-terminal_result and terminal_expired. No source command, output or credential
-is persisted. The unshipped Rust schema 4 is not silently upgraded.
+terminal_result and terminal_expired. Worker output and credentials are outside this import. The unshipped Rust schema 4 is not silently upgraded.
 
-Actual read-only corpus joins, staging all validated rows, export and
-rollback checks remain follow-up work. A failure must prevent cutover,
-not cause a replacement ledger with missing IDs.
+## Offline verification and staging (PR #21 preview)
+
+The canonical export emits one compact UTF-8 JSON array per request in
+binary ID order with a final LF per array. Fields in order are
+`gway-requests-v1`, ID, kind, binding digest, profile ID or null, creation,
+deadline and update in UTC microseconds, projected state and evidence.
+Retain count, exact byte length and SHA-256 over the complete stream.
+A normalized export cannot recover private commands. Matching the manifest
+attests to agreement between projections. It cannot establish upstream
+completeness, backup provenance or the physical outcome of a command.
+
+A second scan joins profiles, rejections and expiries. Mismatched counts,
+ambiguous deployment prefixes or a nonzero dispatch flag fail the scan.
+The destination transaction includes schema, path identity, bindings,
+private payloads and initial events. Verify each readback and the manifest
+before commit. Dispatching and uncertain requests retain their original
+claim status. Reopening cannot claim either again.
 
 ## Relational ledger revision (schema 6, unshipped)
 

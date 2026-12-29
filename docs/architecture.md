@@ -56,7 +56,7 @@ wire profiles 2/3 are not protocol-v2 negotiation. Use authenticated capability
 negotiation before sending a different envelope, never fallback after a
 mutation may have been accepted.
 
-## Native budget policy v1 (PR #20 preview)
+## Native budget policy v1 (integrated in #20)
 
 The native request resolves to one of two profiles. An omitted native choice
 selects Standard (60 s, 128 MiB, one slot). Explicit Extended selects 300 s,
@@ -77,7 +77,16 @@ For example, Auto at 240 s and 256 MiB resolves exactly to those values with
 two native slots. The first compatible legacy candidate is standard v3 with
 300 s and 512 MiB. Legacy profile names retain their deployed meaning.
 
-Only the pure policy is in preview. Future negotiation must authenticate the
+The integrated policy is a pure library function. Future negotiation must authenticate the
 peer and check capacity and authority before binding any candidate. Persist
 the actual choice before dispatch. Never retry a larger candidate after an
 uncertain send. See [future persistence](data-model.md#native-budget-persistence-future).
+
+## Offline verification boundary (PR #21 preview)
+
+The operator supplies a protected standalone backup and separately retains
+the verification manifest. The offline adapter projects the request family
+in one read transaction per pass. Staging takes the destination writer lease
+and verifies the second pass before commit. An imported binding establishes
+historical identity only. Admission and dispatch stay outside the adapter.
+See [migration](migration.md) for preconditions and limits.
