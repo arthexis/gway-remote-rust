@@ -52,6 +52,10 @@ jobs:
         env:
           GWAY_TEST_PYTHON_V7: ${{ github.workspace }}/gateway-v7
         run: cargo test --locked -p remote-ledger --test dispatch_conformance python_history::revision_seven -- --nocapture
+      - name: Exercise queued Watchtower sends and process interruptions on loopback
+        env:
+          GWAY_TEST_PYTHON_V7: ${{ github.workspace }}/gateway-v7
+        run: cargo test --locked -p remote-transport --test followup queued_service -- --nocapture
   test:
     name: test (${{ matrix.target }})
     strategy:

@@ -196,3 +196,7 @@ fn conflicting_historical_owners_leave_no_openable_gateway_store() {
     assert!(WriterSession::create_gateway(&path, LIMIT, &[history(1), history(2)]).is_err());
     assert!(WriterSession::open_gateway(&path, LIMIT).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[path = "watchtower_queued_service.rs"]
+mod queued_service;
