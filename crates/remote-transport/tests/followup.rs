@@ -505,3 +505,7 @@ fn a_racing_typed_rejection_prevents_release_of_a_contradictory_reply() {
     assert_eq!(w.get(rid()).unwrap(), Some(rejected));
     assert!(matches!(w.claim(&b, 104).unwrap(), ClaimOutcome::Prior(_)));
 }
+
+#[cfg(unix)]
+#[path = "support/openssh.rs"]
+mod openssh;

@@ -117,9 +117,9 @@ the proposed row. Refuse new work if it would consume this allowance. Keep
 retries and follow-up evidence independent of this admission decision.
 The estimate does not allocate blocks or guarantee successful writes.
 
-## Legacy follow-up exchange (PR #25 preview)
+## Legacy follow-up exchange (integrated in #25)
 
-The proposed transport library loads public metadata for one claimed
+The transport library loads public metadata for one claimed
 ordinary or profiled execution. It releases the writer borrow before channel
 I/O. The operation is result with a cursor or cancellation. There is no
 submission, command retrieval or retry loop. Use the original v2/v3 budget.
@@ -129,3 +129,11 @@ Send one compact JSON document (at most 8192 bytes) then EOF. Read at most
 and strict reply correlation. Once writing begins, an exchange failure
 means uncertainty. Only reconciliation can release the validated response.
 See [adapter duties](authority.md) and [race handling](ledger.md).
+
+## Unix OpenSSH preflight (PR #26 preview)
+
+Prepare one fixed forced-command argument vector from the protected
+enrollment and the current principal. Keep account, identity and host file
+paths private. Do not log arguments or turn them into a shell command.
+Preflight stops before process creation and yields no authenticated call.
+See [material requirements](authority.md) and [activation gates](migration.md).

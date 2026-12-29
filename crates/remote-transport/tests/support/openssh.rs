@@ -1,0 +1,294 @@
+use super::{Credentials, NOW, Scratch};
+use remote_auth::{
+    AuthError, AuthorizedPrincipal, CoreAccess, LegacyEnrollmentSource, NodeIntent, NodeRoute,
+    authorize_core, resolve_node_route,
+};
+use remote_transport::OpenSshPlan;
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+};
+
+// Synthetic SSH string("ssh-ed25519") + string(bytes 0..31).
+// SHA-256 computed independently on the wire blob, not the Base64 text.
+const BLOB: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+const DIGEST: &str = "66402c9468c58941dd19ffd650bf2b42f9226f83d3bd06ad515d0e5104a77020";
+const NAME: &str = "gway-987654321";
+const PRIVATE: &str = "synthetic-not-a-real-private-key";
+const MAX: usize = 131072;
+fn user(n: u8) -> AuthorizedPrincipal {
+    authorize_core(
+        &Credentials(format!("{n:024x}").parse().unwrap()),
+        "synthetic-authority",
+        CoreAccess::Execute,
+        NOW,
+    )
+    .unwrap()
+}
+fn write(path: &Path, data: impl AsRef<[u8]>) {
+    fs::write(path, data).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+fn line() -> String {
+    format!("{NAME} ssh-ed25519 {BLOB} fixture\n")
+}
+struct Fixture {
+    _scratch: Scratch,
+    source: LegacyEnrollmentSource,
+    route: NodeRoute,
+    key: PathBuf,
+    hosts: PathBuf,
+    pins: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let scratch = Scratch::new();
+        let base = scratch.0.canonicalize().unwrap();
+        let inventory = base.join("inventory");
+        let pins = base.join("pins");
+        let key = base.join("identity");
+        let hosts = base.join("hosts");
+        write(
+            &inventory,
+            r#"{"schema":1,"source":"watchtower-enrollment-ledger","generated_at":"1970-01-01T00:01:40Z","nodes":[{"node":"gway-987654321","registered":true,"registration_state":"active","identity_verified":true,"address":"10.254.99.7","reachable":"unknown","execute_eligible":true,"execute_available":false}]}"#,
+        );
+        write(
+            &pins,
+            format!(
+                r#"{{"enabled":true,"node":"{NAME}","ssh_host_alias":"{NAME}","address":"10.254.99.7","remote_user":"fixture_user","identity_file":"{}","known_hosts":"{}","host_key_sha256":"{DIGEST}"}}"#,
+                key.display(),
+                hosts.display()
+            ),
+        );
+        write(&key, PRIVATE);
+        write(&hosts, line());
+        let source = LegacyEnrollmentSource::new(
+            inventory,
+            pins.clone(),
+            base.metadata().unwrap().uid(),
+            NOW,
+        );
+        let route = resolve_node_route(
+            &source,
+            user(1),
+            &NAME.parse().unwrap(),
+            NodeIntent::OrdinaryExecution,
+            NOW,
+        )
+        .unwrap();
+        Self {
+            _scratch: scratch,
+            source,
+            route,
+            key,
+            hosts,
+            pins,
+        }
+    }
+    fn plan(&self) -> Result<OpenSshPlan, AuthError> {
+        OpenSshPlan::prepare(&self.source, &self.route, user(1))
+    }
+    fn reject(&self) {
+        let err = self.plan().err().expect("unexpected SSH plan");
+        let msg = format!("{err:?}");
+        for sensitive in [
+            PRIVATE,
+            "fixture_user",
+            BLOB,
+            DIGEST,
+            self.key.to_str().unwrap(),
+            self.hosts.to_str().unwrap(),
+        ] {
+            assert!(!msg.contains(sensitive));
+        }
+    }
+}
+
+#[test]
+fn fixed_argv_uses_only_selected_material_and_one_forced_command() {
+    let f = Fixture::new();
+    write(
+        &f.hosts,
+        format!(
+            "# comment\r\nother ssh-ed25519 {BLOB}\r\n{}",
+            line().replace('\n', "\r\n")
+        ),
+    );
+    let plan = f.plan().unwrap();
+    let args = plan.arguments();
+    assert_eq!(&args[..3], ["-F", "/dev/null", "-T"]);
+    assert_eq!(
+        &args[args.len() - 4..],
+        ["-l", "fixture_user", "10.254.99.7", "gway-exec-protocol-v1"]
+    );
+    let options = &args[3..args.len() - 4];
+    assert!(
+        options
+            .iter()
+            .all(|a| a.starts_with("-o") && !a.contains(char::is_whitespace))
+    );
+    for option in [
+        "StrictHostKeyChecking=yes",
+        "GlobalKnownHostsFile=none",
+        "IdentityAgent=none",
+        "IdentitiesOnly=yes",
+        "BatchMode=yes",
+        "ProxyCommand=none",
+        "ControlPath=none",
+        "ClearAllForwardings=yes",
+        "PermitLocalCommand=no",
+        "HostKeyAlgorithms=ssh-ed25519",
+        &format!("HostKeyAlias={NAME}"),
+        &format!("UserKnownHostsFile={}", f.hosts.display()),
+        &format!("IdentityFile={}", f.key.display()),
+    ] {
+        assert!(options.contains(&format!("-o{option}")));
+    }
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains(PRIVATE) || arg.contains(BLOB))
+    );
+}
+
+#[test]
+fn host_selection_requires_one_exact_alias_and_matching_wire_blob() {
+    let f = Fixture::new();
+    let valid = line();
+    for text in [
+        valid.replace(NAME, "other"),
+        valid.repeat(2),
+        valid.replace(BLOB, "%%%"),
+        valid.replace("ssh-ed25519", "ssh-rsa"),
+        valid.replace("GhscHR4f", "GhscHR4e"),
+        valid.replace("fixture", "\0"),
+        valid.replace("fixture", "\rhidden"),
+    ] {
+        write(&f.hosts, text);
+        f.reject();
+    }
+    for alias in [
+        "*",
+        "gway-*",
+        "other,gway-987654321",
+        "@revoked",
+        "|1|opaque|hash",
+        "GWAY-987654321",
+        "!other",
+    ] {
+        write(&f.hosts, format!("{valid}{alias} ssh-ed25519 {BLOB}\n"));
+        f.reject();
+    }
+}
+
+#[test]
+fn exact_file_bounds_and_private_modes_apply_to_both_files() {
+    let f = Fixture::new();
+    for path in [&f.hosts, &f.key] {
+        let original = fs::read(path).unwrap();
+        let mut bytes = original.clone();
+        bytes.resize(MAX, b' ');
+        write(path, &bytes);
+        assert!(f.plan().is_ok());
+        bytes.push(b' ');
+        write(path, bytes);
+        f.reject();
+        write(path, &original);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+        f.reject();
+        write(path, &original);
+    }
+}
+
+#[test]
+fn replacement_after_route_selection_is_checked_again() {
+    for host in [false, true] {
+        let f = Fixture::new();
+        let selected = if host { &f.hosts } else { &f.key };
+        let other = selected.with_extension("other");
+        fs::rename(selected, &other).unwrap();
+        symlink(&other, selected).unwrap();
+        f.reject();
+        fs::remove_file(selected).unwrap();
+        fs::hard_link(&other, selected).unwrap();
+        f.reject();
+        fs::remove_file(&other).unwrap();
+        assert!(f.plan().is_ok());
+        fs::remove_file(selected).unwrap();
+        fs::create_dir(selected).unwrap();
+        f.reject();
+    }
+}
+
+#[test]
+fn pin_changes_cannot_substitute_principal_or_expand_arguments() {
+    let f = Fixture::new();
+    assert!(OpenSshPlan::prepare(&f.source, &f.route, user(2)).is_err());
+    let pins = fs::read_to_string(&f.pins).unwrap();
+    for changed in [
+        pins.replace(DIGEST, &"b".repeat(64)),
+        pins.replace("fixture_user", "-oProxyCommand=other"),
+        pins.replace("fixture_user", "user;other"),
+        pins.replace("10.254.99.7", "10.254.99.8"),
+        pins.replace("true", "false"),
+        pins.replace(f.key.to_str().unwrap(), f.hosts.to_str().unwrap()),
+    ] {
+        write(&f.pins, changed);
+        f.reject();
+    }
+    for name in [
+        "%h",
+        "$HOME",
+        "key other",
+        "key;other",
+        "key=arg",
+        "key#other",
+        "./identity",
+    ] {
+        let path = f.key.with_file_name(name);
+        write(&path, PRIVATE);
+        write(
+            &f.pins,
+            pins.replace(f.key.to_str().unwrap(), path.to_str().unwrap()),
+        );
+        f.reject();
+    }
+}
+
+#[test]
+fn matching_digest_alone_cannot_change_the_embedded_algorithm() {
+    let f = Fixture::new();
+    // Keep both the enrolled digest and the complete wire blob unchanged.
+    for declared in ["ecdsa-sha2-nistp256", "ssh-rsa"] {
+        write(&f.hosts, line().replace("ssh-ed25519", declared));
+        assert!(matches!(f.plan(), Err(AuthError::PeerMismatch)));
+    }
+    write(&f.hosts, line());
+    assert!(f.plan().is_ok());
+}
+
+#[test]
+fn writable_parent_or_directory_alias_invalidates_material() {
+    let f = Fixture::new();
+    let folder = f.key.with_file_name("materials");
+    fs::create_dir(&folder).unwrap();
+    let nested = folder.join("key");
+    write(&nested, PRIVATE);
+    let pins = fs::read_to_string(&f.pins).unwrap();
+    let select = |path: &Path| {
+        write(
+            &f.pins,
+            pins.replace(f.key.to_str().unwrap(), path.to_str().unwrap()),
+        )
+    };
+    select(&nested);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o770)).unwrap();
+    f.reject();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(f.plan().is_ok());
+    let alias = f.key.with_file_name("alias");
+    symlink(&folder, &alias).unwrap();
+    select(&alias.join("key"));
+    f.reject();
+}
