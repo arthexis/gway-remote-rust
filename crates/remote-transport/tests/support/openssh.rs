@@ -398,6 +398,57 @@ fn separate_pilot_source_pins_port_without_changing_legacy_argv() {
     assert!(OpenSshPlan::prepare(&source, &route, user(1)).is_err());
 }
 
+#[test]
+fn watchtower_pilot_admission_is_explicit_and_fail_closed() {
+    use remote_protocol::GatewayExecArgs;
+    use remote_transport::{
+        ExchangeError,
+        watchtower::{ExecutionRoutes, RouteError, Submission},
+    };
+
+    let fixture = Fixture::new();
+    let args = |extra: &str| {
+        GatewayExecArgs::decode(format!(
+            r#"{{"node":"{NAME}","request_id":"00000000000000000000000000000001","command":"exit 0"{extra}}}"#
+        ).as_bytes()).unwrap()
+    };
+    assert!(matches!(
+        ExecutionRoutes::default().submit(&fixture.source, user(1), args(""), NOW),
+        Ok(Submission::Python(_))
+    ));
+    let node = NAME.parse().unwrap();
+    let mut routes = ExecutionRoutes::with_pilot(node);
+    assert!(matches!(
+        routes.submit(&fixture.source, user(1), args(""), NOW),
+        Err(RouteError::Authority(AuthError::NodeRouteDenied))
+    ));
+    assert!(matches!(
+        routes.submit(
+            &fixture.source,
+            user(1),
+            args(r#","profile":"extended""#),
+            NOW
+        ),
+        Err(RouteError::Exchange(ExchangeError::Unsupported))
+    ));
+    let read = authorize_core(
+        &Credentials(format!("{:024x}", 1).parse().unwrap()),
+        "synthetic-authority",
+        CoreAccess::Read,
+        NOW,
+    )
+    .unwrap();
+    assert!(matches!(
+        routes.submit(&fixture.source, read, args(""), NOW),
+        Err(RouteError::Authority(AuthError::ScopeDenied))
+    ));
+    routes.close_pilot_admission();
+    assert!(matches!(
+        routes.submit(&fixture.source, user(1), args(""), NOW),
+        Err(RouteError::Authority(AuthError::NodeRouteDenied))
+    ));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
@@ -583,6 +634,75 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
             Instant::now() < limit,
             "pilot result did not become available"
         );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    use remote_protocol::GatewayExecArgs;
+    use remote_transport::watchtower::{ExecutionRoutes, RouteError, Submission};
+
+    let mut routes = ExecutionRoutes::with_pilot(node.clone());
+    let gateway_id = RequestId::generate().unwrap();
+    let args = GatewayExecArgs::decode(
+        serde_json::to_vec(&serde_json::json!({
+            "node": node.as_str(),
+            "request_id": gateway_id.to_string(),
+            "command": "exit 0",
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    let Submission::Rust(submit) = routes
+        .submit(&source, principal, args.clone(), now())
+        .unwrap()
+    else {
+        panic!("enabled pilot selected the Python path");
+    };
+    let ready = submit
+        .authenticate_openssh(&mut current, SshCancel::new().unwrap(), deadline())
+        .unwrap();
+    let StartOutcome::Claimed(claim) = ready
+        .reserve_then_claim(&mut writer, now(), now() + 60)
+        .unwrap()
+    else {
+        panic!("new Watchtower request was already claimed");
+    };
+    // Simulate losing the dispatch evidence before the ledger commit.
+    let _uncommitted = claim.send();
+    let Submission::Rust(retry) = routes.submit(&source, principal, args, now()).unwrap() else {
+        panic!("a Rust request cannot be redirected to Python");
+    };
+    let retry = retry
+        .authenticate_openssh(&mut current, SshCancel::new().unwrap(), deadline())
+        .unwrap();
+    let StartOutcome::Prior(stored) = retry
+        .reserve_then_claim(&mut writer, now(), now() + 60)
+        .unwrap()
+    else {
+        panic!("a Watchtower retry won another claim");
+    };
+    assert_eq!(stored.state(), LedgerState::Dispatching);
+
+    routes.close_pilot_admission();
+    let result = Followup::Result(LegacyCursor::new(0).unwrap());
+    assert!(matches!(
+        routes.followup(&source, user(2), &writer, gateway_id, result, now()),
+        Err(RouteError::Authority(AuthError::RequestOwnershipMismatch))
+    ));
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = routes
+            .followup(&source, principal, &writer, gateway_id, result, now())
+            .unwrap()
+            .exchange_openssh(&mut current, SshCancel::new().unwrap(), deadline())
+            .unwrap()
+            .reconcile(&mut writer, now())
+            .unwrap();
+        if snapshot.state() == LedgerState::Terminal(TerminalState::Succeeded) {
+            assert_eq!(snapshot.legacy_exit_code(), Some(0));
+            break;
+        }
+        assert!(Instant::now() < limit, "lost receipt did not reconcile");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

@@ -70,4 +70,6 @@ impl OpenSshPlan {
 #[cfg(target_os = "linux")]
 mod channel;
 #[cfg(target_os = "linux")]
+pub(crate) use channel::Channel;
+#[cfg(target_os = "linux")]
 pub use channel::SshCancel;

@@ -45,6 +45,15 @@ impl PendingSubmit {
                 ExchangeError::Peer
             }
         })?;
+        self.authenticated(channel, call, deadline)
+    }
+
+    pub(super) fn authenticated<C: LegacyChannel>(
+        self,
+        channel: C,
+        call: AuthenticatedNodeCall,
+        deadline: Instant,
+    ) -> Result<AuthenticatedSubmit<C>, ExchangeError> {
         self.binding
             .owner()
             .verify_followup(&call, self.binding.owner().request_id())
@@ -74,6 +83,23 @@ pub enum StartOutcome<C> {
 }
 
 impl<C: LegacyChannel> AuthenticatedSubmit<C> {
+    /// Reserve only after peer authentication. A pre-existing claim is never
+    /// reopened, even when the previous send or receipt was lost.
+    pub fn reserve_then_claim(
+        self,
+        writer: &mut WriterSession,
+        now: i64,
+        expires: i64,
+    ) -> Result<StartOutcome<C>, ExchangeError> {
+        if Instant::now() >= self.deadline {
+            return Err(ExchangeError::DeadlineBeforeSend);
+        }
+        writer
+            .reserve(&self.binding, now, expires)
+            .map_err(ExchangeError::Ledger)?;
+        self.claim(writer, now)
+    }
+
     pub fn claim(
         self,
         writer: &mut WriterSession,
