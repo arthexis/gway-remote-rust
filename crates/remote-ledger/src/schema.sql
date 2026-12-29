@@ -3,14 +3,14 @@ CREATE TABLE ledger_identity (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     id TEXT NOT NULL,
     writer_path TEXT
-);
-CREATE TABLE request_kinds (code TEXT PRIMARY KEY NOT NULL) STRICT;
-CREATE TABLE request_states (code TEXT PRIMARY KEY NOT NULL) STRICT;
+) STRICT, WITHOUT ROWID;
+CREATE TABLE request_kinds (code TEXT PRIMARY KEY NOT NULL) STRICT, WITHOUT ROWID;
+CREATE TABLE request_states (code TEXT PRIMARY KEY NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE worker_evidence_kinds (
     code TEXT PRIMARY KEY NOT NULL,
     rank INTEGER NOT NULL UNIQUE CHECK(rank>=0)
-) STRICT;
-CREATE TABLE event_origins (code TEXT PRIMARY KEY NOT NULL) STRICT;
+) STRICT, WITHOUT ROWID;
+CREATE TABLE event_origins (code TEXT PRIMARY KEY NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE profile_definitions (
     profile_id TEXT PRIMARY KEY NOT NULL,
     profile TEXT NOT NULL,
@@ -21,7 +21,7 @@ CREATE TABLE profile_definitions (
     UNIQUE(profile, wire_version, runtime_seconds, effective_memory_bytes),
     CHECK(wire_memory_bytes IS NULL OR
           wire_memory_bytes=effective_memory_bytes)
-) STRICT;
+) STRICT, WITHOUT ROWID;
 CREATE TABLE requests (
     request_id TEXT PRIMARY KEY NOT NULL,
     principal TEXT NOT NULL,
@@ -33,7 +33,7 @@ CREATE TABLE requests (
     expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
     profile_id TEXT REFERENCES profile_definitions(profile_id),
     CHECK((kind='profiled')=(profile_id IS NOT NULL))
-) STRICT;
+) STRICT, WITHOUT ROWID;
 CREATE TABLE request_events (
     request_id TEXT NOT NULL REFERENCES requests(request_id),
     event_no INTEGER NOT NULL CHECK(event_no>=1),
@@ -50,7 +50,7 @@ CREATE TABLE request_events (
         OR (state NOT IN ('dispatched','succeeded','failed','cancelled','timed_out','unknown')
             AND worker_evidence='none' AND cancel_requested=0)
     )
-) STRICT;
+) STRICT, WITHOUT ROWID;
 
 -- Stable codes are persisted, not editable UI authorization controls.
 INSERT INTO request_kinds VALUES ('ordinary'),('profiled'),('deployment');

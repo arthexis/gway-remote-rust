@@ -68,7 +68,7 @@ authoritative. Proposed entities are marked as such.
   timestamps, profile definition and evidence. Does not include payload.
   Latest row by indexed `(request_id,event_no)`; no materialized view or
   separate current-state update. Enforce append-only at SQL boundary with
-  constraints/triggers, and strict startup schema validation. Missing initial
+  constraints/triggers and WITHOUT ROWID tables, and strict startup schema validation. Missing initial
   event, malformed constants, corrupt relationship, unexpected schema or
   skipped event sequence fail closed rather than appear as absence.
 - `request_history` is a second ordinary SQL view over all events and
@@ -191,3 +191,5 @@ Distinguish durable lifecycle evidence from application logging:
 Actual exit-code persistence and the OS-specific error journal are separate
 follow-up implementation increments; the schema 6 state/event split is
 their foundation.
+
+Schema review correction: all physical tables are STRICT, WITHOUT ROWID to prevent replacement through hidden physical row identifiers. On open, verify initial event origin/state, chronology, contiguous sequence, nondecreasing evidence and cancellation, and no terminal state change or identical duplicate event. Corrupt restored data must fail closed even when the exact schema objects are present.

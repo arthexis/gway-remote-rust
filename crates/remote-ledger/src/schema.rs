@@ -54,7 +54,22 @@ pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
     // A missing initial event is corruption, never equivalent to a missing ID.
     let invalid: bool=db.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests r WHERE NOT EXISTS(SELECT 1 FROM request_events e WHERE e.request_id=r.request_id AND e.event_no=1))
-            OR EXISTS(SELECT 1 FROM request_events GROUP BY request_id HAVING MIN(event_no)<>1 OR MAX(event_no)<>COUNT(*))",
+            OR EXISTS(SELECT 1 FROM request_events GROUP BY request_id HAVING MIN(event_no)<>1 OR MAX(event_no)<>COUNT(*))
+            OR EXISTS(
+                SELECT 1 FROM request_events e JOIN requests r ON e.request_id=r.request_id
+                LEFT JOIN request_events prior ON prior.request_id=e.request_id AND prior.event_no=e.event_no-1
+                WHERE e.observed_at<r.created_at
+                   OR (e.event_no=1 AND NOT ((e.origin='reservation' AND e.state='reserved'
+                         AND e.worker_evidence='none' AND e.cancel_requested=0) OR e.origin='legacy_import'))
+                   OR (e.event_no>1 AND (prior.request_id IS NULL OR e.origin IN ('reservation','legacy_import')
+                         OR e.observed_at<prior.observed_at OR e.cancel_requested<prior.cancel_requested
+                         OR (SELECT rank FROM worker_evidence_kinds WHERE code=e.worker_evidence) <
+                            (SELECT rank FROM worker_evidence_kinds WHERE code=prior.worker_evidence)
+                         OR (prior.state IN ('succeeded','failed','cancelled','timed_out','unknown',
+                             'expired_before_dispatch','capacity_exhausted','capacity_or_admission') AND prior.state<>e.state)
+                         OR (prior.state=e.state AND prior.worker_evidence=e.worker_evidence
+                             AND prior.cancel_requested=e.cancel_requested)))
+            )",
         [], |row| row.get(0)).map_err(|_| LedgerError::InvalidSchema)?;
     if invalid {
         return Err(LedgerError::InvalidSchema);
