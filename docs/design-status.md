@@ -236,3 +236,9 @@ Fuentes: [arquitectura](architecture.md), [autoridad](authority.md),
 [ledger](ledger.md), [modelo](data-model.md), [migración](migration.md),
 [DDL](../crates/remote-ledger/src/schema.sql) y
 [validación de presupuesto](../crates/remote-protocol/src/gateway.rs).
+
+### Secuencias de comandos propuestas
+
+El [contrato de secuencias de node_exec](node-exec-sequences.md) propone una
+recepción padre con un hijo durable y un presupuesto independiente por comando.
+La forma escalar sigue disponible y el alcance de implementación está pendiente.
