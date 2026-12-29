@@ -1,9 +1,9 @@
-# GWay Remote Rust — corte de diseño posterior a #22
+# GWay Remote Rust — corte de diseño posterior a #23
 
-Base integrada en main: `b4d86ce6cf172b46973c8a78d422fde8a8305c06`.
-[PR #22](https://github.com/arthexis/gway-remote-rust/pull/22) y
-[CI del commit integrado 52442984651](https://github.com/arthexis/gway-remote-rust/actions/runs/52442984651):
-4/4 en verde y 175 pruebas Linux. Baseline Python:
+Base integrada en main: `635a64cca2ce0ee2e77c0ed5a4a15a06b92838ce`.
+[PR #23](https://github.com/arthexis/gway-remote-rust/pull/23) y
+[CI del commit integrado 52450091983](https://github.com/arthexis/gway-remote-rust/actions/runs/52450091983):
+4/4 en verde y 181 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -79,7 +79,7 @@ publicación atómica requiere enlaces físicos locales. En Windows queda
 pendiente la barrera externa de persistencia del directorio. La evidencia
 caduca al perder el control exclusivo de los archivos.
 
-## Admisión del escritor en revisión
+## Admisión integrada en #23
 
 La [PR #23](https://github.com/arthexis/gway-remote-rust/pull/23) introduce
 límites por sesión para el archivo principal y una muestra de espacio libre
@@ -88,6 +88,16 @@ para completar las transiciones pendientes. Antes de instalar, dimensionar y
 ensayar el [margen de seguimiento](ledger.md) con el máximo previsto de
 trabajos activos. La reversión del servicio con recibos posteriores sigue
 pendiente.
+
+## Margen de eventos en revisión
+
+La [PR #24](https://github.com/arthexis/gway-remote-rust/pull/24), implementación
+`eaed262b60b1cb6651017cd41aad4dadfec30bb9`, estima dentro de la transacción
+los eventos pendientes de todos los trabajos. Incluye la cancelación y el
+código de salida tardío tras vencer el resultado. En la prueba de 72/76 KiB
+la admisión se cierra a tiempo para guardar el resultado. La estimación no
+reserva bloques físicos. Ante un fallo de escritura se debe verificar el
+estado durable y reconciliar sin repetir el despacho.
 
 ## Decisiones de diseño pendientes de implementación
 

@@ -301,7 +301,7 @@ and rollback journal sidecars disqualify either image. Provision separate
 capacity for filesystem allocation, metadata, interrupted attempts, journals
 and serving traffic.
 
-## Active writer byte policy (PR #23 preview)
+## Active writer byte policy (integrated in #23)
 
 `create_bounded` and `open_bounded` enforce SQLite DELETE journaling and
 reapply the main database page limit for the connection. Divide admission
@@ -319,7 +319,7 @@ Recheck the page footprint after all inserts. An admission failure rolls
 back the new identity. SQLite can reach the hard limit before the final
 check and return a storage error.
 
-### Sizing follow-up space
+### Sizing follow-up space in #23
 
 One extra page is a minimum configuration check. A tree split can require
 multiple pages. In a synthetic Linux run with 4096-byte pages, 72 KiB for
@@ -335,3 +335,24 @@ When storage is exhausted, retain the last confirmed state, restore capacity
 under controlled maintenance and reconcile without replaying a claimed
 operation. Free space is sampled at creation and new admission. Other writers
 on the same volume can consume it before commit.
+
+### Accounting for pending events (PR #24 preview)
+
+After the provisional inserts, subtract the current page count from the
+hard ceiling. Allow two pages for tree splits and count the remaining bytes
+at 384 per event for pages of at least 1 KiB, otherwise 1024 per event.
+These estimates assume the schema 9 UTF-8 layout. If nine events per ID fit,
+skip the scan. Otherwise sum the remaining transitions in `request_current`
+and roll back the new identity if the estimate exceeds the available slots.
+
+The longest tested path adds claim, uncertainty, queued, running, a cancel
+request, terminal status, terminal result, expiry and a delayed exit code.
+The last event enriches the expired observation without reopening the job.
+Duplicate receipts consume no rows. With the same 64 KiB initial image and
+72/76 KiB limits as above, the first ordinary reservation fits and the second
+is refused. The first result persists after reopening. Tests also interleave
+claims and cancellation with 512 through 8192 byte pages and mixed payloads.
+
+Fragmentation, deeper splits, journal space and concurrent volume use can
+still cause failures. The allowance is an admission estimate. Never infer
+a terminal outcome or permission to resend from a storage error.

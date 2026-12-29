@@ -309,3 +309,6 @@ fn provisioned_followup_space_allows_interleaved_jobs_to_drain_after_admission_c
     }
     assert!(length(&path) <= cap.database_bytes);
 }
+
+#[path = "headroom.rs"]
+mod headroom;
