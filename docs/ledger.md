@@ -142,3 +142,20 @@ Claimed rows may only be followed up using correlated worker evidence.
 The normal claim path persists pre-dispatch expiry if needed. The list
 does not include already terminal/rejected rows. No legacy migration,
 physical free-space policy or transport has been activated by this increment.
+
+Review correction: the unshipped schema advances to 4. The singleton
+`ledger_identity.writer_path` binds a serving store to its private canonical
+installation path; isolated low-level ledgers have NULL. The low-level open
+cannot open a serving store and the serving open cannot adopt an unbound
+store. Reject aliased/relocated paths (Unix also rejects multiply linked
+database files) and require the existing empty lock file on reopen rather
+than silently creating another writer lock. A nonempty lock is invalid and
+must never be truncated. Windows installation still verifies private ACLs;
+the persisted path binding also prevents a distinct directory lock from
+claiming the same database through a Windows hardlink. Import and relocation
+need a deliberate offline procedure; no such migration is implemented.
+
+Recovery excludes only recognized terminal/rejected states, so a malformed
+unrecognized state surfaces as an invalid record. Separate first-page and
+cursor queries permit a request-ID index seek. No new data was deployed
+or migrated by changing this preview schema.

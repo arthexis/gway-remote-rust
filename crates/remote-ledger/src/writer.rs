@@ -16,8 +16,9 @@ pub struct WriterSession {
 
 impl WriterSession {
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        let lease = acquire(path)?;
-        let mut ledger = Ledger::create_new(path)?;
+        let canonical = writer_path(path)?;
+        let lease = acquire(path, true)?;
+        let mut ledger = Ledger::create_bound(path, Some(&canonical))?;
         ledger.record_limit = Some(record_limit);
         Ok(Self {
             ledger,
@@ -30,8 +31,9 @@ impl WriterSession {
         if !fs::symlink_metadata(path).map_err(storage)?.is_file() {
             return Err(LedgerError::Storage);
         }
-        let lease = acquire(path)?;
-        let mut ledger = Ledger::open_existing(path)?;
+        let canonical = writer_path(path)?;
+        let lease = acquire(path, false)?;
+        let mut ledger = Ledger::open_bound(path, Some(&canonical))?;
         ledger.record_limit = Some(record_limit);
         Ok(Self {
             ledger,
@@ -92,14 +94,22 @@ impl WriterSession {
         let limit = limit.get().min(MAX_RECOVERY_PAGE) as usize;
         let tx = self.ledger.db.transaction().map_err(storage)?;
         let ids = {
-            let mut statement = tx
-                .prepare(
-                    "SELECT request_id FROM requests
-                 WHERE state IN ('reserved','dispatching','uncertain','dispatched')
-                   AND (?1 IS NULL OR request_id > ?1)
-                 ORDER BY request_id LIMIT ?2",
+            // Separate cursor and first-page SQL so SQLite can seek by PK.
+            // Exclude only known completed states; corrupted/unknown states
+            // must reach lookup() and fail rather than vanish from recovery.
+            const FILTER: &str = "state NOT IN ('expired_before_dispatch',
+                'capacity_exhausted','capacity_or_admission','succeeded','failed',
+                'cancelled','timed_out','unknown')";
+            let sql = if after.is_some() {
+                format!(
+                    "SELECT request_id FROM requests WHERE request_id > ?1 AND {FILTER} ORDER BY request_id LIMIT ?2"
                 )
-                .map_err(storage)?;
+            } else {
+                format!(
+                    "SELECT request_id FROM requests WHERE {FILTER} ORDER BY request_id LIMIT ?2"
+                )
+            };
+            let mut statement = tx.prepare(&sql).map_err(storage)?;
             let rows = statement
                 .query_map(
                     params![after.map(|id| id.to_string()), (limit + 1) as i64],
@@ -175,7 +185,26 @@ pub struct RecoveryPage {
     pub next_after: Option<RequestId>,
 }
 
-fn acquire(path: &Path) -> Result<fs::File, LedgerError> {
+// Every serving ledger is bound to its canonical installation path at
+// creation, including Windows where stable std does not expose link count.
+// Offline migration must deliberately create/rebind a staged store, not
+// silently claim a copied or hardlinked live database.
+fn writer_path(path: &Path) -> Result<String, LedgerError> {
+    protected_parent(path)?;
+    let parent = path
+        .parent()
+        .ok_or(LedgerError::Storage)?
+        .canonicalize()
+        .map_err(storage)?;
+    let file = path.file_name().ok_or(LedgerError::Storage)?;
+    let canonical = parent.join(file);
+    canonical
+        .to_str()
+        .map(str::to_owned)
+        .ok_or(LedgerError::Storage)
+}
+
+fn acquire(path: &Path, create: bool) -> Result<fs::File, LedgerError> {
     protected_parent(path)?;
     if path.file_name() == Some(OsStr::new(LOCK_NAME)) {
         return Err(LedgerError::Storage);
@@ -188,9 +217,19 @@ fn acquire(path: &Path) -> Result<fs::File, LedgerError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = match options.open(&lock) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+    let created = if create {
+        options.open(&lock).map(Some)
+    } else {
+        Ok(None)
+    };
+    let file = match created {
+        Ok(Some(file)) => file,
+        result => {
+            if let Err(error) = result
+                && error.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(storage(error));
+            }
             // Trusted installation directory; never follow a preexisting
             // symlink or replace/unlink a lock file, including on restart.
             validate_lock(&fs::symlink_metadata(&lock).map_err(storage)?)?;
@@ -200,7 +239,6 @@ fn acquire(path: &Path) -> Result<fs::File, LedgerError> {
                 .open(&lock)
                 .map_err(storage)?
         }
-        Err(error) => return Err(storage(error)),
     };
     validate_lock(&file.metadata().map_err(storage)?)?;
     file.try_lock().map_err(|error| match error {
@@ -211,7 +249,7 @@ fn acquire(path: &Path) -> Result<fs::File, LedgerError> {
 }
 
 fn validate_lock(metadata: &fs::Metadata) -> Result<(), LedgerError> {
-    if !metadata.is_file() {
+    if !metadata.is_file() || metadata.len() != 0 {
         return Err(LedgerError::Storage);
     }
     #[cfg(unix)]

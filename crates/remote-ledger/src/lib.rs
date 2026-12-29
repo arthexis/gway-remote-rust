@@ -16,7 +16,7 @@ mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -302,6 +302,10 @@ impl Ledger {
     /// Create only a fresh file at a trusted installation-owned path.
     /// Never initialize, migrate, overwrite or adopt a pre-existing DB.
     pub fn create_new(path: &Path) -> Result<Self, LedgerError> {
+        Self::create_bound(path, None)
+    }
+
+    fn create_bound(path: &Path, writer_path: Option<&str>) -> Result<Self, LedgerError> {
         protected_parent(path)?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -328,7 +332,7 @@ impl Ledger {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(storage)?;
         tx.execute_batch(
-            "CREATE TABLE ledger_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+            "CREATE TABLE ledger_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, writer_path TEXT);
              CREATE TABLE requests (
                 request_id TEXT PRIMARY KEY NOT NULL,
                 principal TEXT NOT NULL,
@@ -360,8 +364,8 @@ impl Ledger {
              ) STRICT;",
         ).map_err(storage)?;
         tx.execute(
-            "INSERT INTO ledger_identity VALUES (1,?1)",
-            [identity.to_string()],
+            "INSERT INTO ledger_identity VALUES (1,?1,?2)",
+            params![identity.to_string(), writer_path],
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
@@ -374,9 +378,16 @@ impl Ledger {
 
     /// Opens exactly our schema; never creates or migrates an existing DB.
     pub fn open_existing(path: &Path) -> Result<Self, LedgerError> {
+        Self::open_bound(path, None)
+    }
+
+    fn open_bound(path: &Path, expected_writer_path: Option<&str>) -> Result<Self, LedgerError> {
         let mut db = open_file(path)?;
         let tx = db.transaction().map_err(storage)?;
-        let identity = validate_schema(&tx)?;
+        let (identity, writer_path) = validate_schema(&tx)?;
+        if writer_path.as_deref() != expected_writer_path {
+            return Err(LedgerError::WrongLedger);
+        }
         // A read transaction ensures the marker, shape and identity come
         // from one snapshot; no schema repair or write on open.
         tx.commit().map_err(storage)?;
@@ -665,7 +676,7 @@ fn terminal_observation(
 // Validate the actual table contract instead of trusting header markers.
 // A missing/nonunique requests table is not safe to serve even if the old
 // application ID survived. This does not migrate or recreate anything.
-fn validate_schema(db: &Connection) -> Result<RequestId, LedgerError> {
+fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>), LedgerError> {
     let invalid = |_| LedgerError::InvalidSchema;
     let app: i64 = db
         .pragma_query_value(None, "application_id", |r| r.get(0))
@@ -702,10 +713,14 @@ fn validate_schema(db: &Connection) -> Result<RequestId, LedgerError> {
         db,
         "ledger_identity",
         false,
-        &[("singleton", "INTEGER", 0, 1), ("id", "TEXT", 1, 0)],
+        &[
+            ("singleton", "INTEGER", 0, 1),
+            ("id", "TEXT", 1, 0),
+            ("writer_path", "TEXT", 0, 0),
+        ],
     )?;
     let mut statement = db
-        .prepare("SELECT singleton,id FROM ledger_identity")
+        .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;
     let mut rows = statement.query([]).map_err(invalid)?;
     let row = rows
@@ -714,10 +729,14 @@ fn validate_schema(db: &Connection) -> Result<RequestId, LedgerError> {
         .ok_or(LedgerError::InvalidSchema)?;
     let singleton: i64 = row.get(0).map_err(invalid)?;
     let identity: String = row.get(1).map_err(invalid)?;
+    let writer_path: Option<String> = row.get(2).map_err(invalid)?;
     if singleton != 1 || rows.next().map_err(invalid)?.is_some() {
         return Err(LedgerError::InvalidSchema);
     }
-    identity.parse().map_err(|_| LedgerError::InvalidSchema)
+    Ok((
+        identity.parse().map_err(|_| LedgerError::InvalidSchema)?,
+        writer_path,
+    ))
 }
 fn validate_table(
     db: &Connection,
@@ -931,7 +950,10 @@ fn open_file(path: &Path) -> Result<Connection, LedgerError> {
         use std::os::unix::fs::MetadataExt;
         let parent =
             fs::symlink_metadata(path.parent().ok_or(LedgerError::Storage)?).map_err(storage)?;
-        if info.mode() & 0o077 != 0 || (parent.uid() != info.uid() && parent.uid() != 0) {
+        if info.mode() & 0o077 != 0
+            || info.nlink() != 1
+            || (parent.uid() != info.uid() && parent.uid() != 0)
+        {
             return Err(LedgerError::Storage);
         }
     }
