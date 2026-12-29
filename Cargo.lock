@@ -205,6 +205,8 @@ dependencies = [
  "remote-auth",
  "remote-protocol",
  "rusqlite",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

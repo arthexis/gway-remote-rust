@@ -4,12 +4,16 @@
 #![forbid(unsafe_code)]
 
 use remote_auth::{RequestKind, RequestOwner};
-use remote_protocol::{RequestId, Sha256Digest, StartRejection, TerminalState};
+use remote_protocol::{
+    ProfileBinding, ProfileWireVersion, RequestId, Sha256Digest, ShellCommand, StartRejection,
+    TerminalState,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 use std::{fmt, fs, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -46,27 +50,83 @@ fn storage<T>(_: T) -> LedgerError {
     LedgerError::Storage
 }
 
-/// Whole immutable binding. The serving layer obtains owner from the
-/// authenticated route and computes the digest of the exact canonical command
-/// or provider deployment payload, including the negotiated budget/revision.
-/// No plaintext command or credential is stored by this increment.
+/// Immutable owner, payload digest and negotiated execution profile. Digest
+/// construction for execution uses the legacy compact JSON tuple, preserving
+/// exact command bytes and v2/v3 distinction. No command text is persisted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestBinding {
     owner: RequestOwner,
     payload_digest: Sha256Digest,
+    profile: Option<ProfileBinding>,
 }
 impl RequestBinding {
-    pub const fn new(owner: RequestOwner, payload_digest: Sha256Digest) -> Self {
-        Self {
+    /// Only for trusted ledger import/decoded records or a provider-owned
+    /// immutable deployment digest. Never accept a digest from public input.
+    pub fn from_trusted_digest(
+        owner: RequestOwner,
+        payload_digest: Sha256Digest,
+        profile: Option<ProfileBinding>,
+    ) -> Result<Self, LedgerError> {
+        if (owner.kind() == RequestKind::ProfiledExecution) != profile.is_some() {
+            return Err(LedgerError::BindingMismatch);
+        }
+        Ok(Self {
             owner,
             payload_digest,
+            profile,
+        })
+    }
+    pub fn execution(
+        owner: RequestOwner,
+        command: &ShellCommand,
+        profile: Option<ProfileBinding>,
+    ) -> Result<Self, LedgerError> {
+        if !matches!(
+            (owner.kind(), profile),
+            (RequestKind::OrdinaryExecution, None) | (RequestKind::ProfiledExecution, Some(_))
+        ) {
+            return Err(LedgerError::BindingMismatch);
         }
+        let mut tuple = vec![
+            serde_json::json!(owner.node().as_str()),
+            serde_json::json!(command.as_str()),
+            serde_json::json!(owner.principal().to_string()),
+            serde_json::json!(owner.host_key().storage_digest().to_string()),
+        ];
+        if let Some(binding) = profile {
+            tuple.extend([
+                serde_json::json!(binding.version().number()),
+                serde_json::json!(binding.profile().wire_name()),
+                serde_json::json!(binding.runtime_seconds()),
+            ]);
+            if binding.version() == ProfileWireVersion::RuntimeAndMemory {
+                tuple.push(serde_json::json!(binding.memory_bytes().get()));
+            }
+        }
+        let canonical = serde_json::to_vec(&tuple).map_err(storage)?;
+        let digest = Sha256Digest::from_bytes(Sha256::digest(canonical).into());
+        Self::from_trusted_digest(owner, digest, profile)
     }
     pub fn owner(&self) -> &RequestOwner {
         &self.owner
     }
     pub const fn payload_digest(&self) -> Sha256Digest {
         self.payload_digest
+    }
+    pub const fn profile(&self) -> Option<ProfileBinding> {
+        self.profile
+    }
+
+    fn storage_profile(&self) -> (Option<u32>, Option<u8>, Option<i64>) {
+        match self.profile {
+            None => (None, None, None),
+            Some(binding) => (
+                Some(binding.runtime_seconds()),
+                Some(binding.version().number()),
+                (binding.version() == ProfileWireVersion::RuntimeAndMemory)
+                    .then(|| binding.memory_bytes().get() as i64),
+            ),
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,7 +281,19 @@ impl Ledger {
                     'succeeded','failed','cancelled','timed_out','unknown')),
                 created_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
-                updated_at INTEGER NOT NULL CHECK(updated_at>=created_at)
+                updated_at INTEGER NOT NULL CHECK(updated_at>=created_at),
+                runtime_seconds INTEGER,
+                profile_version INTEGER,
+                memory_max_bytes INTEGER,
+                CHECK(
+                    (kind!='profiled' AND runtime_seconds IS NULL AND profile_version IS NULL AND memory_max_bytes IS NULL)
+                    OR (kind='profiled' AND runtime_seconds IS NOT NULL AND runtime_seconds IN (300,900)
+                        AND profile_version IS NOT NULL AND
+                        ((profile_version=2 AND memory_max_bytes IS NULL)
+                         OR (profile_version=3 AND memory_max_bytes IS NOT NULL
+                             AND ((runtime_seconds=300 AND memory_max_bytes=536870912)
+                               OR (runtime_seconds=900 AND memory_max_bytes=1073741824)))))
+                )
              ) STRICT;",
         ).map_err(storage)?;
         tx.execute(
@@ -269,8 +341,9 @@ impl Ledger {
             return Err(LedgerError::InvalidDeadline);
         }
         let owner = &binding.owner;
+        let (runtime, version, memory) = binding.storage_profile();
         tx.execute(
-            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,'reserved',?7,?8,?7)",
+            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,'reserved',?7,?8,?7,?9,?10,?11)",
             params![
                 owner.request_id().to_string(),
                 owner.principal().to_string(),
@@ -279,7 +352,10 @@ impl Ledger {
                 kind_storage(owner.kind()),
                 binding.payload_digest.to_string(),
                 now,
-                expires
+                expires,
+                runtime,
+                version,
+                memory
             ],
         )
         .map_err(storage)?;
@@ -403,6 +479,9 @@ fn validate_schema(db: &Connection) -> Result<RequestId, LedgerError> {
             ("created_at", "INTEGER", 1, 0),
             ("expires_at", "INTEGER", 1, 0),
             ("updated_at", "INTEGER", 1, 0),
+            ("runtime_seconds", "INTEGER", 0, 0),
+            ("profile_version", "INTEGER", 0, 0),
+            ("memory_max_bytes", "INTEGER", 0, 0),
         ],
     )?;
     validate_table(
@@ -491,14 +570,28 @@ fn kind_storage(kind: RequestKind) -> &'static str {
 }
 fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
     let row = db.query_row(
-        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at FROM requests WHERE request_id=?1",
+        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes FROM requests WHERE request_id=?1",
         [id.to_string()], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
             row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
             row.get::<_, i64>(6)?, row.get::<_, i64>(7)?, row.get::<_, i64>(8)?,
+            row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?, row.get::<_, Option<i64>>(11)?,
         )),
     ).optional().map_err(storage)?;
-    let Some((principal, node, host_key, kind, digest, state, created, expires, updated)) = row
+    let Some((
+        principal,
+        node,
+        host_key,
+        kind,
+        digest,
+        state,
+        created,
+        expires,
+        updated,
+        runtime,
+        version,
+        memory,
+    )) = row
     else {
         return Ok(None);
     };
@@ -521,8 +614,25 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
     );
     let digest = digest.parse().map_err(|_| LedgerError::InvalidSchema)?;
     let state = LedgerState::from_storage(&state)?;
+    let profile = match (runtime, version, memory) {
+        (None, None, None) => None,
+        (Some(runtime), Some(version), memory) => Some(
+            ProfileBinding::from_wire(
+                u64::try_from(runtime).map_err(|_| LedgerError::InvalidSchema)?,
+                u64::try_from(version).map_err(|_| LedgerError::InvalidSchema)?,
+                memory
+                    .map(u64::try_from)
+                    .transpose()
+                    .map_err(|_| LedgerError::InvalidSchema)?,
+            )
+            .map_err(|_| LedgerError::InvalidSchema)?,
+        ),
+        _ => return Err(LedgerError::InvalidSchema),
+    };
+    let binding = RequestBinding::from_trusted_digest(owner, digest, profile)
+        .map_err(|_| LedgerError::InvalidSchema)?;
     Ok(Some(RequestSnapshot {
-        binding: RequestBinding::new(owner, digest),
+        binding,
         state,
         created_at: created,
         expires_at: expires,

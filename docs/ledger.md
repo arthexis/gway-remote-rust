@@ -53,3 +53,25 @@ directory; the transport and service must use the existing protected
 installation paths. Windows compilation/test does not establish ACL security;
 the eventual installation verifies the private ACL. The library does not
 interact with any live database or node in this phase.
+
+## R3b.1: typed immutable execution payload and budget
+
+The serving layer constructs an execution binding from the authenticated
+owner, validated ShellCommand and an exact negotiated ProfileBinding (ordinary
+has none). The digest uses the historical compact UTF-8 JSON tuple of
+node, command, principal and host-key fingerprint, extended for a negotiated
+profile by its version, name, seconds and, for v3, memory. v2 intentionally
+omits memory. The command is hashed without normalization and not persisted.
+Profile v2/v3, runtime and optional memory are durable columns so result
+reconciliation after a restart can verify the exact negotiated contract.
+An ordinary or deployment owner cannot carry an execution profile; a profiled
+owner cannot omit it. The trusted import/digest constructor is for verified
+persisted bindings, not caller-provided hashes; deployment-specific canonical
+payload construction remains with the owning deployment phase.
+
+The development schema changes from 1 to 2, with no production migration:
+neither schema has been deployed. Open rejects an older/incompatible schema;
+R3c will implement explicit migration procedures. Previous request-ID and
+atomic claim invariants remain, including original expiration and binding
+on duplicate reserve. Actual worker result reconciliation and cancellation
+follow in R3b.2.

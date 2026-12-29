@@ -22,6 +22,28 @@ FIXTURES = PROTOCOL / "tests/fixtures"
 
 
 class LegacyExecutionParityTest(unittest.TestCase):
+    def test_execution_digest_corpus_matches_pinned_python(self):
+        from gway_remote.watchtower_exec_transport import _digest
+        from gway_remote.node_exec_contract import DEFAULT_MEMORY_BYTES, validate_command
+
+        fixture = ROOT / "crates/remote-ledger/tests/fixtures/legacy_execution_digests.jsonl"
+        with fixture.open(encoding="utf-8") as cases:
+            for line in cases:
+                case = json.loads(line)
+                with self.subTest(case=case["name"]):
+                    node, command, principal, host_key, profile, memory = (
+                        case[field] for field in ("node", "command", "principal", "host_key",
+                                                  "profile", "memory_max_bytes")
+                    )
+                    validate_command(node, command)
+                    self.assertEqual(_digest(node, command, principal, host_key, profile, memory),
+                                     case["digest"])
+                    if case["profile_version"] == 2:
+                        self.assertEqual(
+                            _digest(node, command, principal, host_key, profile, DEFAULT_MEMORY_BYTES),
+                            case["digest"],
+                        )
+
     def test_git_sha_and_digest_cannot_substitute_for_request_id(self):
         with TemporaryDirectory(prefix="legacy-id-compile-fail-") as scratch:
             project = Path(scratch)

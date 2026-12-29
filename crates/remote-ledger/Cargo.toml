@@ -13,3 +13,5 @@ workspace = true
 remote-protocol = { path = "../remote-protocol" }
 remote-auth = { path = "../remote-auth" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde_json = "1"
+sha2 = "0.11"
