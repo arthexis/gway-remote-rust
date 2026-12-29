@@ -81,7 +81,13 @@ fn validate(owner: &PythonHealthOwner) -> Result<(), LedgerError> {
     }
 }
 
-fn insert(db: &Connection, owner: &PythonHealthOwner) -> Result<(), LedgerError> {
+const INSERT_HEALTH: &str = "INSERT INTO gateway_health_routes VALUES (?1,?2,?3,?4)";
+
+fn insert(
+    db: &Connection,
+    statement: &mut rusqlite::Statement<'_>,
+    owner: &PythonHealthOwner,
+) -> Result<(), LedgerError> {
     validate(owner)?;
     if matches!(owner.kind, PythonHealthKind::Probe(_)) && scoped_periodic_id(db, owner.request_id)?
     {
@@ -91,8 +97,7 @@ fn insert(db: &Connection, owner: &PythonHealthOwner) -> Result<(), LedgerError>
         PythonHealthKind::Periodic => ("periodic", None),
         PythonHealthKind::Probe(p) => ("probe", Some(p.to_string())),
     };
-    db.prepare_cached("INSERT INTO gateway_health_routes VALUES (?1,?2,?3,?4)")
-        .map_err(storage)?
+    statement
         .execute(params![
             owner.request_id.to_string(),
             owner.node.as_str(),
@@ -120,8 +125,9 @@ pub(super) fn seed_health(
     if owners.len() > (limit.get().saturating_sub(route_count(db)?)) as usize {
         return Err(LedgerError::Capacity);
     }
+    let mut statement = db.prepare(INSERT_HEALTH).map_err(storage)?;
     for owner in owners {
-        insert(db, owner)?;
+        insert(db, &mut statement, owner)?;
     }
     for owner in owners {
         if health_owner(db, owner.request_id)?.as_ref() != Some(owner) {
@@ -230,7 +236,7 @@ impl WriterSession {
         if let Some(budget) = ledger.byte_budget {
             budget.check_admission(&tx)?;
         }
-        insert(&tx, owner)?;
+        insert(&tx, &mut tx.prepare(INSERT_HEALTH).map_err(storage)?, owner)?;
         if let Some(budget) = ledger.byte_budget {
             budget.check_pages(&tx, count + 1)?;
         }
