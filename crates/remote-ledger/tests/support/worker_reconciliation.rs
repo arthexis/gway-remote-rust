@@ -82,7 +82,7 @@ fn peer(user: u8, node: &str, key: &str, intent: NodeIntent) -> AuthenticatedNod
         .unwrap()
 }
 
-fn ordinary_peer() -> AuthenticatedNodeCall {
+pub(super) fn ordinary_peer() -> AuthenticatedNodeCall {
     peer(1, NODE, KEY, NodeIntent::OrdinaryExecution)
 }
 
@@ -129,14 +129,14 @@ fn result(status: &str) -> Value {
            "started_at": null, "finished_at": null})
 }
 
-fn active(rid: RequestId, status: &str, cancel: bool) -> NodeReply {
+pub(super) fn active(rid: RequestId, status: &str, cancel: bool) -> NodeReply {
     let mut fields = result(status);
     fields["progress"] =
         json!({"resume_cursor": 0, "available_bytes": 0, "cancel_requested": cancel});
     reply(NODE, rid, "result", None, fields)
 }
 
-fn cancel(rid: RequestId, status: &str) -> NodeReply {
+pub(super) fn cancel(rid: RequestId, status: &str) -> NodeReply {
     reply(NODE, rid, "cancel", None, json!({"status": status}))
 }
 
