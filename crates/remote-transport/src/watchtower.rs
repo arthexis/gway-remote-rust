@@ -10,8 +10,8 @@ use remote_auth::{
     NodeRoute, PrincipalId, resolve_node_route,
 };
 use remote_ledger::{
-    ExecutionBackend, GatewayOwnership, GatewayRouteClaim, LedgerError, PythonOwnership,
-    RequestBinding, RequestSnapshot, WriterSession,
+    ExecutionBackend, GatewayOwnership, GatewayRouteClaim, GatewaySendPermit, LedgerError,
+    PythonOwnership, RequestBinding, RequestSnapshot, WriterSession,
 };
 use remote_protocol::{
     BudgetRequest, GatewayExecArgs, LegacyOperation, LegacyRequest, NodeId, NodeObservation,
@@ -28,7 +28,7 @@ pub struct ExecutionRoutes {
 }
 
 pub enum Submission {
-    Python(GatewayExecArgs),
+    Python(PythonSubmit),
     PythonPrior(PythonRecovery),
     Rust(PilotSubmit),
 }
@@ -81,11 +81,16 @@ impl ExecutionRoutes {
         }
         if prior.is_none() && !selected {
             return match writer
-                .assign_gateway_backend(&args, principal, ExecutionBackend::Python)
+                .claim_gateway_dispatch(&args, principal, ExecutionBackend::Python)
                 .map_err(ledger)?
             {
-                GatewayRouteClaim::New(ExecutionBackend::Python) => Ok(Submission::Python(args)),
-                GatewayRouteClaim::Prior(GatewayOwnership::Python(origin)) => {
+                (GatewayRouteClaim::New(ExecutionBackend::Python), Some(permit)) => {
+                    Ok(Submission::Python(PythonSubmit {
+                        args,
+                        _permit: permit,
+                    }))
+                }
+                (GatewayRouteClaim::Prior(GatewayOwnership::Python(origin)), None) => {
                     Ok(Submission::PythonPrior(PythonRecovery::new(
                         id,
                         args.node(),
@@ -115,15 +120,19 @@ impl ExecutionRoutes {
         if frame.len() > REQUEST_LIMIT {
             return Err(RouteError::Exchange(ExchangeError::Unsupported));
         }
-        match writer
-            .assign_gateway_backend(&args, principal, ExecutionBackend::Rust)
+        let permit = match writer
+            .claim_gateway_dispatch(&args, principal, ExecutionBackend::Rust)
             .map_err(ledger)?
         {
-            GatewayRouteClaim::New(ExecutionBackend::Rust)
-            | GatewayRouteClaim::Prior(GatewayOwnership::Rust) => {}
+            (
+                GatewayRouteClaim::New(ExecutionBackend::Rust)
+                | GatewayRouteClaim::Prior(GatewayOwnership::Rust),
+                Some(permit),
+            ) => permit,
             _ => return Err(ledger(LedgerError::BindingMismatch)),
-        }
+        };
         Ok(Submission::Rust(PilotSubmit {
+            permit,
             route,
             args,
             writer_id: writer.ledger_id(),
@@ -294,7 +303,20 @@ fn pilot_route(
     Ok(route)
 }
 
+/// One-shot handoff to the trusted synchronous Python adapter.
+pub struct PythonSubmit {
+    args: GatewayExecArgs,
+    _permit: GatewaySendPermit,
+}
+
+impl PythonSubmit {
+    pub fn dispatch<T>(self, send: impl FnOnce(GatewayExecArgs) -> T) -> T {
+        send(self.args)
+    }
+}
+
 pub struct PilotSubmit {
+    permit: GatewaySendPermit,
     route: NodeRoute,
     args: GatewayExecArgs,
     writer_id: RequestId,
@@ -325,6 +347,7 @@ impl PilotSubmit {
             .map_err(ExchangeError::Ledger)?;
         let submit = PendingSubmit::new(binding)?.authenticated(channel, call, deadline)?;
         Ok(AuthenticatedPilotSubmit {
+            permit: self.permit,
             submit,
             writer_id: self.writer_id,
         })
@@ -349,6 +372,7 @@ impl PilotSubmit {
 }
 
 pub struct AuthenticatedPilotSubmit<C> {
+    permit: GatewaySendPermit,
     submit: AuthenticatedSubmit<C>,
     writer_id: RequestId,
 }
@@ -363,7 +387,11 @@ impl<C: LegacyChannel> AuthenticatedPilotSubmit<C> {
         if writer.ledger_id() != self.writer_id {
             return Err(ExchangeError::Ledger(LedgerError::WrongLedger));
         }
-        self.submit.reserve_then_claim(writer, now, expires)
+        let mut outcome = self.submit.reserve_then_claim(writer, now, expires)?;
+        if let StartOutcome::Claimed(sender) = &mut outcome {
+            sender.gateway_permit = Some(self.permit);
+        }
+        Ok(outcome)
     }
 }
 

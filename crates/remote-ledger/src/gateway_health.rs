@@ -192,6 +192,25 @@ impl WriterSession {
     /// True is a first assignment. False permits reconciliation only. The
     /// caller must preserve uncertainty after an interrupted handoff.
     pub fn claim_python_health(&mut self, owner: &PythonHealthOwner) -> Result<bool, LedgerError> {
+        self.claim_health(owner, false)
+    }
+
+    /// Keeps the timer or fixed-purpose probe sender in the drain until its
+    /// exchange finishes. Existing claims allow observation only.
+    pub fn claim_python_health_dispatch(
+        &mut self,
+        owner: &PythonHealthOwner,
+    ) -> Result<Option<super::GatewaySendPermit>, LedgerError> {
+        Ok(self
+            .claim_health(owner, true)?
+            .then(|| self.gateway_send_permit()))
+    }
+
+    fn claim_health(
+        &mut self,
+        owner: &PythonHealthOwner,
+        tracked: bool,
+    ) -> Result<bool, LedgerError> {
         if !self.gateway {
             return Err(LedgerError::WrongLedger);
         }
@@ -226,6 +245,9 @@ impl WriterSession {
             return Err(LedgerError::BindingMismatch);
         }
         super::gateway_cutover::admit(&tx, &owner.node, ExecutionBackend::Python)?;
+        if !tracked && super::gateway_cutover::requires_permit(&tx)? {
+            return Err(LedgerError::InvalidTransition);
+        }
         let count = route_count(&tx)?;
         if ledger
             .record_limit

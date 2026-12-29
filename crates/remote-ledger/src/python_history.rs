@@ -181,7 +181,14 @@ impl FrozenPythonHistory {
     ) -> Result<(), LedgerError> {
         use super::gateway_cutover;
         let scope = self.scope.as_ref().ok_or(LedgerError::InvalidTransition)?;
-        gateway_cutover::verify_release(writer, self.fence, &scope.nodes, pilot)?;
+        let staged = gateway_cutover::verify_release(
+            writer,
+            self.fence,
+            &scope.nodes,
+            pilot,
+            &self.owners,
+            &self.health,
+        )?;
         self.source
             .pragma_update(None, "query_only", false)
             .map_err(storage)?;
@@ -197,7 +204,7 @@ impl FrozenPythonHistory {
         match prior {
             Ok(prior) if prior == expected => {}
             Ok(_) => return Err(LedgerError::BindingMismatch),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
+            Err(rusqlite::Error::QueryReturnedNoRows) if staged => {
                 self.source
                     .execute(
                         "INSERT INTO request_cutover_target VALUES (1,?1,?2)",
@@ -205,6 +212,7 @@ impl FrozenPythonHistory {
                     )
                     .map_err(storage)?;
             }
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Err(LedgerError::BindingMismatch),
             Err(error) => return Err(storage(error)),
         }
         self.source.execute_batch("COMMIT").map_err(storage)?;

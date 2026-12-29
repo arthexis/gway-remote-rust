@@ -19,7 +19,7 @@ const MAX_RECOVERY_PAGE: u32 = 256;
 /// A persistent empty lock file is not evidence of a living process.
 pub struct WriterSession {
     pub(super) ledger: Ledger,
-    _lease: fs::File,
+    pub(super) lease: std::sync::Arc<fs::File>,
     pub(super) gateway: bool,
 }
 
@@ -186,7 +186,7 @@ impl WriterSession {
         ledger.byte_budget = budget;
         Ok(Self {
             ledger,
-            _lease: lease,
+            lease: std::sync::Arc::new(lease),
             gateway,
         })
     }

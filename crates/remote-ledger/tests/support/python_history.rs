@@ -564,21 +564,55 @@ fn revision_seven_releases_one_writer_and_rolls_back_without_reassigning() {
         writer.assign_gateway_backend(&foreign, caller, ExecutionBackend::Python),
         Err(LedgerError::BindingMismatch)
     );
-    assert_eq!(
-        writer.assign_gateway_backend(&ordinary, caller, ExecutionBackend::Python),
-        Ok(GatewayRouteClaim::New(ExecutionBackend::Python))
-    );
-    assert_eq!(
-        writer.assign_gateway_backend(&rust, caller, ExecutionBackend::Rust),
-        Ok(GatewayRouteClaim::New(ExecutionBackend::Rust))
-    );
-    for owner in [&periodic, &probe] {
-        assert!(writer.claim_python_health(owner).unwrap());
-    }
-    // No receipts were observed for any new claim at this interruption.
+    let (assigned, ordinary_send) = writer
+        .claim_gateway_dispatch(&ordinary, caller, ExecutionBackend::Python)
+        .unwrap();
+    assert_eq!(assigned, GatewayRouteClaim::New(ExecutionBackend::Python));
+    let (assigned, rust_send) = writer
+        .claim_gateway_dispatch(&rust, caller, ExecutionBackend::Rust)
+        .unwrap();
+    assert_eq!(assigned, GatewayRouteClaim::New(ExecutionBackend::Rust));
+    let periodic_send = writer
+        .claim_python_health_dispatch(&periodic)
+        .unwrap()
+        .unwrap();
+    let probe_send = writer
+        .claim_python_health_dispatch(&probe)
+        .unwrap()
+        .unwrap();
     assert!(writer.get(rust.request_id()).unwrap().is_none());
-    writer.rollback_gateway_to_python().unwrap();
+    writer.begin_gateway_drain().unwrap();
+    assert_eq!(
+        writer
+            .claim_gateway_dispatch(
+                &args(RequestId::from_bytes([0x27; 16]), nodes[2].as_str()),
+                caller,
+                ExecutionBackend::Python
+            )
+            .err(),
+        Some(LedgerError::InvalidTransition)
+    );
+    drop(rust_send);
+    assert_eq!(
+        writer.rollback_gateway_to_python(),
+        Err(LedgerError::WriterBusy)
+    );
+    drop(ordinary_send);
+    assert_eq!(
+        writer.rollback_gateway_to_python(),
+        Err(LedgerError::WriterBusy)
+    );
+    drop(periodic_send);
+    assert_eq!(
+        writer.rollback_gateway_to_python(),
+        Err(LedgerError::WriterBusy)
+    );
     drop(writer);
+    assert!(matches!(
+        WriterSession::open_gateway(&path, LIMIT),
+        Err(LedgerError::WriterBusy)
+    ));
+    drop(probe_send);
     let mut writer = WriterSession::open_gateway(&path, LIMIT).unwrap();
     writer.rollback_gateway_to_python().unwrap();
     assert_eq!(
@@ -606,7 +640,9 @@ fn revision_seven_releases_one_writer_and_rolls_back_without_reassigning() {
     }
     let fresh_python = args(RequestId::from_bytes([0x26; 16]), nodes[2].as_str());
     assert_eq!(
-        writer.assign_gateway_backend(&fresh_python, caller, ExecutionBackend::Python),
+        writer
+            .claim_gateway_dispatch(&fresh_python, caller, ExecutionBackend::Python)
+            .map(|(claim, _)| claim),
         Ok(GatewayRouteClaim::New(ExecutionBackend::Python))
     );
     for owner in [&periodic, &probe] {
@@ -675,5 +711,45 @@ fn revision_seven_measures_a_bounded_one_node_year() {
             .python_health_owner("000000000000f3b53fb85b00400a923a".parse().unwrap())
             .unwrap()
             .is_some()
+    );
+}
+
+#[test]
+fn revision_seven_first_release_rejects_other_history_before_binding_target() {
+    let Some(authority) = std::env::var_os("GWAY_TEST_PYTHON_V7").map(PathBuf::from) else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let source = scratch.0.join("source.sqlite3");
+    let other = scratch.0.join("other.sqlite3");
+    revision_seven_fixture(&authority, &source, "prepare");
+    revision_seven_fixture(&authority, &other, "prepare_alternate");
+    let wrong = FrozenPythonHistory::open(&other, FENCE, LIMIT).unwrap();
+    let mut writer = wrong
+        .create_gateway(
+            &scratch.ledger(),
+            LIMIT,
+            wrong.owners(),
+            wrong.health_owners(),
+            &revision_seven_nodes(),
+        )
+        .unwrap();
+    drop(wrong);
+    let reader = FrozenPythonHistory::open(&source, FENCE, LIMIT).unwrap();
+    let pilot = "gway-880009".parse().unwrap();
+    assert_eq!(
+        reader.release_gateway(&mut writer, &pilot),
+        Err(LedgerError::BindingMismatch)
+    );
+    let db = Connection::open(&source).unwrap();
+    let count: u32 = db
+        .query_row("SELECT count(*) FROM request_cutover_target", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    assert!(
+        db.execute("DELETE FROM request_admission_gate", [])
+            .is_err()
     );
 }

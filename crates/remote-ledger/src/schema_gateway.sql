@@ -63,7 +63,7 @@ CREATE TABLE gateway_cutover (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     fence TEXT NOT NULL CHECK(length(fence)=32),
     pilot TEXT CHECK(length(pilot) BETWEEN 1 AND 63),
-    phase TEXT NOT NULL CHECK(phase IN ('staged','active','python_only')),
+    phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining','python_only')),
     CHECK((phase='staged')=(pilot IS NULL))
 ) STRICT, WITHOUT ROWID;
 CREATE TRIGGER gateway_cutover_no_replace BEFORE INSERT ON gateway_cutover
@@ -74,7 +74,8 @@ BEGIN SELECT RAISE(ABORT,'immutable cutover origin'); END;
 CREATE TRIGGER gateway_cutover_next BEFORE UPDATE ON gateway_cutover
 WHEN OLD.singleton<>NEW.singleton OR OLD.fence<>NEW.fence OR NOT (
     (OLD.phase='staged' AND NEW.phase='active') OR
-    (OLD.phase='active' AND NEW.phase='python_only' AND NEW.pilot IS OLD.pilot)
+    (OLD.phase='active' AND NEW.phase='draining' AND NEW.pilot IS OLD.pilot) OR
+    (OLD.phase='draining' AND NEW.phase='python_only' AND NEW.pilot IS OLD.pilot)
 )
 BEGIN SELECT RAISE(ABORT,'invalid cutover transition'); END;
 

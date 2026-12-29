@@ -140,6 +140,7 @@ impl<C: LegacyChannel> AuthenticatedSubmit<C> {
             ClaimOutcome::Prior(snapshot) => Ok(StartOutcome::Prior(snapshot)),
             ClaimOutcome::Claimed(claim) => Ok(StartOutcome::Claimed(ClaimedSubmit {
                 claim,
+                gateway_permit: None,
                 request,
                 frame,
                 channel: self.channel,
@@ -152,6 +153,7 @@ impl<C: LegacyChannel> AuthenticatedSubmit<C> {
 /// Single-use dispatch. Dropping it leaves the durable claim consumed.
 /// Release the writer borrow before calling send.
 pub struct ClaimedSubmit<C> {
+    pub(crate) gateway_permit: Option<remote_ledger::GatewaySendPermit>,
     claim: DispatchClaim,
     request: LegacyRequest,
     frame: Vec<u8>,

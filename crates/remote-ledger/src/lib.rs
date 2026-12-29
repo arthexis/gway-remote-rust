@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
 mod gateway_cutover;
+pub use gateway_cutover::GatewaySendPermit;
 mod gateway_health;
 pub use gateway_health::{PythonHealthKind, PythonHealthOwner};
 mod gateway_dispatch;

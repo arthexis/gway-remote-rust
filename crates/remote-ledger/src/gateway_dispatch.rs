@@ -150,6 +150,32 @@ impl WriterSession {
         principal: AuthorizedPrincipal,
         backend: ExecutionBackend,
     ) -> Result<GatewayRouteClaim, LedgerError> {
+        self.assign_gateway_route(args, principal, backend, false)
+    }
+
+    /// A sender must retain the permit until its one-shot exchange completes.
+    pub fn claim_gateway_dispatch(
+        &mut self,
+        args: &GatewayExecArgs,
+        principal: AuthorizedPrincipal,
+        backend: ExecutionBackend,
+    ) -> Result<(GatewayRouteClaim, Option<super::GatewaySendPermit>), LedgerError> {
+        let claim = self.assign_gateway_route(args, principal, backend, true)?;
+        let permit = matches!(
+            claim,
+            GatewayRouteClaim::New(_) | GatewayRouteClaim::Prior(GatewayOwnership::Rust)
+        )
+        .then(|| self.gateway_send_permit());
+        Ok((claim, permit))
+    }
+
+    fn assign_gateway_route(
+        &mut self,
+        args: &GatewayExecArgs,
+        principal: AuthorizedPrincipal,
+        backend: ExecutionBackend,
+        tracked: bool,
+    ) -> Result<GatewayRouteClaim, LedgerError> {
         self.require_gateway(principal)?;
         let ledger = &mut self.ledger;
         let tx = ledger
@@ -161,6 +187,9 @@ impl WriterSession {
         if let Some(prior) = lookup_backend(&tx, id, principal, args.node())? {
             if prior == GatewayOwnership::Rust {
                 super::gateway_cutover::admit(&tx, args.node(), ExecutionBackend::Rust)?;
+                if !tracked && super::gateway_cutover::requires_permit(&tx)? {
+                    return Err(LedgerError::InvalidTransition);
+                }
                 let persisted: Vec<u8> = tx
                     .query_row(
                         "SELECT command_digest FROM gateway_routes WHERE request_id=?1",
@@ -175,6 +204,9 @@ impl WriterSession {
             return Ok(GatewayRouteClaim::Prior(prior));
         }
         super::gateway_cutover::admit(&tx, args.node(), backend)?;
+        if !tracked && super::gateway_cutover::requires_permit(&tx)? {
+            return Err(LedgerError::InvalidTransition);
+        }
         let count = route_count(&tx)?;
         if ledger
             .record_limit

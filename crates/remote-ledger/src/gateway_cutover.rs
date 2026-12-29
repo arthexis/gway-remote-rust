@@ -1,7 +1,11 @@
 //! Durable admission state for the laboratory common writer.
-use super::{Connection, ExecutionBackend, LedgerError, RequestBinding, WriterSession, storage};
+use super::{
+    Connection, ExecutionBackend, HistoricalPythonOwner, LedgerError, PythonHealthOwner,
+    RequestBinding, WriterSession, storage,
+};
 use remote_protocol::{NodeId, RequestId};
 use rusqlite::OptionalExtension;
+use std::{fs::File, num::NonZeroU32, sync::Arc};
 
 pub(super) fn stage(db: &Connection, fence: RequestId) -> Result<(), LedgerError> {
     db.execute(
@@ -39,7 +43,9 @@ pub(super) fn verify_release(
     fence: RequestId,
     nodes: &[NodeId],
     pilot: &NodeId,
-) -> Result<(), LedgerError> {
+    owners: &[HistoricalPythonOwner],
+    health: &[PythonHealthOwner],
+) -> Result<bool, LedgerError> {
     if !writer.gateway {
         return Err(LedgerError::WrongLedger);
     }
@@ -53,8 +59,36 @@ pub(super) fn verify_release(
         return Err(LedgerError::BindingMismatch);
     }
     match cutover.phase.as_str() {
-        "staged" => Ok(()),
-        "active" if cutover.pilot.as_deref() == Some(pilot.as_str()) => Ok(()),
+        "staged" => {
+            use super::{
+                gateway_dispatch::{ownership_rows, require_exact_history},
+                gateway_health,
+            };
+            let total = owners
+                .len()
+                .checked_add(health.len())
+                .ok_or(LedgerError::Capacity)?;
+            if gateway_health::route_count(db)? as usize != total {
+                return Err(LedgerError::BindingMismatch);
+            }
+            let stored = ownership_rows(
+                db,
+                "SELECT request_id,principal,node FROM gateway_routes WHERE origin='cutover' ORDER BY request_id LIMIT ?1",
+                NonZeroU32::new(
+                    u32::try_from(owners.len().max(1)).map_err(|_| LedgerError::Capacity)?,
+                )
+                .unwrap(),
+            )?;
+            require_exact_history(&stored, owners)?;
+            for expected in health {
+                if gateway_health::health_owner(db, expected.request_id)?.as_ref() != Some(expected)
+                {
+                    return Err(LedgerError::BindingMismatch);
+                }
+            }
+            Ok(true)
+        }
+        "active" if cutover.pilot.as_deref() == Some(pilot.as_str()) => Ok(false),
         _ => Err(LedgerError::InvalidTransition),
     }
 }
@@ -75,6 +109,48 @@ pub(super) fn release(
     Ok(())
 }
 
+/// An in-flight sender keeps the exclusive writer lease alive until it
+/// completes or is discarded. Dropping it never removes a durable claim.
+pub struct GatewaySendPermit {
+    _lease: Arc<File>,
+}
+
+pub(super) fn requires_permit(db: &Connection) -> Result<bool, LedgerError> {
+    Ok(current(db)?.is_some())
+}
+
+impl WriterSession {
+    pub(super) fn gateway_send_permit(&self) -> GatewaySendPermit {
+        GatewaySendPermit {
+            _lease: Arc::clone(&self.lease),
+        }
+    }
+
+    /// Close all new admissions before waiting for outstanding senders.
+    pub fn begin_gateway_drain(&mut self) -> Result<(), LedgerError> {
+        if !self.gateway {
+            return Err(LedgerError::WrongLedger);
+        }
+        let db = &self.ledger.db;
+        match current(db)?
+            .ok_or(LedgerError::InvalidTransition)?
+            .phase
+            .as_str()
+        {
+            "active" => {
+                db.execute(
+                    "UPDATE gateway_cutover SET phase='draining' WHERE phase='active'",
+                    [],
+                )
+                .map_err(storage)?;
+                Ok(())
+            }
+            "draining" | "python_only" => Ok(()),
+            _ => Err(LedgerError::InvalidTransition),
+        }
+    }
+}
+
 impl WriterSession {
     /// Stop first admissions to Rust after the serving process has quiesced
     /// its senders. The original Python source stays frozen. The common writer
@@ -86,9 +162,12 @@ impl WriterSession {
         let db = &self.ledger.db;
         let cutover = current(db)?.ok_or(LedgerError::InvalidTransition)?;
         match cutover.phase.as_str() {
-            "active" => {
+            "draining" => {
+                if Arc::strong_count(&self.lease) != 1 {
+                    return Err(LedgerError::WriterBusy);
+                }
                 db.execute(
-                    "UPDATE gateway_cutover SET phase='python_only' WHERE phase='active'",
+                    "UPDATE gateway_cutover SET phase='python_only' WHERE phase='draining'",
                     [],
                 )
                 .map_err(storage)?;
@@ -108,7 +187,7 @@ pub(super) fn admit(
     let Some(cutover) = current(db)? else {
         return Ok(());
     };
-    if cutover.phase == "staged" {
+    if matches!(cutover.phase.as_str(), "staged" | "draining") {
         return Err(LedgerError::InvalidTransition);
     }
     match backend {

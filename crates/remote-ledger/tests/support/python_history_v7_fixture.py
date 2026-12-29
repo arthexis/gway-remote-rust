@@ -38,7 +38,7 @@ def probe():
     return adapter, transport
 
 
-if action == "prepare":
+if action in {"prepare", "prepare_alternate"}:
     # Only the old timer clock survived. Its history below slot 1 is unknown.
     with sqlite3.connect(path) as old:
         old.execute("CREATE TABLE periodic_health_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), slot INTEGER NOT NULL)")
@@ -51,9 +51,10 @@ if action == "prepare":
         pass
     else:
         raise AssertionError("ordinary admission consumed another node's future timer ID")
-    assert ordinary("01" * 16)["state"] == "reserved"
-    assert ledger.claim_dispatch("01" * 16)
-    ledger.mark_dispatched("01" * 16, confirmed=False)
+    historical = ("01" if action == "prepare" else "02") * 16
+    assert ordinary(historical)["state"] == "reserved"
+    assert ledger.claim_dispatch(historical)
+    ledger.mark_dispatched(historical, confirmed=False)
     assert periodic.claim(ledger, timer_node, slot, pin)
     assert periodic.claim(ledger, timer_node, next_slot, pin)
     adapter, transport = probe()
