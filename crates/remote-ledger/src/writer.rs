@@ -97,16 +97,16 @@ impl WriterSession {
             // Separate cursor and first-page SQL so SQLite can seek by PK.
             // Exclude only known completed states; corrupted/unknown states
             // must reach lookup() and fail rather than vanish from recovery.
-            const FILTER: &str = "state NOT IN ('expired_before_dispatch',
+            const FILTER: &str = "(state IS NULL OR state NOT IN ('expired_before_dispatch',
                 'capacity_exhausted','capacity_or_admission','succeeded','failed',
-                'cancelled','timed_out','unknown')";
+                'cancelled','timed_out','unknown'))";
             let sql = if after.is_some() {
                 format!(
-                    "SELECT request_id FROM requests WHERE request_id > ?1 AND {FILTER} ORDER BY request_id LIMIT ?2"
+                    "SELECT request_id FROM request_current WHERE request_id > ?1 AND {FILTER} ORDER BY request_id LIMIT ?2"
                 )
             } else {
                 format!(
-                    "SELECT request_id FROM requests WHERE {FILTER} ORDER BY request_id LIMIT ?2"
+                    "SELECT request_id FROM request_current WHERE {FILTER} ORDER BY request_id LIMIT ?2"
                 )
             };
             let mut statement = tx.prepare(&sql).map_err(storage)?;

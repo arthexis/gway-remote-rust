@@ -1,0 +1,152 @@
+-- Schema 6 (unshipped): the request binding is immutable. State is a stream.
+CREATE TABLE ledger_identity (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    id TEXT NOT NULL,
+    writer_path TEXT
+);
+CREATE TABLE request_kinds (code TEXT PRIMARY KEY NOT NULL) STRICT;
+CREATE TABLE request_states (code TEXT PRIMARY KEY NOT NULL) STRICT;
+CREATE TABLE worker_evidence_kinds (
+    code TEXT PRIMARY KEY NOT NULL,
+    rank INTEGER NOT NULL UNIQUE CHECK(rank>=0)
+) STRICT;
+CREATE TABLE event_origins (code TEXT PRIMARY KEY NOT NULL) STRICT;
+CREATE TABLE profile_definitions (
+    profile_id TEXT PRIMARY KEY NOT NULL,
+    profile TEXT NOT NULL,
+    wire_version INTEGER NOT NULL,
+    runtime_seconds INTEGER NOT NULL CHECK(runtime_seconds>0),
+    wire_memory_bytes INTEGER,
+    effective_memory_bytes INTEGER NOT NULL CHECK(effective_memory_bytes>0),
+    UNIQUE(profile, wire_version, runtime_seconds, effective_memory_bytes),
+    CHECK(wire_memory_bytes IS NULL OR
+          wire_memory_bytes=effective_memory_bytes)
+) STRICT;
+CREATE TABLE requests (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    principal TEXT NOT NULL,
+    node TEXT NOT NULL,
+    host_key TEXT NOT NULL,
+    kind TEXT NOT NULL REFERENCES request_kinds(code),
+    payload_digest TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
+    profile_id TEXT REFERENCES profile_definitions(profile_id),
+    CHECK((kind='profiled')=(profile_id IS NOT NULL))
+) STRICT;
+CREATE TABLE request_events (
+    request_id TEXT NOT NULL REFERENCES requests(request_id),
+    event_no INTEGER NOT NULL CHECK(event_no>=1),
+    state TEXT NOT NULL REFERENCES request_states(code),
+    worker_evidence TEXT NOT NULL REFERENCES worker_evidence_kinds(code),
+    cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
+    observed_at INTEGER NOT NULL,
+    origin TEXT NOT NULL REFERENCES event_origins(code),
+    PRIMARY KEY(request_id,event_no),
+    CHECK(
+        (state='dispatched' AND worker_evidence IN ('none','queued','running'))
+        OR (state IN ('succeeded','failed','cancelled','timed_out','unknown')
+            AND worker_evidence IN ('historical_terminal','terminal_status','terminal_result','terminal_expired'))
+        OR (state NOT IN ('dispatched','succeeded','failed','cancelled','timed_out','unknown')
+            AND worker_evidence='none' AND cancel_requested=0)
+    )
+) STRICT;
+
+-- Stable codes are persisted, not editable UI authorization controls.
+INSERT INTO request_kinds VALUES ('ordinary'),('profiled'),('deployment');
+INSERT INTO request_states VALUES ('reserved'),('dispatching'),('dispatched'),('uncertain'),
+    ('expired_before_dispatch'),('capacity_exhausted'),('capacity_or_admission'),
+    ('succeeded'),('failed'),('cancelled'),('timed_out'),('unknown');
+INSERT INTO worker_evidence_kinds VALUES ('none',0),('queued',1),('running',2),
+    ('historical_terminal',3),('terminal_status',4),('terminal_result',5),('terminal_expired',6);
+INSERT INTO event_origins VALUES ('reservation'),('dispatch'),('worker'),('legacy_import');
+INSERT INTO profile_definitions VALUES
+    ('standard-v2','standard',2,300,NULL,134217728),
+    ('extended-v2','extended',2,900,NULL,134217728),
+    ('standard-v3','standard',3,300,536870912,536870912),
+    ('extended-v3','extended',3,900,1073741824,1073741824);
+
+CREATE VIEW request_current AS
+SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,r.payload_digest,
+       e.state,r.created_at,r.expires_at,e.observed_at AS updated_at,
+       p.runtime_seconds,p.wire_version AS profile_version,
+       p.wire_memory_bytes AS memory_max_bytes,
+       e.worker_evidence,e.cancel_requested,e.event_no,e.origin
+FROM requests r
+LEFT JOIN request_events e ON e.request_id=r.request_id
+    AND e.event_no=(SELECT MAX(event_no) FROM request_events WHERE request_id=r.request_id)
+LEFT JOIN profile_definitions p ON p.profile_id=r.profile_id;
+
+CREATE VIEW request_history AS
+SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,
+       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin
+FROM request_events e JOIN requests r ON r.request_id=e.request_id;
+
+-- SQL enforces the append-only shape and local chronology. Typed Rust owns
+-- the transition graph, correlation checks and unique dispatch-claim protocol.
+CREATE TRIGGER events_append BEFORE INSERT ON request_events BEGIN
+    SELECT CASE WHEN NEW.event_no <> COALESCE(
+        (SELECT MAX(event_no) FROM request_events WHERE request_id=NEW.request_id),0)+1
+        THEN RAISE(ABORT,'nonconsecutive event') END;
+    SELECT CASE WHEN NEW.observed_at < (SELECT created_at FROM requests WHERE request_id=NEW.request_id)
+        THEN RAISE(ABORT,'observation before request') END;
+    SELECT CASE WHEN NEW.event_no=1 AND NOT (
+        (NEW.origin='reservation' AND NEW.state='reserved') OR NEW.origin='legacy_import')
+        THEN RAISE(ABORT,'invalid initial event') END;
+    SELECT CASE WHEN NEW.event_no>1 AND NEW.origin IN ('reservation','legacy_import')
+        THEN RAISE(ABORT,'invalid subsequent origin') END;
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM request_events prior
+        WHERE prior.request_id=NEW.request_id AND prior.event_no=NEW.event_no-1
+        AND (NEW.observed_at<prior.observed_at
+          OR NEW.cancel_requested<prior.cancel_requested
+          OR (SELECT rank FROM worker_evidence_kinds WHERE code=NEW.worker_evidence) <
+             (SELECT rank FROM worker_evidence_kinds WHERE code=prior.worker_evidence)
+          OR (prior.state IN ('succeeded','failed','cancelled','timed_out','unknown',
+                'expired_before_dispatch','capacity_exhausted','capacity_or_admission') AND prior.state<>NEW.state)
+          OR (prior.state=NEW.state AND prior.worker_evidence=NEW.worker_evidence
+              AND prior.cancel_requested=NEW.cancel_requested)))
+        THEN RAISE(ABORT,'contradictory observation') END;
+END;
+CREATE TRIGGER ledger_identity_no_update BEFORE UPDATE ON ledger_identity BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER ledger_identity_no_delete BEFORE DELETE ON ledger_identity BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_kinds_no_update BEFORE UPDATE ON request_kinds BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_kinds_no_delete BEFORE DELETE ON request_kinds BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_states_no_update BEFORE UPDATE ON request_states BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_states_no_delete BEFORE DELETE ON request_states BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER worker_evidence_kinds_no_update BEFORE UPDATE ON worker_evidence_kinds BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER worker_evidence_kinds_no_delete BEFORE DELETE ON worker_evidence_kinds BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER event_origins_no_update BEFORE UPDATE ON event_origins BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER event_origins_no_delete BEFORE DELETE ON event_origins BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER profile_definitions_no_update BEFORE UPDATE ON profile_definitions BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER profile_definitions_no_delete BEFORE DELETE ON profile_definitions BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER requests_no_update BEFORE UPDATE ON requests BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER requests_no_delete BEFORE DELETE ON requests BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_events_no_update BEFORE UPDATE ON request_events BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_events_no_delete BEFORE DELETE ON request_events BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+
+-- SQLite REPLACE can otherwise bypass a DELETE trigger on a connection
+-- with recursive_triggers OFF. Direct conflicting inserts are rejected.
+CREATE TRIGGER ledger_identity_no_replace BEFORE INSERT ON ledger_identity
+WHEN EXISTS(SELECT 1 FROM ledger_identity WHERE singleton=NEW.singleton)
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER requests_no_replace BEFORE INSERT ON requests
+WHEN EXISTS(SELECT 1 FROM requests WHERE request_id=NEW.request_id)
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_kinds_no_replace BEFORE INSERT ON request_kinds
+WHEN EXISTS(SELECT 1 FROM request_kinds WHERE code=NEW.code)
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER request_states_no_replace BEFORE INSERT ON request_states
+WHEN EXISTS(SELECT 1 FROM request_states WHERE code=NEW.code)
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER worker_evidence_no_replace BEFORE INSERT ON worker_evidence_kinds
+WHEN EXISTS(SELECT 1 FROM worker_evidence_kinds WHERE code=NEW.code OR rank=NEW.rank)
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER event_origins_no_replace BEFORE INSERT ON event_origins
+WHEN EXISTS(SELECT 1 FROM event_origins WHERE code=NEW.code)
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
+CREATE TRIGGER profile_definitions_no_replace BEFORE INSERT ON profile_definitions
+WHEN EXISTS(SELECT 1 FROM profile_definitions WHERE profile_id=NEW.profile_id
+    OR (profile=NEW.profile AND wire_version=NEW.wire_version
+        AND runtime_seconds=NEW.runtime_seconds AND effective_memory_bytes=NEW.effective_memory_bytes))
+BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;

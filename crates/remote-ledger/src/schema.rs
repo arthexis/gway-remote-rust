@@ -1,0 +1,63 @@
+//! Exact schema contract and immutable reference data for the append-only ledger.
+use super::{Connection, LedgerError, storage};
+use rusqlite::types::Value;
+
+const DDL: &str = include_str!("schema.sql");
+
+pub(super) fn initialize(db: &Connection) -> Result<(), LedgerError> {
+    db.execute_batch(DDL).map_err(storage)
+}
+
+fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, LedgerError> {
+    let invalid = |_| LedgerError::InvalidSchema;
+    let mut statement = db.prepare(sql).map_err(invalid)?;
+    let count = statement.column_count();
+    let rows = statement
+        .query_map([], |row| {
+            (0..count)
+                .map(|i| row.get::<_, Value>(i))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(invalid)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(invalid)
+}
+
+/// Compare the exact objects produced by our own DDL and reference seed data
+/// with the existing store; no triggers/constraints/views may silently change
+/// under an intact SQLite header. The reference DB is disposable RAM only.
+/// Full foreign-key verification happens once at startup, not each poll.
+pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
+    let reference = Connection::open_in_memory().map_err(storage)?;
+    reference
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(storage)?;
+    initialize(&reference)?;
+    for query in [
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_' ORDER BY type,name",
+        "SELECT code FROM request_kinds ORDER BY code",
+        "SELECT code FROM request_states ORDER BY code",
+        "SELECT code,rank FROM worker_evidence_kinds ORDER BY code",
+        "SELECT code FROM event_origins ORDER BY code",
+        "SELECT profile_id,profile,wire_version,runtime_seconds,wire_memory_bytes,effective_memory_bytes FROM profile_definitions ORDER BY profile_id",
+    ] {
+        if rows(db, query)? != rows(&reference, query)? {
+            return Err(LedgerError::InvalidSchema);
+        }
+    }
+    let mut stmt = db
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(|_| LedgerError::InvalidSchema)?;
+    if stmt.exists([]).map_err(|_| LedgerError::InvalidSchema)? {
+        return Err(LedgerError::InvalidSchema);
+    }
+    // The immutable request and first event are committed in one transaction.
+    // A missing initial event is corruption, never equivalent to a missing ID.
+    let invalid: bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM requests r WHERE NOT EXISTS(SELECT 1 FROM request_events e WHERE e.request_id=r.request_id AND e.event_no=1))
+            OR EXISTS(SELECT 1 FROM request_events GROUP BY request_id HAVING MIN(event_no)<>1 OR MAX(event_no)<>COUNT(*))",
+        [], |row| row.get(0)).map_err(|_| LedgerError::InvalidSchema)?;
+    if invalid {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(())
+}
