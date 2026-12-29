@@ -3,9 +3,11 @@ use super::{Connection, LedgerError, storage};
 use rusqlite::types::Value;
 
 const DDL: &str = include_str!("schema.sql");
+const OUTPUT_DDL: &str = include_str!("schema_output.sql");
 
 pub(super) fn initialize(db: &Connection) -> Result<(), LedgerError> {
-    db.execute_batch(DDL).map_err(storage)
+    db.execute_batch(DDL).map_err(storage)?;
+    db.execute_batch(OUTPUT_DDL).map_err(storage)
 }
 
 fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, LedgerError> {
@@ -26,12 +28,16 @@ fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, LedgerError> {
 /// with the existing store; no triggers/constraints/views may silently change
 /// under an intact SQLite header. The reference DB is disposable RAM only.
 /// Full foreign-key verification happens once at startup, not each poll.
-pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
+pub(super) fn validate(db: &Connection, native_output: bool) -> Result<(), LedgerError> {
     let reference = Connection::open_in_memory().map_err(storage)?;
     reference
         .pragma_update(None, "foreign_keys", true)
         .map_err(storage)?;
-    initialize(&reference)?;
+    if native_output {
+        initialize(&reference)?;
+    } else {
+        reference.execute_batch(DDL).map_err(storage)?;
+    }
     for query in [
         "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_' ORDER BY type,name",
         "SELECT code FROM request_kinds ORDER BY code",
@@ -88,6 +94,21 @@ pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
         [], |row| row.get(0)).map_err(|_| LedgerError::InvalidSchema)?;
     if invalid {
         return Err(LedgerError::InvalidSchema);
+    }
+    if native_output {
+        let invalid: bool = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM linux_private_output)>32 OR EXISTS(
+               SELECT 1 FROM linux_private_output p JOIN request_events e
+                 ON e.request_id=p.request_id AND e.event_no=p.event_no
+               WHERE e.worker_evidence!='terminal_result' OR p.expires_at<=e.observed_at)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| LedgerError::InvalidSchema)?;
+        if invalid {
+            return Err(LedgerError::InvalidSchema);
+        }
     }
     Ok(())
 }

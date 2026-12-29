@@ -2,10 +2,11 @@
 use super::*;
 use remote_protocol::OutputChunk;
 use remote_runtime::linux::{
-    Cancel, CgroupRoot, CgroupTree, ObservedExit, ProcessHandle, ProcessIdentity, StopRequest,
-    SupervisedChild, SupervisedTree,
+    Cancel, CapturedOutput, CgroupRoot, CgroupTree, ObservedExit, ProcessHandle, ProcessIdentity,
+    StopRequest, SupervisedChild, SupervisedTree,
 };
 use std::{process::Command, time::Instant};
+mod output;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinuxRuntimeError {
@@ -32,6 +33,7 @@ pub struct CompletedLinuxExecution {
     claim: DispatchClaim,
     identity: ProcessIdentity,
     exit: ObservedExit,
+    capture: Option<CapturedOutput>,
 }
 
 pub enum LinuxRecovery {
@@ -190,12 +192,43 @@ impl WriterSession {
         account: (u32, u32),
         now: i64,
     ) -> Result<LinuxExecution, LinuxRuntimeError> {
+        self.launch_linux_tree_inner(claim, root, command, account, now, false)
+    }
+
+    pub fn launch_linux_tree_retained(
+        &mut self,
+        claim: DispatchClaim,
+        root: &CgroupRoot,
+        command: &Command,
+        account: (u32, u32),
+        now: i64,
+    ) -> Result<LinuxExecution, LinuxRuntimeError> {
+        if !self.supports_linux_output() {
+            return Err(LedgerError::InvalidSchema.into());
+        }
+        self.launch_linux_tree_inner(claim, root, command, account, now, true)
+    }
+
+    fn launch_linux_tree_inner(
+        &mut self,
+        claim: DispatchClaim,
+        root: &CgroupRoot,
+        command: &Command,
+        account: (u32, u32),
+        now: i64,
+        retained: bool,
+    ) -> Result<LinuxExecution, LinuxRuntimeError> {
         let row = bound_row(&self.ledger.db, self.ledger.identity, &claim)?;
         if row.state != LedgerState::Dispatching || now < row.created_at || now >= row.expires_at {
             return Err(LedgerError::InvalidTransition.into());
         }
         let id = claim.binding.owner.request_id();
-        let staged = match root.stage(id, command, account.0, account.1) {
+        let stage = if retained {
+            root.stage_captured(id, command, account.0, account.1)
+        } else {
+            root.stage(id, command, account.0, account.1)
+        };
+        let staged = match stage {
             Ok(staged) => staged,
             Err(_) => {
                 self.record_dispatch(claim, DispatchEvidence::Uncertain, now)?;
@@ -358,15 +391,16 @@ impl LinuxExecution {
         cancel: &Cancel,
     ) -> Result<CompletedLinuxExecution, LinuxRuntimeError> {
         let identity = self.identity();
-        let exit = match self.child {
-            Running::Direct(child) => child.wait(deadline, cancel),
-            Running::Tree(child) => child.wait(deadline, cancel),
+        let (exit, capture) = match self.child {
+            Running::Direct(child) => child.wait(deadline, cancel).map(|exit| (exit, None)),
+            Running::Tree(child) => child.wait_for_output(deadline, cancel),
         }
         .map_err(|_| LinuxRuntimeError::Process)?;
         Ok(CompletedLinuxExecution {
             claim: self.claim,
             identity,
             exit,
+            capture,
         })
     }
 }
@@ -379,6 +413,44 @@ impl CompletedLinuxExecution {
         writer: &mut WriterSession,
         now: i64,
     ) -> Result<ResultObservation, LinuxRuntimeError> {
+        self.persist_inner(writer, now, false, None)
+    }
+
+    pub fn persist_retained(
+        self,
+        writer: &mut WriterSession,
+        now: i64,
+    ) -> Result<ResultObservation, LinuxRuntimeError> {
+        if !writer.supports_linux_output() {
+            return Err(LedgerError::InvalidSchema.into());
+        }
+        let capture = writer
+            .expire_linux_output(now)
+            .ok()
+            .and(self.capture.as_ref());
+        let result = self.persist_inner(writer, now, true, capture);
+        if capture.is_some()
+            && matches!(
+                result,
+                Err(LinuxRuntimeError::Ledger(
+                    LedgerError::Storage | LedgerError::Capacity
+                ))
+            )
+        {
+            // Retry only the observation transaction, never the process.
+            return self.persist_inner(writer, now, true, None);
+        }
+        result
+    }
+
+    fn persist_inner(
+        &self,
+        writer: &mut WriterSession,
+        now: i64,
+        retained: bool,
+        capture: Option<&CapturedOutput>,
+    ) -> Result<ResultObservation, LinuxRuntimeError> {
+        let budget = writer.ledger.byte_budget;
         let tx = writer
             .ledger
             .db
@@ -397,6 +469,11 @@ impl CompletedLinuxExecution {
         if !expected_state || stored_identity(&tx, id)? != Some(self.identity) {
             return Err(LedgerError::InvalidTransition.into());
         }
+        let capture = match capture {
+            Some(capture) if !expired && output::eligible(&tx, capture, budget)? => Some(capture),
+            _ => None,
+        };
+        let result_expired = expired || (retained && capture.is_none());
         let cancel_requested =
             row.cancel_requested || self.exit.stop_requested == Some(StopRequest::Cancellation);
         if !expired
@@ -408,7 +485,7 @@ impl CompletedLinuxExecution {
                 &mut row,
                 EventObservation {
                     state: LedgerState::Terminal(state),
-                    worker_evidence: if expired {
+                    worker_evidence: if result_expired {
                         WorkerEvidence::TerminalExpired
                     } else {
                         WorkerEvidence::TerminalResult
@@ -430,8 +507,11 @@ impl CompletedLinuxExecution {
             params![id.to_string(), self.exit.code, self.exit.signal, stop],
         )
         .map_err(storage)?;
+        if let Some(capture) = capture {
+            output::store_output(&tx, id, capture, now)?;
+        }
         tx.commit().map_err(storage)?;
-        Ok(if expired {
+        Ok(if result_expired {
             ResultObservation::Expired { state }
         } else {
             exit_receipt(state, self.exit)

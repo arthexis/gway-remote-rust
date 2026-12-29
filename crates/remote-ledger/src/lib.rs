@@ -33,7 +33,8 @@ pub use writer::{
 };
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
+const PREVIOUS_SCHEMA_VERSION: i64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -517,6 +518,7 @@ pub struct Ledger {
     identity: RequestId,
     record_limit: Option<NonZeroU32>,
     byte_budget: Option<WriterByteBudget>,
+    native_output: bool,
 }
 impl Ledger {
     /// Create only a fresh file at a trusted installation-owned path.
@@ -576,10 +578,11 @@ impl Ledger {
             identity,
             record_limit: None,
             byte_budget: None,
+            native_output: true,
         })
     }
 
-    /// Opens exactly our schema; never creates or migrates an existing DB.
+    /// Opens either supported schema without creating or migrating a DB.
     pub fn open_existing(path: &Path) -> Result<Self, LedgerError> {
         Self::open_bound(path, None)
     }
@@ -587,7 +590,7 @@ impl Ledger {
     fn open_bound(path: &Path, expected_writer_path: Option<&str>) -> Result<Self, LedgerError> {
         let mut db = open_file(path)?;
         let tx = db.transaction().map_err(storage)?;
-        let (identity, writer_path) = validate_schema(&tx)?;
+        let (identity, writer_path, native_output) = validate_schema(&tx)?;
         if writer_path.as_deref() != expected_writer_path {
             return Err(LedgerError::WrongLedger);
         }
@@ -599,6 +602,7 @@ impl Ledger {
             identity,
             record_limit: None,
             byte_budget: None,
+            native_output,
         })
     }
 
@@ -997,7 +1001,7 @@ fn terminal_observation(
 // Validate the actual table contract instead of trusting header markers.
 // A missing/nonunique requests table is not safe to serve even if the old
 // application ID survived. This does not migrate or recreate anything.
-fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>), LedgerError> {
+fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>, bool), LedgerError> {
     let invalid = |_| LedgerError::InvalidSchema;
     let app: i64 = db
         .pragma_query_value(None, "application_id", |r| r.get(0))
@@ -1005,10 +1009,11 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>), Ledge
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(invalid)?;
-    if app != APPLICATION_ID || version != SCHEMA_VERSION {
+    if app != APPLICATION_ID || !matches!(version, PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION) {
         return Err(LedgerError::InvalidSchema);
     }
-    schema::validate(db)?;
+    let native_output = version == SCHEMA_VERSION;
+    schema::validate(db, native_output)?;
     let mut statement = db
         .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;
@@ -1026,6 +1031,7 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>), Ledge
     Ok((
         identity.parse().map_err(|_| LedgerError::InvalidSchema)?,
         writer_path,
+        native_output,
     ))
 }
 fn kind_storage(kind: RequestKind) -> &'static str {
@@ -1403,6 +1409,8 @@ fn open_file(path: &Path) -> Result<Connection, LedgerError> {
     db.pragma_update(None, "recursive_triggers", true)
         .map_err(storage)?;
     db.pragma_update(None, "synchronous", "FULL")
+        .map_err(storage)?;
+    db.pragma_update(None, "secure_delete", true)
         .map_err(storage)?;
     db.pragma_update(None, "trusted_schema", false)
         .map_err(storage)?;
