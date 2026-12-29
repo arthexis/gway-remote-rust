@@ -479,3 +479,51 @@ fn expired_signal_evidence_attaches_without_reopening_or_appending_status() {
         ClaimOutcome::Prior(_)
     ));
 }
+
+#[test]
+fn slot_keeps_unknown_identity_and_releases_stale_pid_without_signalling() {
+    use remote_ledger::DispatchEvidence;
+    use remote_runtime::linux::SupervisedChild;
+    use serde_json::json;
+
+    for mismatch in ["start_ticks", "namespace_inode"] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let limit = 16.try_into().unwrap();
+        let binding = fixture_binding(1, ORDINARY);
+        let request = id(&binding);
+        let mut writer = WriterSession::create_new(&path, limit).unwrap();
+        let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap()
+        else {
+            panic!("missing claim");
+        };
+        writer
+            .record_dispatch(claim, DispatchEvidence::Confirmed, 101)
+            .unwrap();
+        drop(writer);
+        let writer = reopen(&path, limit);
+        assert!(
+            writer.linux_slot_occupied().unwrap(),
+            "claim without identity"
+        );
+
+        // Simulate an old checkpoint referring to a reused PID or an
+        // inaccessible namespace. The actual child must remain untouched.
+        let other = SupervisedChild::spawn(request, &mut sleep()).unwrap();
+        let mut checkpoint = serde_json::to_value(other.identity()).unwrap();
+        checkpoint[mismatch] = json!(u64::MAX);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO linux_process_evidence(request_id,event_no,identity_json)
+                    SELECT request_id,event_no,?2 FROM request_current WHERE request_id=?1",
+            rusqlite::params![request.to_string(), checkpoint.to_string()],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            writer.linux_slot_occupied().unwrap(),
+            mismatch == "namespace_inode"
+        );
+        assert!(other.identity().reattach(request).unwrap().is_some());
+    }
+}

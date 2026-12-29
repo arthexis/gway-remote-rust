@@ -50,6 +50,36 @@ impl LinuxRecovery {
 }
 
 impl WriterSession {
+    /// Check the dedicated Linux node store before admitting a new child.
+    /// A status receipt can expire while a task still occupies the slot.
+    /// Missing identity or inability to revalidate it keeps admission closed.
+    pub fn linux_slot_occupied(&self) -> Result<bool, LedgerError> {
+        let db = &self.ledger.db;
+        let mut statement = db.prepare(
+            "SELECT c.request_id,p.identity_json FROM request_current c
+             LEFT JOIN linux_process_evidence p ON p.request_id=c.request_id AND p.identity_json IS NOT NULL
+             WHERE (c.state IN ('dispatching','dispatched','uncertain') OR p.identity_json IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM linux_process_evidence e
+                               WHERE e.request_id=c.request_id AND e.identity_json IS NULL)"
+        ).map_err(storage)?;
+        let mut rows = statement.query([]).map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let id: RequestId = row
+                .get::<_, String>(0)
+                .map_err(storage)?
+                .parse()
+                .map_err(|_| LedgerError::InvalidSchema)?;
+            let Some(raw) = row.get::<_, Option<String>>(1).map_err(storage)? else {
+                return Ok(true);
+            };
+            let identity = decode_identity(&raw, id)?;
+            if !matches!(identity.reattach(id), Ok(None)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Consume the existing node-side claim. Call only with a prepared,
     /// authorized direct command corresponding to that claim. The caller
     /// owns containment and stream routing. Failure never renews a claim.
@@ -259,15 +289,16 @@ fn bound_row(
 
 fn stored_identity(db: &Connection, id: RequestId) -> Result<Option<ProcessIdentity>, LedgerError> {
     let raw:Option<String>=db.query_row("SELECT identity_json FROM linux_process_evidence WHERE request_id=?1 AND identity_json IS NOT NULL",[id.to_string()],|r|r.get(0)).optional().map_err(storage)?;
-    raw.map(|raw| {
-        let identity: ProcessIdentity =
-            serde_json::from_str(&raw).map_err(|_| LedgerError::InvalidSchema)?;
-        if identity.request_id() != id {
-            return Err(LedgerError::InvalidSchema);
-        }
-        Ok(identity)
-    })
-    .transpose()
+    raw.map(|raw| decode_identity(&raw, id)).transpose()
+}
+
+fn decode_identity(raw: &str, id: RequestId) -> Result<ProcessIdentity, LedgerError> {
+    let identity: ProcessIdentity =
+        serde_json::from_str(raw).map_err(|_| LedgerError::InvalidSchema)?;
+    if identity.request_id() != id {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(identity)
 }
 
 fn stored_exit(db: &Connection, id: RequestId) -> Result<Option<ObservedExit>, LedgerError> {

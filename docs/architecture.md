@@ -202,3 +202,28 @@ identity with the dispatch event. Wait outside the writer borrow and commit
 the actual wait facts with the terminal event before returning a receipt.
 A crash between spawn and identity commit can leave uncertainty. The claim
 still bars a repeat start. The bridge awaits forced-command integration.
+
+## Durable Linux receiver canary
+
+The trusted receiver can keep a single-slot Linux backend in memory across
+requests. It checks the original binding and commits a claim before launch.
+The supervisor waits outside the ledger lock and persists the exit evidence
+even when no client is polling. Pending cancellation uses the live local
+notification handle. After restart, a recovered pidfd can confirm liveness,
+while cancellation requires the original supervisor.
+
+The canary accepts only installation-prepared direct children in its
+trusted callback. Profiled submissions are refused until the adapter can
+enforce their memory and runtime limits. It discards stdio, returns bounded empty output, and
+honors persisted result expiry. Shutdown cleans up the child and
+reconciles a lost observation as uncertain. No claim is renewed. A
+pending notification is in memory until the exit observation commits.
+Deployment, descendant containment and private output retention are
+separate integration work.
+
+Admission to the canary checks both the current supervisor and the durable
+slot before creating a new claim. After reopen, a matching live child still
+occupies the slot, including when its result receipt has expired. An absent
+task or a different start time releases the slot without signalling that
+PID. A claim without a process identity or an inconclusive probe keeps
+admission closed pending reconciliation.

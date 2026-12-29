@@ -99,3 +99,6 @@ fn reserved_probe(node: &NodeId, id: RequestId) -> bool {
 
 mod durable;
 pub use durable::{DurableExecutionBackend, DurableExecutionError};
+
+mod linux;
+pub use linux::LinuxCanaryBackend;
