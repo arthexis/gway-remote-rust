@@ -509,3 +509,71 @@ fn a_racing_typed_rejection_prevents_release_of_a_contradictory_reply() {
 #[cfg(unix)]
 #[path = "support/openssh.rs"]
 mod openssh;
+
+#[test]
+fn submit_requires_a_durable_claim_and_lost_send_never_replays_after_reopen() {
+    let (dir, mut writer, binding) = setup(None);
+    let mut first = Channel {
+        fail: "write",
+        ..Channel::reply(r#""status":"accepted""#)
+    };
+    let mut retry = Channel::reply(r#""status":"accepted""#);
+    let ready = PendingSubmit::new(binding.clone())
+        .unwrap()
+        .authenticate(&mut first, deadline())
+        .unwrap();
+    let concurrent = PendingSubmit::new(binding)
+        .unwrap()
+        .authenticate(&mut retry, deadline())
+        .unwrap();
+    let StartOutcome::Claimed(dispatch) = ready.claim(&mut writer, 101).unwrap() else {
+        panic!("first submission must win");
+    };
+    assert_eq!(
+        writer.get(rid()).unwrap().unwrap().state(),
+        LedgerState::Dispatching
+    );
+    drop(writer);
+    let completion = dispatch.send();
+    let mut writer = WriterSession::open_existing(&dir.ledger(), LIMIT).unwrap();
+    let StartOutcome::Prior(prior) = concurrent.claim(&mut writer, 102).unwrap() else {
+        panic!("a consumed claim must survive reopen");
+    };
+    assert_eq!(prior.state(), LedgerState::Dispatching);
+    assert_eq!(
+        completion.persist(&mut writer, 103).unwrap().state(),
+        LedgerState::Uncertain
+    );
+    assert!(!first.sent.is_empty());
+    assert!(retry.sent.is_empty());
+}
+
+#[test]
+fn accepted_start_uses_exact_stored_profile_and_command() {
+    let profile = ProfileBinding::new(
+        ExecutionProfile::Extended,
+        ProfileWireVersion::RuntimeAndMemory,
+    );
+    let (_dir, mut writer, binding) = setup(Some(profile));
+    let mut channel = Channel {
+        profiled: true,
+        ..Channel::reply(
+            r#""status":"accepted","profile_version":3,"runtime_seconds":900,"memory_max_bytes":1073741824"#,
+        )
+    };
+    let ready = PendingSubmit::new(binding)
+        .unwrap()
+        .authenticate(&mut channel, deadline())
+        .unwrap();
+    let StartOutcome::Claimed(dispatch) = ready.claim(&mut writer, 101).unwrap() else {
+        panic!("missing claim");
+    };
+    let stored = dispatch.send().persist(&mut writer, 102).unwrap();
+    assert_eq!(stored.state(), LedgerState::Dispatched);
+    let request = LegacyRequest::decode(&channel.sent).unwrap();
+    let LegacyOperation::SubmitProfile { command, binding } = request.operation() else {
+        panic!("missing profile");
+    };
+    assert_eq!(*binding, profile);
+    assert_eq!(command.as_str(), "synthetic-private");
+}
