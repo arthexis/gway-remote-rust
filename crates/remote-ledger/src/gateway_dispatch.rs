@@ -20,6 +20,7 @@ pub enum ExecutionBackend {
 
 /// A projected identity from the original Python ownership authority.
 /// Construct only from the complete, stable cutover snapshot.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HistoricalPythonOwner {
     pub request_id: RequestId,
     pub principal: PrincipalId,
@@ -44,6 +45,63 @@ pub(super) fn seed_python_history(
             ],
         )
         .map_err(storage)?;
+    }
+    let stored = ownership_rows(
+        db,
+        "SELECT request_id,principal,node FROM gateway_routes WHERE backend='python' AND origin='cutover' ORDER BY request_id LIMIT ?1",
+        limit,
+    )?;
+    require_exact_history(&stored, history)?;
+    Ok(())
+}
+
+pub(super) fn ownership_rows(
+    db: &Connection,
+    sql: &str,
+    limit: NonZeroU32,
+) -> Result<Vec<HistoricalPythonOwner>, LedgerError> {
+    let mut query = db.prepare(sql).map_err(storage)?;
+    let mut rows = query.query([i64::from(limit.get()) + 1]).map_err(storage)?;
+    let mut owners = Vec::new();
+    while let Some(row) = rows.next().map_err(storage)? {
+        if owners.len() >= limit.get() as usize {
+            return Err(LedgerError::Capacity);
+        }
+        let parse = |field| row.get::<_, String>(field).map_err(storage);
+        owners.push(HistoricalPythonOwner {
+            request_id: parse(0)?
+                .parse()
+                .map_err(|_| LedgerError::BindingMismatch)?,
+            principal: parse(1)?
+                .parse()
+                .map_err(|_| LedgerError::BindingMismatch)?,
+            node: parse(2)?
+                .parse()
+                .map_err(|_| LedgerError::BindingMismatch)?,
+        });
+    }
+    // Canonical request IDs use the same order in SQLite and Rust. Reject
+    // duplicate IDs or a noncanonical authority rather than deduplicating.
+    if owners
+        .windows(2)
+        .any(|pair| pair[0].request_id >= pair[1].request_id)
+    {
+        return Err(LedgerError::BindingMismatch);
+    }
+    Ok(owners)
+}
+
+pub(super) fn require_exact_history(
+    authoritative: &[HistoricalPythonOwner],
+    proposed: &[HistoricalPythonOwner],
+) -> Result<(), LedgerError> {
+    if authoritative.len() != proposed.len() {
+        return Err(LedgerError::BindingMismatch);
+    }
+    let mut ordered = proposed.iter().collect::<Vec<_>>();
+    ordered.sort_unstable();
+    if !authoritative.iter().eq(ordered) {
+        return Err(LedgerError::BindingMismatch);
     }
     Ok(())
 }

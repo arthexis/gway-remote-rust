@@ -42,25 +42,40 @@ and changing any production configuration are separate changes.
    available for authenticated result lookup. Compare the imported set with
    the source before cutover. Missing coverage, conflicting ownership and
    rows without trustworthy identity block activation.
-2. Initialize the gateway ledger with that complete ownership snapshot.
-   Initialization commits the historical tuples and the schema together.
-   The ledger stores no historical command or receipt for these tuples.
-   An empty snapshot is appropriate for an authority with no retained IDs.
-   After cutover, all new Python and Rust submissions pass through this
-   same writer. Preserve it on restart or rollback and never recreate it
-   as an empty store to resume service.
-3. A historical ID returns a Python lookup handle even when its node now
+2. In the private lab, open the pinned Python gateway-requests revision 6
+   authority with the original fence token. Use a stationary rollback-mode
+   database. The reader takes a SQLite immediate transaction without
+   waiting for another writer and reads only request ID, principal and
+   node from every row of Python's requests table. It includes reserved,
+   dispatching and uncertain requests. Compare the independently prepared
+   inventory as an exact set of tuples, then verify the persisted tuples
+   in the same destination transaction that initializes the gateway.
+   Keep the source lock until that transaction finishes. Missing,
+   additional, duplicate or different tuples block the import.
+3. The ledger stores only the historical ownership tuples. An empty
+   snapshot is appropriate for an authority with no retained IDs. The
+   reader releases its transaction and leaves the Python admission fence
+   in place. After cutover, all new Python and Rust submissions pass
+   through the same writer. Preserve it on restart or rollback and never
+   recreate it as an empty store to resume service.
+4. A historical ID returns a Python lookup handle even when its node now
    has a Rust selector. A fresh Python ID receives its one dispatch decision
    after ownership is committed. After restart, the existing assignment
    yields the same kind of lookup handle with assigned ownership. Neither
    kind of handle carries a command.
-4. Revalidate the current principal for the lookup. Read through the
+5. Revalidate the current principal for the lookup. Read through the
    original Python result authority and correlate the reply to the same
    node and request ID. A missing receipt or an unavailable observation
    leaves the outcome uncertain. In particular, a crash after the ownership
    commit and before dispatcher handoff proves ownership alone. Preserve
    the ID and reconcile from the original authority; an uncertain result
    never starts a second dispatch.
+
+The lab covers the Python requests ownership table. Before field
+activation, account for the separate health-probe and periodic ID
+namespaces and keep their original ownership rules. The database
+must remain stationary, and the deployment coordinator must keep the
+fence until it can enforce the shared writer at the live entry points.
 
 ## Remote lab and later field pilot
 

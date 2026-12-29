@@ -22,6 +22,8 @@ pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
     project_legacy_request,
 };
+mod python_history;
+pub use python_history::FrozenPythonHistory;
 mod offline;
 pub use offline::{
     LegacyLimits, LegacyMaintenance, LegacyManifest, export_legacy_requests, stage_legacy_requests,

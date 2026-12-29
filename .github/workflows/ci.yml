@@ -36,6 +36,10 @@ jobs:
         env:
           PYTHONPATH: legacy-baseline
         run: python3 -B -m unittest discover -s tests -p legacy_receipt_oracle.py
+      - name: Verify frozen ownership against the pinned Python authority
+        env:
+          GWAY_TEST_PYTHON_AUTHORITY: ${{ github.workspace }}/legacy-baseline
+        run: cargo test --locked -p remote-ledger --test dispatch_conformance python_history::
   test:
     name: test (${{ matrix.target }})
     strategy:
