@@ -456,21 +456,15 @@ require explicit migration before reopening. The Linux adapter is intended
 for controlled direct children. Forced-command wiring, descendant
 containment and output retention remain future integration work.
 
-### Open review findings in PR #32
+### Evidence immutability and expired receipts
 
-The Linux evidence insert trigger accepts REPLACE against existing rows
-when recursive triggers are off. A synthetic store with foreign keys on
-accepted replacement of identity_json by an invalid record while keeping
-the event link. Guard the primary key and the identity/exit uniqueness
-constraints before any replacement can remove a row.
+The insert trigger rejects collisions on the composite event key and on
+the one-identity and one-exit indexes before SQLite applies REPLACE or
+UPSERT. Update and delete remain prohibited. Both recursive trigger modes
+leave the original records intact.
 
-Native recovery can return an available terminal receipt with a prior exit
-code after the ledger reaches TerminalExpired. Derive receipt availability
-from committed worker evidence and preserve the internal native wait facts.
-The current empty output does not change the expiry contract.
-
-The process evidence rejects conflicts on both its event key and its
-one-identity and one-exit indexes before SQLite applies conflict handling.
-A later correlated wait observation may retain the actual code after
-result expiry. Recovery still emits the expired receipt, with the code
-kept only as internal evidence.
+When recovery finds TerminalExpired, it returns an expired receipt even
+if the private evidence already holds a native wait status. A correlated
+late wait can add an internal code or signal. If the public state and code
+already match, attach the wait evidence to the existing expiry event.
+Recovery and duplicate submission preserve the consumed claim.

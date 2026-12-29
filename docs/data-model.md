@@ -350,5 +350,6 @@ holds no wait status, output or authorization and is not in schema 9.
 The new table links identity and wait evidence to the corresponding event
 by composite foreign key. The public views keep the existing projection.
 The private record separates kernel exit code or signal from the local stop
-request. Review found that REPLACE can bypass immutability with recursive
-triggers off. This gap remains open.
+request. The insert trigger protects the composite event key and both partial
+unique indexes from conflict handling. Expired recovery may retain private
+wait evidence while returning an expired receipt.

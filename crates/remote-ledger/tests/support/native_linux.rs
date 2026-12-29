@@ -376,14 +376,106 @@ fn recovered_linux_receipt_does_not_reopen_expired_output() {
         // partial exit index. The referenced event is otherwise valid.
         if !expire_first {
             let db = rusqlite::Connection::open(&path).unwrap();
-            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;")
+            db.pragma_update(None, "foreign_keys", true).unwrap();
+            for recursive in [false, true] {
+                db.pragma_update(None, "recursive_triggers", recursive)
+                    .unwrap();
+                for sql in [
+                    "INSERT OR REPLACE INTO linux_process_evidence
+                     SELECT request_id,event_no,NULL,0,NULL,'deadline' FROM request_current WHERE request_id=?1",
+                    "INSERT INTO linux_process_evidence
+                     SELECT request_id,event_no,NULL,0,NULL,'deadline' FROM request_current WHERE request_id=?1
+                     ON CONFLICT DO UPDATE SET stop_request=excluded.stop_request",
+                ] {
+                    let rejected = db.execute(sql,[request.to_string()]).unwrap_err();
+                    assert!(rejected.to_string().contains("immutable ledger row"));
+                }
+            }
+            let events: Vec<(u32, Option<String>)> = db
+                .prepare("SELECT event_no,stop_request FROM linux_process_evidence WHERE request_id=?1 ORDER BY event_no")
+                .unwrap()
+                .query_map([request.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_,_>>()
                 .unwrap();
-            let rejected=db.execute(
-                "INSERT OR REPLACE INTO linux_process_evidence
-                 SELECT request_id,event_no,NULL,0,NULL,'deadline' FROM request_current WHERE request_id=?1",
-                [request.to_string()],
-            ).unwrap_err();
-            assert!(rejected.to_string().contains("immutable ledger row"));
+            assert_eq!(events, vec![(3, None), (4, None)]);
         }
     }
+}
+
+#[test]
+fn expired_signal_evidence_attaches_without_reopening_or_appending_status() {
+    use super::worker_reconciliation::{reply, result};
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let request = id(&binding);
+    let terminal = TerminalState::Failed;
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", r#"kill -TERM "$$""#]);
+    let completion = writer
+        .launch_linux(claim, &mut command, 101)
+        .unwrap()
+        .wait(
+            Instant::now() + Duration::from_secs(5),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap();
+    let mut expired = result("failed");
+    expired["truncated"] = true.into();
+    expired["exit_code"] = serde_json::Value::Null;
+    expired["result_available"] = false.into();
+    expired["reason"] = "result_expired".into();
+    let snapshot = writer
+        .reconcile_local(
+            &binding,
+            &reply(
+                binding.owner().node().as_str(),
+                request,
+                "result",
+                None,
+                expired,
+            ),
+            102,
+        )
+        .unwrap();
+    drop(writer);
+
+    let mut writer = reopen(&path, limit);
+    assert!(matches!(
+        writer.recover_linux(request, 103).unwrap(),
+        LinuxRecovery::Expired { evidence: None, .. }
+    ));
+    assert_eq!(
+        completion.persist(&mut writer, 104).unwrap(),
+        ResultObservation::Expired { state: terminal }
+    );
+    assert_eq!(writer.get(request).unwrap(), Some(snapshot));
+    drop(writer);
+
+    let mut writer = reopen(&path, limit);
+    let recovery = writer.recover_linux(request, 105).unwrap();
+    assert_eq!(
+        recovery.receipt(),
+        Some(ResultObservation::Expired { state: terminal })
+    );
+    let LinuxRecovery::Expired {
+        evidence: Some(exit),
+        ..
+    } = recovery
+    else {
+        panic!("missing native evidence")
+    };
+    assert_eq!(exit.signal, Some(15));
+    assert_eq!(exit.code, None);
+    assert_eq!(exit.stop_requested, None);
+    assert!(matches!(
+        writer.reserve_and_claim(&binding, 106, 206).unwrap(),
+        ClaimOutcome::Prior(_)
+    ));
 }

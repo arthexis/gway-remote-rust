@@ -169,10 +169,11 @@ descendientes siguen pendientes.
 La PR #32 propone schema 10 con evidencia privada ligada a eventos de
 despacho y terminación. Un fallo tras el arranque puede dejar el claim
 consumido sin evidencia de identidad. La observación tras reabrir no
-recupera el wait del padre anterior. Quedan dos hallazgos abiertos.
-REPLACE puede sustituir evidencia privada y la recuperación puede volver
-a presentar como disponible un resultado expirado. Continúan pendientes
-el receptor integrado, los descendientes y la retención de salida.
+recupera el wait del padre anterior. Se cerraron los hallazgos de
+inmutabilidad y expiración. REPLACE y UPSERT se rechazan antes de tocar
+la evidencia existente. La recuperación conserva
+la expiración y guarda el wait tardío como evidencia interna. Continúan
+pendientes el receptor integrado, los descendientes y la retención de salida.
 
 ## Decisiones de diseño pendientes de implementación
 
