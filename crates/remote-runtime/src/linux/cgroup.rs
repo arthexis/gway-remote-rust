@@ -8,6 +8,7 @@ use rustix::{
 };
 use std::{
     io::{Seek, SeekFrom, Write},
+    os::fd::AsRawFd,
     path::{Component, Path},
     process::{ChildStderr, ChildStdin, ChildStdout, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -124,6 +125,61 @@ impl CgroupRoot {
         self.stage_inner(request_id, command, uid, gid, true, Some(profile))
     }
 
+    /// Check current headroom at every cgroup ancestor and on the host.
+    /// This is a point-in-time admission check, not a reservation of memory
+    /// or tasks against other workloads. Kernel ceilings still apply.
+    pub fn verify_profile_headroom(&self, profile: ProfileBinding) -> io::Result<()> {
+        let bytes = profile.memory_bytes().get();
+        let mut host = String::new();
+        std::fs::File::open("/proc/meminfo")?
+            .take(16_384)
+            .read_to_string(&mut host)?;
+        let kib = host
+            .lines()
+            .find_map(|line| line.strip_prefix("MemAvailable:"))
+            .and_then(|value| value.trim().strip_suffix("kB"))
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if kib.saturating_mul(1024) < bytes {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let mut directory = openat(&self.directory, ".", DIRECTORY, Mode::empty())?;
+        let origin = mount_id(&directory)?;
+        loop {
+            // cgroup.type is a kernel-provided non-root file, independent
+            // of controller delegation. A mount boundary alone does not
+            // identify the cgroup hierarchy root.
+            let is_nonroot = match protected_control(&directory, "cgroup.type") {
+                Ok(_) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            if is_nonroot {
+                check_headroom(&directory, "memory.max", "memory.current", bytes)?;
+                check_headroom(&directory, "pids.max", "pids.current", 32)?;
+            }
+
+            let parent = openat(&directory, "..", DIRECTORY, Mode::empty())?;
+            let child_stat = fstat(&directory)?;
+            let parent_stat = fstat(&parent)?;
+            let boundary = fstatfs(&parent)?.f_type as u64 != CGROUP2_MAGIC
+                || mount_id(&parent)? != origin
+                || (child_stat.st_dev, child_stat.st_ino)
+                    == (parent_stat.st_dev, parent_stat.st_ino);
+            if boundary && !is_nonroot {
+                protected_control(&directory, "cgroup.controllers")?;
+                return Ok(());
+            }
+            if boundary || !is_nonroot {
+                // Do not follow a bind mount's parent into a sibling
+                // hierarchy and mistake it for the true ancestor chain.
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            protected(&parent)?;
+            directory = parent;
+        }
+    }
+
     fn stage_inner(
         &self,
         request_id: RequestId,
@@ -140,6 +196,9 @@ impl CgroupRoot {
             || command.get_envs().next().is_some()
         {
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if let Some(profile) = profile {
+            self.verify_profile_headroom(profile)?;
         }
         mkdirat(
             &self.directory,
@@ -217,6 +276,7 @@ impl CgroupRoot {
                 child,
                 output: Some(output),
                 finished: false,
+                profiled: profile.is_some(),
             },
             gate,
         })
@@ -260,6 +320,56 @@ impl CgroupRoot {
     }
 }
 
+fn mount_id(fd: &OwnedFd) -> io::Result<u64> {
+    let info = read_small(std::fs::File::open(format!(
+        "/proc/self/fdinfo/{}",
+        fd.as_raw_fd()
+    ))?)?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .and_then(|id| id.trim().parse().ok())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+fn protected_control(directory: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    let fd = openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    protected(&fd)?;
+    Ok(fd)
+}
+
+fn check_headroom(
+    directory: &OwnedFd,
+    ceiling: &str,
+    current: &str,
+    needed: u64,
+) -> io::Result<()> {
+    let read = |name| read_small(std::fs::File::from(protected_control(directory, name)?));
+    let ceiling = read(ceiling)?;
+    if ceiling.trim() == "max" {
+        return Ok(());
+    }
+    let number = |text: &str| {
+        text.trim()
+            .parse::<u64>()
+            .map_err(|_| io::ErrorKind::InvalidData)
+    };
+    if number(&ceiling)?.saturating_sub(number(&read(current)?)?) < needed {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TreeResourceEvidence {
+    pub oom_kills: u64,
+    pub task_limit_hits: u64,
+}
+
 fn group_name(id: RequestId) -> String {
     format!("gway-{id}")
 }
@@ -278,6 +388,21 @@ pub struct CgroupTree {
 }
 
 impl CgroupTree {
+    fn resource_evidence(&self) -> io::Result<TreeResourceEvidence> {
+        let counter = |control, key: &str| -> io::Result<u64> {
+            read_small(self.control(control, OFlags::RDONLY)?)?
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .find_map(|(name, value)| (name == key).then_some(value))
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| io::ErrorKind::InvalidData.into())
+        };
+        Ok(TreeResourceEvidence {
+            oom_kills: counter("memory.events.local", "oom_kill")?,
+            task_limit_hits: counter("pids.events", "max")?,
+        })
+    }
+
     fn set_ceiling(&self, control: &str, value: u64) -> io::Result<()> {
         let fd = self.control(control, OFlags::WRONLY)?;
         // A cgroup control write is one complete command.
@@ -406,6 +531,7 @@ pub struct SupervisedTree {
     child: SupervisedChild,
     output: Option<TreeOutput>,
     finished: bool,
+    profiled: bool,
 }
 
 enum TreeOutput {
@@ -422,10 +548,23 @@ impl SupervisedTree {
     }
 
     pub fn wait_for_output(
-        mut self,
+        self,
         deadline: Instant,
         cancel: &Cancel,
     ) -> io::Result<(ObservedExit, Option<CapturedOutput>)> {
+        self.wait_with_resources(deadline, cancel)
+            .map(|(exit, capture, _)| (exit, capture))
+    }
+
+    pub fn wait_with_resources(
+        mut self,
+        deadline: Instant,
+        cancel: &Cancel,
+    ) -> io::Result<(
+        ObservedExit,
+        Option<CapturedOutput>,
+        Option<TreeResourceEvidence>,
+    )> {
         let stop_requested = self.tree.wait_empty(deadline, cancel)?;
         let status = self.child.child.wait()?;
         self.child.reaped = true;
@@ -441,6 +580,13 @@ impl SupervisedTree {
                 None
             }
         };
+        let resources = if self.profiled {
+            // A missing or unreadable counter is unavailable evidence,
+            // never a reason to discard wait status or infer a cause.
+            self.tree.resource_evidence().ok()
+        } else {
+            None
+        };
         Ok((
             ObservedExit {
                 code: status.code(),
@@ -448,6 +594,7 @@ impl SupervisedTree {
                 stop_requested,
             },
             capture,
+            resources,
         ))
     }
 }

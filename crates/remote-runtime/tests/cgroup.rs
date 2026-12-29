@@ -235,3 +235,58 @@ fn delegated_tree_profiles_verify_memory_and_task_ceilings_before_release() {
         fs::remove_dir(group).unwrap();
     }
 }
+
+#[test]
+fn delegated_tree_rejects_incomplete_bind_mount_view() {
+    use remote_protocol::ProfileBinding;
+    use std::{fs, io::ErrorKind};
+
+    let Some(path) = std::env::var_os("GWAY_TEST_CGROUP_ROOT").map(PathBuf::from) else {
+        eprintln!("delegated cgroup v2 fixture unavailable");
+        return;
+    };
+    // Hosted CI calls this case inside a private mount namespace. The view
+    // has a cgroup2 parent, but it is not the bound subtree's real parent.
+    let source = path.join("bind-view-source");
+    let view = path.join("bind-view-target");
+    fs::write(path.join("cgroup.subtree_control"), "+memory +pids").unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&view).unwrap();
+    assert!(
+        Command::new("/usr/bin/mount")
+            .arg("--bind")
+            .arg(&source)
+            .arg(&view)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = CgroupRoot::open(&view).unwrap();
+    let profile = ProfileBinding::from_wire(300, 2, None).unwrap();
+    fs::write(source.join("memory.max"), "67108864").unwrap();
+    assert_eq!(
+        root.verify_profile_headroom(profile).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    fs::write(source.join("memory.max"), "268435456").unwrap();
+    fs::write(source.join("pids.max"), "31").unwrap();
+    assert_eq!(
+        root.verify_profile_headroom(profile).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    fs::write(source.join("pids.max"), "64").unwrap();
+    assert_eq!(
+        root.verify_profile_headroom(profile).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    drop(root);
+    assert!(
+        Command::new("/usr/bin/umount")
+            .arg(&view)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::remove_dir(view).unwrap();
+    fs::remove_dir(source).unwrap();
+}

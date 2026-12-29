@@ -3,7 +3,7 @@ use super::*;
 use remote_protocol::OutputChunk;
 use remote_runtime::linux::{
     Cancel, CapturedOutput, CgroupRoot, CgroupTree, ObservedExit, ProcessHandle, ProcessIdentity,
-    StopRequest, SupervisedChild, SupervisedTree,
+    StopRequest, SupervisedChild, SupervisedTree, TreeResourceEvidence,
 };
 use std::{process::Command, time::Instant};
 mod output;
@@ -17,6 +17,11 @@ impl From<LedgerError> for LinuxRuntimeError {
     fn from(error: LedgerError) -> Self {
         Self::Ledger(error)
     }
+}
+
+enum TreeLaunch {
+    Legacy { retained: bool },
+    Profiled(remote_protocol::ProfileBinding),
 }
 
 pub struct LinuxExecution {
@@ -34,6 +39,7 @@ pub struct CompletedLinuxExecution {
     identity: ProcessIdentity,
     exit: ObservedExit,
     capture: Option<CapturedOutput>,
+    resources: Option<TreeResourceEvidence>,
 }
 
 pub enum LinuxRecovery {
@@ -102,6 +108,14 @@ impl WriterSession {
     /// Only a verified empty group releases the slot. An unresolved identity
     /// still closes admission, even if another known group can be supervised.
     pub fn linux_tree_slot(&self, root: &CgroupRoot) -> Result<LinuxTreeSlot, LedgerError> {
+        self.linux_tree_slot_excluding(root, None)
+    }
+
+    fn linux_tree_slot_excluding(
+        &self,
+        root: &CgroupRoot,
+        claim: Option<RequestId>,
+    ) -> Result<LinuxTreeSlot, LedgerError> {
         let mut statement = self.linux_slot_candidates()?;
         let mut rows = statement.query([]).map_err(storage)?;
         let mut slot = LinuxTreeSlot::Empty;
@@ -111,6 +125,9 @@ impl WriterSession {
                 .map_err(storage)?
                 .parse()
                 .map_err(|_| LedgerError::InvalidSchema)?;
+            if claim == Some(id) {
+                continue;
+            }
             let raw = row.get::<_, Option<String>>(1).map_err(storage)?;
             let tree = raw
                 .as_deref()
@@ -192,7 +209,14 @@ impl WriterSession {
         account: (u32, u32),
         now: i64,
     ) -> Result<LinuxExecution, LinuxRuntimeError> {
-        self.launch_linux_tree_inner(claim, root, command, account, now, false)
+        self.launch_linux_tree_inner(
+            claim,
+            root,
+            command,
+            account,
+            now,
+            TreeLaunch::Legacy { retained: false },
+        )
     }
 
     pub fn launch_linux_tree_retained(
@@ -206,7 +230,38 @@ impl WriterSession {
         if !self.supports_linux_output() {
             return Err(LedgerError::InvalidSchema.into());
         }
-        self.launch_linux_tree_inner(claim, root, command, account, now, true)
+        self.launch_linux_tree_inner(
+            claim,
+            root,
+            command,
+            account,
+            now,
+            TreeLaunch::Legacy { retained: true },
+        )
+    }
+
+    /// Laboratory profile launcher for an already admitted durable claim.
+    /// The broker does not select this path until deployment admission is reviewed.
+    pub fn launch_linux_tree_profiled(
+        &mut self,
+        claim: DispatchClaim,
+        root: &CgroupRoot,
+        command: &Command,
+        account: (u32, u32),
+        now: i64,
+    ) -> Result<LinuxExecution, LinuxRuntimeError> {
+        let profile = claim
+            .binding
+            .profile()
+            .ok_or(LedgerError::BindingMismatch)?;
+        self.launch_linux_tree_inner(
+            claim,
+            root,
+            command,
+            account,
+            now,
+            TreeLaunch::Profiled(profile),
+        )
     }
 
     fn launch_linux_tree_inner(
@@ -216,17 +271,43 @@ impl WriterSession {
         command: &Command,
         account: (u32, u32),
         now: i64,
-        retained: bool,
+        launch: TreeLaunch,
     ) -> Result<LinuxExecution, LinuxRuntimeError> {
         let row = bound_row(&self.ledger.db, self.ledger.identity, &claim)?;
         if row.state != LedgerState::Dispatching || now < row.created_at || now >= row.expires_at {
             return Err(LedgerError::InvalidTransition.into());
         }
+        if matches!(launch, TreeLaunch::Legacy { .. }) && claim.binding.profile().is_some() {
+            return Err(LedgerError::BindingMismatch.into());
+        }
         let id = claim.binding.owner.request_id();
-        let stage = if retained {
-            root.stage_captured(id, command, account.0, account.1)
-        } else {
-            root.stage(id, command, account.0, account.1)
+        if let TreeLaunch::Profiled(profile) = launch {
+            let slot = self.linux_tree_slot_excluding(root, Some(id))?;
+            let blocked = !matches!(slot, LinuxTreeSlot::Empty);
+            let insufficient = !blocked
+                && matches!(
+                    root.verify_profile_headroom(profile),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                );
+            if blocked || insufficient {
+                self.record_dispatch(
+                    claim,
+                    DispatchEvidence::Rejected(
+                        remote_protocol::StartRejection::CapacityOrAdmission,
+                    ),
+                    now,
+                )?;
+                return Err(LedgerError::Capacity.into());
+            }
+        }
+        let stage = match launch {
+            TreeLaunch::Profiled(profile) => {
+                root.stage_profiled(id, command, account.0, account.1, profile)
+            }
+            TreeLaunch::Legacy { retained: true } => {
+                root.stage_captured(id, command, account.0, account.1)
+            }
+            TreeLaunch::Legacy { retained: false } => root.stage(id, command, account.0, account.1),
         };
         let staged = match stage {
             Ok(staged) => staged,
@@ -391,9 +472,9 @@ impl LinuxExecution {
         cancel: &Cancel,
     ) -> Result<CompletedLinuxExecution, LinuxRuntimeError> {
         let identity = self.identity();
-        let (exit, capture) = match self.child {
-            Running::Direct(child) => child.wait(deadline, cancel).map(|exit| (exit, None)),
-            Running::Tree(child) => child.wait_for_output(deadline, cancel),
+        let (exit, capture, resources) = match self.child {
+            Running::Direct(child) => child.wait(deadline, cancel).map(|exit| (exit, None, None)),
+            Running::Tree(child) => child.wait_with_resources(deadline, cancel),
         }
         .map_err(|_| LinuxRuntimeError::Process)?;
         Ok(CompletedLinuxExecution {
@@ -401,11 +482,17 @@ impl LinuxExecution {
             identity,
             exit,
             capture,
+            resources,
         })
     }
 }
 
 impl CompletedLinuxExecution {
+    /// Observed group counters are independent of leader exit status.
+    pub fn resource_evidence(&self) -> Option<TreeResourceEvidence> {
+        self.resources
+    }
+
     /// Return the legacy observation only after committing the native
     /// evidence and correlated terminal event together.
     pub fn persist(

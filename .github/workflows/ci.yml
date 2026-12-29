@@ -78,11 +78,16 @@ jobs:
           for binary in "$runtime_test" "$ledger_test" "$receiver_test"; do
             tests=$("$binary" --list delegated_tree | awk '/: test$/ {print $1}')
             expected=2
-            if [ "$binary" = "$runtime_test" ]; then expected=3; fi
+            if [ "$binary" = "$runtime_test" ]; then expected=4; fi
+            if [ "$binary" = "$ledger_test" ]; then expected=3; fi
             if [ "$binary" = "$receiver_test" ]; then expected=5; fi
             test "$(wc -w <<< "$tests")" -eq "$expected"
             for test_name in $tests; do
-              sudo env -i PATH=/usr/bin:/bin GWAY_TEST_CGROUP_ROOT="$root" \
+              namespace=()
+              if [ "${test_name%:}" = delegated_tree_rejects_incomplete_bind_mount_view ]; then
+                namespace=(unshare --mount --propagation private)
+              fi
+              sudo "${namespace[@]}" env -i PATH=/usr/bin:/bin GWAY_TEST_CGROUP_ROOT="$root" \
                 timeout 30s "$binary" --exact "${test_name%:}" --nocapture
             done
           done

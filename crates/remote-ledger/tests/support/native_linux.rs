@@ -501,7 +501,7 @@ fn slot_keeps_unknown_identity_and_releases_stale_pid_without_signalling() {
             .record_dispatch(claim, DispatchEvidence::Confirmed, 101)
             .unwrap();
         drop(writer);
-        let writer = reopen(&path, limit);
+        let mut writer = reopen(&path, limit);
         assert!(
             writer.linux_slot_occupied().unwrap(),
             "claim without identity"
@@ -524,6 +524,10 @@ fn slot_keeps_unknown_identity_and_releases_stale_pid_without_signalling() {
             writer.linux_slot_occupied().unwrap(),
             mismatch == "namespace_inode"
         );
+        assert!(matches!(
+            writer.recover_linux(request, 201).unwrap(),
+            LinuxRecovery::Uncertain
+        ));
         assert!(other.identity().reattach(request).unwrap().is_some());
     }
 }
@@ -728,4 +732,181 @@ fn older_node_ledger_reopens_without_enabling_output_retention() {
         writer.expire_linux_output(0),
         Err(LedgerError::InvalidSchema)
     );
+}
+
+#[test]
+fn delegated_tree_profile_claim_survives_reopen_and_keeps_pressure_separate() {
+    use super::PROFILED;
+    use remote_ledger::{LinuxRuntimeError, LinuxTreeSlot};
+    use remote_protocol::ProfileBinding;
+    use remote_runtime::linux::CgroupRoot;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    let Some(parent) = std::env::var_os("GWAY_TEST_CGROUP_ROOT").map(std::path::PathBuf::from)
+    else {
+        eprintln!("delegated cgroup v2 fixture unavailable");
+        return;
+    };
+    fs::write(parent.join("cgroup.subtree_control"), "+memory +pids").unwrap();
+    let directory = parent.join("profile-claim");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("cgroup.subtree_control"), "+memory +pids").unwrap();
+    let root = CgroupRoot::open(&directory).unwrap();
+    fs::write(directory.join("memory.max"), "268435456").unwrap();
+    assert_eq!(
+        root.verify_profile_headroom(
+            ProfileBinding::from_wire(900, 3, Some(1_073_741_824)).unwrap()
+        )
+        .unwrap_err()
+        .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::write(directory.join("pids.max"), "31").unwrap();
+    let profile = ProfileBinding::from_wire(300, 2, None).unwrap();
+    assert_eq!(
+        root.verify_profile_headroom(profile).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::write(directory.join("pids.max"), "max").unwrap();
+
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_micros()
+            .try_into()
+            .unwrap()
+    };
+    let claim = |writer: &mut WriterSession, binder: &_| {
+        let instant = now();
+        let ClaimOutcome::Claimed(claim) = writer
+            .reserve_and_claim(binder, instant, instant + 20_000_000)
+            .unwrap()
+        else {
+            panic!("expected a first claim")
+        };
+        claim
+    };
+    fs::write(directory.join("pids.max"), "31").unwrap();
+    let denied = fixture_binding(50, PROFILED);
+    let denied_claim = claim(&mut writer, &denied);
+    assert!(matches!(
+        writer.launch_linux_tree_profiled(
+            denied_claim,
+            &root,
+            &Command::new("/bin/true"),
+            (65534, 65534),
+            now()
+        ),
+        Err(LinuxRuntimeError::Ledger(LedgerError::Capacity))
+    ));
+    assert_eq!(
+        writer.get(id(&denied)).unwrap().unwrap().state(),
+        LedgerState::Rejected(remote_protocol::StartRejection::CapacityOrAdmission)
+    );
+    assert!(!directory.join(format!("gway-{}", id(&denied))).exists());
+    fs::write(directory.join("pids.max"), "max").unwrap();
+    let active = fixture_binding(51, PROFILED);
+    let checkpoint = claim(&mut writer, &active);
+    let execution = writer
+        .launch_linux_tree_profiled(checkpoint, &root, &sleep(), (65534, 65534), now())
+        .unwrap();
+    let identity = serde_json::to_value(execution.identity()).unwrap();
+    let comm = format!("/proc/{}/comm", identity["pid"].as_u64().unwrap());
+    let started = Instant::now() + Duration::from_secs(3);
+    while fs::read_to_string(&comm).unwrap().trim() != "sleep" {
+        assert!(Instant::now() < started, "profile sleeper did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(writer);
+    let mut writer = reopen(&path, limit);
+    assert!(
+        matches!(writer.linux_tree_slot(&root).unwrap(), LinuxTreeSlot::Active { id: found, .. } if found == id(&active))
+    );
+    let second = fixture_binding(52, PROFILED);
+    let second_claim = claim(&mut writer, &second);
+    assert!(matches!(
+        writer.launch_linux_tree_profiled(
+            second_claim,
+            &root,
+            &Command::new("/bin/true"),
+            (65534, 65534),
+            now()
+        ),
+        Err(LinuxRuntimeError::Ledger(LedgerError::Capacity))
+    ));
+    assert!(!directory.join(format!("gway-{}", id(&second))).exists());
+    let cancel = Cancel::new().unwrap();
+    cancel.request().unwrap();
+    execution
+        .wait(Instant::now() + Duration::from_secs(3), &cancel)
+        .unwrap()
+        .persist(&mut writer, now())
+        .unwrap();
+
+    // Isolated hosted runner: the test never stresses a real service. The
+    // private child caps memory at 128 MiB and task count at 32.
+    fs::write(directory.join("memory.swap.max"), "0").unwrap();
+    let oom = "allocation = bytearray(160 * 1024 * 1024)\nfor offset in range(0, len(allocation), 4096): allocation[offset] = 1";
+    let tasks = r#"
+import subprocess
+children = []
+try:
+    for _ in range(32):
+        children.append(subprocess.Popen(['/bin/sleep', '10']))
+except BlockingIOError:
+    pass
+else:
+    raise AssertionError('task limit was not enforced')
+finally:
+    for child in children:
+        child.terminate()
+    for child in children:
+        child.wait()
+raise SystemExit(7)
+"#;
+    for (number, script, expected_code) in [(53, oom, None), (54, tasks, Some(7))] {
+        let binding = fixture_binding(number, PROFILED);
+        let checkpoint = claim(&mut writer, &binding);
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-I", "-c", script]);
+        let launched = writer
+            .launch_linux_tree_profiled(checkpoint, &root, &command, (65534, 65534), now())
+            .unwrap();
+        let complete = launched
+            .wait(
+                Instant::now() + Duration::from_secs(5),
+                &Cancel::new().unwrap(),
+            )
+            .unwrap();
+        let pressure = complete.resource_evidence().unwrap();
+        assert_eq!(pressure.oom_kills > 0, expected_code.is_none());
+        assert_eq!(pressure.task_limit_hits > 0, expected_code.is_some());
+        complete.persist_retained(&mut writer, now()).unwrap();
+        drop(writer);
+        writer = reopen(&path, limit);
+        let prior = writer.get(id(&binding)).unwrap().unwrap();
+        assert_eq!(prior.state(), LedgerState::Terminal(TerminalState::Failed));
+        assert_eq!(prior.legacy_exit_code(), expected_code);
+        assert!(matches!(
+            writer
+                .reserve_and_claim(&binding, now(), now() + 20_000_000)
+                .unwrap(),
+            ClaimOutcome::Prior(_)
+        ));
+    }
+    for entry in fs::read_dir(&directory).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            fs::remove_dir(entry.path()).unwrap();
+        }
+    }
+    fs::remove_dir(directory).unwrap();
 }
