@@ -84,11 +84,27 @@ jobs:
             done
           done
       - run: cargo build --workspace --locked --release
-      - name: Verify isolated broker through actual OpenSSH and systemd
+      - name: Verify isolated broker through the Rust client and pinned OpenSSH
         if: matrix.target == 'linux-x86_64'
+        shell: bash
         run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/openssh-10.0p2.tar.gz"
+          curl -fsSL --retry 3 https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.0p2.tar.gz -o "$source"
+          echo "021a2e709a0edf4250b1256bd5a9e500411a90dddabea830ed59cef90eb9d85c  $source" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/pinned-openssh"
+          tar -xzf "$source" -C "$RUNNER_TEMP/pinned-openssh" --strip-components=1
+          (
+            cd "$RUNNER_TEMP/pinned-openssh"
+            ./configure --prefix=/usr --sysconfdir=/etc/ssh > configure-summary.log
+            make -j2 ssh
+          )
+          client_test=$(cargo test --locked -p remote-transport --test followup --no-run --message-format=json |
+            python3 -c 'import json, sys; (binary,) = [entry["executable"] for line in sys.stdin for entry in [json.loads(line)] if entry["reason"] == "compiler-artifact" and entry["target"]["name"] == "followup" and entry.get("executable")]; print(binary)')
           sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            bash tests/pilot-broker-vm.sh "$PWD/target/release/gway-remote-rust-pilot"
+            bash tests/pilot-broker-vm.sh "$PWD/target/release/gway-remote-rust-pilot" \
+              packaging/linux/gway-remote-rust-pilot.service packaging/linux/sshd_config.example \
+              "$client_test" "$RUNNER_TEMP/pinned-openssh/ssh"
       - name: Build and compare two ARM64 pilot packages
         if: matrix.target == 'linux-arm64'
         shell: bash

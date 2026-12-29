@@ -397,3 +397,192 @@ fn separate_pilot_source_pins_port_without_changing_legacy_argv() {
     assert!(fixture.plan().is_ok());
     assert!(OpenSshPlan::prepare(&source, &route, user(1)).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
+    use remote_auth::{
+        CredentialId, CredentialRecord, CredentialScope, CredentialSnapshot, RequestKind,
+        RequestOwner,
+    };
+    use remote_ledger::{LedgerState, RequestBinding, WriterSession};
+    use remote_protocol::{
+        LegacyCursor, NodeObservation, RequestId, ResultObservation, ShellCommand, TerminalState,
+    };
+    use remote_transport::{Followup, PendingFollowup, PendingSubmit, SshCancel, StartOutcome};
+    use std::{
+        num::NonZeroU32,
+        process::Command,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    let Some(directory) = std::env::var_os("GWAY_TEST_PILOT_CLIENT").map(PathBuf::from) else {
+        return;
+    };
+    let cfg: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("client-fixture.json")).unwrap()).unwrap();
+    let node: remote_protocol::NodeId = cfg["node"].as_str().unwrap().parse().unwrap();
+    let port = u16::try_from(cfg["port"].as_u64().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let key = cfg["host_key_sha256"].as_str().unwrap().parse().unwrap();
+
+    struct FixtureCredential(CredentialId);
+    impl CredentialSnapshot for FixtureCredential {
+        fn authenticate_leaf(&self, presented: &str) -> Result<CredentialId, AuthError> {
+            assert_eq!(presented, "synthetic-authority");
+            Ok(self.0)
+        }
+        fn record(&self, id: CredentialId) -> Result<Option<CredentialRecord>, AuthError> {
+            assert_eq!(id, self.0);
+            Ok(Some(CredentialRecord {
+                id,
+                scope: CredentialScope::Execute,
+                expires_at: i64::MAX,
+                revoked: false,
+                parent: None,
+            }))
+        }
+        fn operator_binding(
+            &self,
+            _: CredentialId,
+        ) -> Result<Option<remote_auth::PrincipalId>, AuthError> {
+            Ok(None)
+        }
+    }
+
+    let now = || {
+        i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+    };
+    let stamp = Command::new("/bin/date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    assert!(stamp.status.success());
+    let stamp = std::str::from_utf8(&stamp.stdout).unwrap().trim();
+    let inventory = directory.join("inventory");
+    write(
+        &inventory,
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 1, "source": "watchtower-enrollment-ledger", "generated_at": stamp,
+            "nodes": [{
+                "node": cfg["node"], "registered": true, "registration_state": "active",
+                "identity_verified": true, "address": cfg["address"], "reachable": "reachable",
+                "observed_at": stamp, "execute_eligible": true, "execute_available": false
+            }]
+        }))
+        .unwrap(),
+    );
+    let pins = directory.join("pilot-pins");
+    write(
+        &pins,
+        serde_json::to_vec(&serde_json::json!({
+            "enabled": true, "node": cfg["node"], "ssh_host_alias": cfg["node"],
+            "address": cfg["address"], "remote_user": cfg["login"],
+            "identity_file": directory.join("client"), "known_hosts": directory.join("pilot-hosts"),
+            "host_key_sha256": cfg["host_key_sha256"]
+        }))
+        .unwrap(),
+    );
+    let uid = directory.metadata().unwrap().uid();
+    let mut current = |_: Instant| -> std::io::Result<_> {
+        let principal = authorize_core(
+            &FixtureCredential("000000000000000000000001".parse().unwrap()),
+            "synthetic-authority",
+            CoreAccess::Execute,
+            now(),
+        )
+        .unwrap();
+        let source = LegacyEnrollmentSource::new_pilot(
+            inventory.clone(),
+            pins.clone(),
+            uid,
+            now(),
+            node.clone(),
+            port,
+        )
+        .unwrap();
+        Ok((source, principal))
+    };
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    let (source, principal) = current(deadline()).unwrap();
+    let route = resolve_node_route(
+        &source,
+        principal,
+        &node,
+        NodeIntent::OrdinaryExecution,
+        now(),
+    )
+    .unwrap();
+    let id = RequestId::generate().unwrap();
+    let binding = RequestBinding::execution(
+        RequestOwner::from_trusted_ledger(
+            id,
+            principal.id(),
+            node.clone(),
+            key,
+            RequestKind::OrdinaryExecution,
+        ),
+        &ShellCommand::new("printf private-client-canary".into()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut writer = WriterSession::create_new(
+        &directory.join("client-ledger"),
+        NonZeroU32::new(8).unwrap(),
+    )
+    .unwrap();
+    writer.reserve(&binding, now(), now() + 60).unwrap();
+    let ready = PendingSubmit::new(binding)
+        .unwrap()
+        .authenticate_openssh(
+            route.clone(),
+            &mut current,
+            SshCancel::new().unwrap(),
+            deadline(),
+        )
+        .unwrap();
+    let StartOutcome::Claimed(claim) = ready.claim(&mut writer, now()).unwrap() else {
+        panic!("first synthetic submission was already claimed");
+    };
+    assert_eq!(
+        claim.send().persist(&mut writer, now()).unwrap().state(),
+        LedgerState::Dispatched
+    );
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (state, reply) =
+            PendingFollowup::load(&writer, id, Followup::Result(LegacyCursor::new(0).unwrap()))
+                .unwrap()
+                .exchange_openssh(
+                    route.clone(),
+                    &mut current,
+                    SshCancel::new().unwrap(),
+                    deadline(),
+                )
+                .unwrap()
+                .reconcile(&mut writer, now())
+                .unwrap();
+        if let LedgerState::Terminal(terminal) = state.state() {
+            assert_eq!(terminal, TerminalState::Succeeded);
+            assert!(
+                matches!(reply.observation(), NodeObservation::Result(ResultObservation::Terminal {
+                exit_code: Some(0), output, ..
+            }) if output.stdout().is_empty() && output.stderr().is_empty())
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < limit,
+            "pilot result did not become available"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
