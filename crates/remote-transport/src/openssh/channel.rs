@@ -102,13 +102,22 @@ impl<'a> Channel<'a> {
         {
             return Err(ExchangeError::Peer);
         }
-        Ok(Self {
+        Ok(Self::for_route(route, current, cancel, deadline))
+    }
+
+    pub(crate) fn for_route(
+        route: NodeRoute,
+        current: &'a mut Current<'a>,
+        cancel: SshCancel,
+        deadline: Instant,
+    ) -> Self {
+        Self {
             route: Some(route),
             current,
             wait: Wait { cancel, deadline },
             child: None,
             pid: None,
-        })
+        }
     }
 }
 
@@ -146,7 +155,7 @@ impl Wait {
     }
 }
 
-struct Channel<'a> {
+pub(crate) struct Channel<'a> {
     route: Option<NodeRoute>,
     current: &'a mut Current<'a>,
     wait: Wait,

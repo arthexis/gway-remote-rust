@@ -13,11 +13,21 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
+mod gateway_cutover;
+pub use gateway_cutover::GatewaySendPermit;
+mod gateway_health;
+pub use gateway_health::{PythonHealthKind, PythonHealthOwner};
+mod gateway_dispatch;
+pub use gateway_dispatch::{
+    ExecutionBackend, GatewayOwnership, GatewayRouteClaim, HistoricalPythonOwner, PythonOwnership,
+};
 mod legacy_import;
 pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
     project_legacy_request,
 };
+mod python_history;
+pub use python_history::FrozenPythonHistory;
 mod offline;
 pub use offline::{
     LegacyLimits, LegacyMaintenance, LegacyManifest, export_legacy_requests, stage_legacy_requests,
@@ -588,9 +598,17 @@ impl Ledger {
     }
 
     fn open_bound(path: &Path, expected_writer_path: Option<&str>) -> Result<Self, LedgerError> {
+        Self::open_bound_mode(path, expected_writer_path, false)
+    }
+
+    fn open_bound_mode(
+        path: &Path,
+        expected_writer_path: Option<&str>,
+        gateway: bool,
+    ) -> Result<Self, LedgerError> {
         let mut db = open_file(path)?;
         let tx = db.transaction().map_err(storage)?;
-        let (identity, writer_path, native_output) = validate_schema(&tx)?;
+        let (identity, writer_path, native_output) = validate_schema_mode(&tx, gateway)?;
         if writer_path.as_deref() != expected_writer_path {
             return Err(LedgerError::WrongLedger);
         }
@@ -1002,6 +1020,13 @@ fn terminal_observation(
 // A missing/nonunique requests table is not safe to serve even if the old
 // application ID survived. This does not migrate or recreate anything.
 fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>, bool), LedgerError> {
+    validate_schema_mode(db, false)
+}
+
+fn validate_schema_mode(
+    db: &Connection,
+    gateway: bool,
+) -> Result<(RequestId, Option<String>, bool), LedgerError> {
     let invalid = |_| LedgerError::InvalidSchema;
     let app: i64 = db
         .pragma_query_value(None, "application_id", |r| r.get(0))
@@ -1009,11 +1034,16 @@ fn validate_schema(db: &Connection) -> Result<(RequestId, Option<String>, bool),
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(invalid)?;
-    if app != APPLICATION_ID || !matches!(version, PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION) {
+    let supported = if gateway {
+        version == gateway_dispatch::GATEWAY_SCHEMA_VERSION
+    } else {
+        matches!(version, PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION)
+    };
+    if app != APPLICATION_ID || !supported {
         return Err(LedgerError::InvalidSchema);
     }
-    let native_output = version == SCHEMA_VERSION;
-    schema::validate(db, native_output)?;
+    let native_output = version != PREVIOUS_SCHEMA_VERSION;
+    schema::validate(db, native_output, gateway)?;
     let mut statement = db
         .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;

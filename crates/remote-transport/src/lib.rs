@@ -101,8 +101,17 @@ impl PendingFollowup {
 
     pub fn exchange(
         self,
+        channel: impl LegacyChannel,
+        deadline: Instant,
+    ) -> Result<ReceivedFollowup, ExchangeError> {
+        self.exchange_on_route(channel, deadline, None)
+    }
+
+    fn exchange_on_route(
+        self,
         mut channel: impl LegacyChannel,
         deadline: Instant,
+        route: Option<&remote_auth::NodeRoute>,
     ) -> Result<ReceivedFollowup, ExchangeError> {
         let now = Instant::now();
         let deadline = deadline.min(now + RPC_LIMIT);
@@ -123,6 +132,9 @@ impl PendingFollowup {
                 ExchangeError::Peer
             }
         })?;
+        if route.is_some_and(|route| call.route() != route) {
+            return Err(ExchangeError::Peer);
+        }
         self.prior
             .binding()
             .owner()
@@ -171,6 +183,7 @@ fn transmit(
 }
 
 mod submit;
+pub mod watchtower;
 pub use submit::{
     AuthenticatedSubmit, ClaimedSubmit, PendingSubmit, StartOutcome, SubmitCompletion,
 };

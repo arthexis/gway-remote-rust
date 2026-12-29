@@ -1,7 +1,15 @@
 //! Installation-level writer lifecycle. This is a process ownership lock,
 //! not an operator approval, device reservation, or wrapper for sudo.
 use super::*;
+use remote_protocol::NodeId;
 use std::{ffi::OsStr, fs::TryLockError, num::NonZeroU32};
+
+type GatewaySeed<'a> = (
+    &'a [HistoricalPythonOwner],
+    &'a [PythonHealthOwner],
+    &'a [NodeId],
+    Option<RequestId>,
+);
 
 const LOCK_NAME: &str = ".remote-ledger-writer.lock";
 const MAX_RECOVERY_PAGE: u32 = 256;
@@ -10,20 +18,21 @@ const MAX_RECOVERY_PAGE: u32 = 256;
 /// tasks have stopped. The database closes before the lock is released.
 /// A persistent empty lock file is not evidence of a living process.
 pub struct WriterSession {
-    ledger: Ledger,
-    _lease: fs::File,
+    pub(super) ledger: Ledger,
+    pub(super) lease: std::sync::Arc<fs::File>,
+    pub(super) gateway: bool,
 }
 
 impl WriterSession {
     /// Record-only compatibility entry point for preview callers.
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true)
+        Self::start(path, record_limit, None, true, None)
     }
 
     /// Record-only compatibility entry point. Never use as fallback when
     /// bounded startup fails.
     pub fn open_existing(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false)
+        Self::start(path, record_limit, None, false, None)
     }
 
     /// Require a protected stationary local installation with one writer.
@@ -33,7 +42,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true)
+        Self::start(path, record_limit, Some(budget), true, None)
     }
 
     /// Supply the installation budget again on every restart. Only clean
@@ -44,7 +53,76 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false)
+        Self::start(path, record_limit, Some(budget), false, None)
+    }
+
+    /// Initialize the authoritative routing store once for the gateway.
+    /// Commit the complete Python ownership snapshot with the schema.
+    /// Only a gateway with no historical owners can supply an empty snapshot.
+    pub fn create_gateway(
+        path: &Path,
+        record_limit: NonZeroU32,
+        history: &[HistoricalPythonOwner],
+    ) -> Result<Self, LedgerError> {
+        Self::start(
+            path,
+            record_limit,
+            None,
+            true,
+            Some((history, &[], &[], None)),
+        )
+    }
+
+    /// A missing, ordinary, or invalid database cannot admit new routes.
+    pub fn open_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, None, false, Some((&[], &[], &[], None)))
+    }
+
+    pub fn create_bounded_gateway(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+        history: &[HistoricalPythonOwner],
+    ) -> Result<Self, LedgerError> {
+        Self::start(
+            path,
+            record_limit,
+            Some(budget),
+            true,
+            Some((history, &[], &[], None)),
+        )
+    }
+
+    pub fn open_bounded_gateway(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        Self::start(
+            path,
+            record_limit,
+            Some(budget),
+            false,
+            Some((&[], &[], &[], None)),
+        )
+    }
+
+    pub(super) fn create_from_python_snapshot(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: Option<WriterByteBudget>,
+        requests: &[HistoricalPythonOwner],
+        health: &[PythonHealthOwner],
+        periodic_nodes: &[NodeId],
+        fence: Option<RequestId>,
+    ) -> Result<Self, LedgerError> {
+        Self::start(
+            path,
+            record_limit,
+            budget,
+            true,
+            Some((requests, health, periodic_nodes, fence)),
+        )
     }
 
     fn start(
@@ -52,7 +130,9 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: Option<WriterByteBudget>,
         create: bool,
+        history: Option<GatewaySeed<'_>>,
     ) -> Result<Self, LedgerError> {
+        let gateway = history.is_some();
         if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
             return Err(LedgerError::Storage);
         }
@@ -68,8 +148,20 @@ impl WriterSession {
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
                 |db| {
+                    if let Some((requests, health, periodic_nodes, fence)) = history {
+                        super::gateway_dispatch::initialize(db)?;
+                        super::gateway_health::seed_periodic_scope(db, periodic_nodes)?;
+                        super::gateway_dispatch::seed_python_history(db, requests, record_limit)?;
+                        super::gateway_health::seed_health(db, health, record_limit)?;
+                        if let Some(fence) = fence {
+                            super::gateway_cutover::stage(db, fence)?;
+                        }
+                    }
                     if let Some(limit) = budget {
                         limit.validate(db)?;
+                        if history.is_some() {
+                            limit.check_pages(db, super::gateway_health::route_count(db)?)?;
+                        }
                     }
                     Ok(())
                 },
@@ -78,7 +170,11 @@ impl WriterSession {
             if let Some(limit) = budget {
                 offline::check_image(path, limit.database_bytes)?;
             }
-            let ledger = Ledger::open_bound(path, Some(&canonical))?;
+            let ledger = Ledger::open_bound_mode(path, Some(&canonical), gateway)?;
+            if gateway {
+                super::gateway_health::periodic_scope(&ledger.db)?;
+                super::gateway_cutover::verify_route_count(&ledger.db)?;
+            }
             if let Some(limit) = budget {
                 offline::check_size(&ledger.db, validate_file(path)?.len())?;
                 offline::cap_pages(&ledger.db, limit.database_bytes)?;
@@ -90,7 +186,8 @@ impl WriterSession {
         ledger.byte_budget = budget;
         Ok(Self {
             ledger,
-            _lease: lease,
+            lease: std::sync::Arc::new(lease),
+            gateway,
         })
     }
 
@@ -118,6 +215,9 @@ impl WriterSession {
         now: i64,
         expires: i64,
     ) -> Result<ReserveOutcome, LedgerError> {
+        if self.gateway {
+            super::gateway_cutover::check_local_claim(&self.ledger.db, binding)?;
+        }
         self.ledger.reserve(binding, now, expires)
     }
 
@@ -129,6 +229,9 @@ impl WriterSession {
         now: i64,
         expires: i64,
     ) -> Result<ClaimOutcome, LedgerError> {
+        if self.gateway {
+            super::gateway_cutover::check_local_claim(&self.ledger.db, binding)?;
+        }
         self.ledger.reserve_and_claim(binding, now, expires)
     }
 
@@ -148,6 +251,9 @@ impl WriterSession {
         binding: &RequestBinding,
         now: i64,
     ) -> Result<ClaimOutcome, LedgerError> {
+        if self.gateway {
+            super::gateway_cutover::check_local_claim(&self.ledger.db, binding)?;
+        }
         self.ledger.claim(binding, now)
     }
 
@@ -461,7 +567,7 @@ impl WriterByteBudget {
 // through a worker observation. Skipped ranks and duplicates cost no rows.
 // Revisit alongside any new transition, event column or index.
 const REMAINING_EVENTS: &str = "
-    SELECT sum(CASE
+    SELECT coalesce(sum(CASE
         WHEN e.rank IS NULL THEN 9
         WHEN state IN ('expired_before_dispatch','capacity_exhausted','capacity_or_admission') THEN 0
         WHEN state='reserved' AND (become_requested OR context_requested) THEN 1
@@ -470,7 +576,7 @@ const REMAINING_EVENTS: &str = "
         WHEN state IN ('uncertain','dispatched') THEN 7 - e.rank - cancel_requested
         WHEN state IN ('succeeded','failed','cancelled','timed_out','unknown')
             THEN 6 - e.rank + (legacy_exit_code IS NULL)
-        ELSE 9 END)
+        ELSE 9 END),0)
     FROM request_current c LEFT JOIN worker_evidence_kinds e ON e.code=c.worker_evidence";
 
 #[cfg(target_os = "linux")]
