@@ -144,7 +144,8 @@ impl CgroupRoot {
         let mut child = SupervisedChild::spawn(request_id, &mut gated)?;
         // Keep the unreaped child owned while writing its PID. It cannot
         // fork the untrusted payload while its input gate remains closed.
-        writeln!(members, "{}", child.child.id())?;
+        // cgroup.procs parses each write as a separate PID.
+        members.write_all(child.child.id().to_string().as_bytes())?;
         if !tree.populated()? {
             return Err(io::ErrorKind::InvalidData.into());
         }

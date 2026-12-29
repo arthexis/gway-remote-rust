@@ -592,34 +592,67 @@ fn delegated_tree_never_releases_after_preparation_or_failed_commit() {
     command
         .args(["-c", r#"printf ran > "$1""#, "canary"])
         .arg(&canary);
-    for (key, fail_commit) in [(11, false), (12, true), (13, false)] {
-        let binding = fixture_binding(key, ORDINARY);
-        let request = id(&binding);
-        let now: i64 = SystemTime::now()
+    let clock = || -> i64 {
+        SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_micros()
             .try_into()
-            .unwrap();
-        // The expired case presents a valid entry timestamp, but by gate
-        // release the authoritative wall clock is beyond the reservation.
-        let expires_at = if key == 11 { now - 1 } else { now + 10_000_000 };
-        let ClaimOutcome::Claimed(claim) = writer
-            .reserve_and_claim(&binding, now - 2, expires_at)
             .unwrap()
+    };
+    for (key, fail_commit) in [(11, false), (12, true), (13, false)] {
+        let binding = fixture_binding(key, ORDINARY);
+        let request = id(&binding);
+        let now = clock();
+        let expires_at = now + if key == 11 { 1_000_000 } else { 10_000_000 };
+        let ClaimOutcome::Claimed(claim) =
+            writer.reserve_and_claim(&binding, now, expires_at).unwrap()
         else {
             panic!("missing claim");
         };
-        let db = rusqlite::Connection::open(&path).unwrap();
-        if fail_commit {
-            db.execute_batch(
-                "CREATE TRIGGER injected_failure BEFORE INSERT ON linux_process_evidence
-                BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
-            )
-            .unwrap();
-        }
-        let launch = writer.launch_linux_tree(claim, &root, &command, (65534, 65534), now - 2);
         let group = directory.join(format!("gway-{request}"));
+        let events = group.join("cgroup.events");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let launch = if key == 11 {
+            // Hold the SQLite writer lock until the staged helper has
+            // reached the cgroup and the reservation has expired.
+            db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let root = &root;
+            let command = &command;
+            let (returned_writer, result) = std::thread::scope(|scope| {
+                let launch = scope.spawn(move || {
+                    let result =
+                        writer.launch_linux_tree(claim, root, command, (65534, 65534), now);
+                    (writer, result)
+                });
+                while !fs::read_to_string(&events)
+                    .is_ok_and(|text| text.lines().any(|line| line == "populated 1"))
+                {
+                    assert!(
+                        clock() < expires_at,
+                        "helper was not staged before the deadline"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                while clock() < expires_at {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(fs::read_to_string(&canary).unwrap(), "");
+                db.execute_batch("ROLLBACK").unwrap();
+                launch.join().unwrap()
+            });
+            writer = returned_writer;
+            result
+        } else {
+            if fail_commit {
+                db.execute_batch(
+                    "CREATE TRIGGER injected_failure BEFORE INSERT ON linux_process_evidence
+                    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+                )
+                .unwrap();
+            }
+            writer.launch_linux_tree(claim, &root, &command, (65534, 65534), now)
+        };
         if key == 13 {
             let exit = launch
                 .unwrap()
@@ -657,7 +690,7 @@ fn delegated_tree_never_releases_after_preparation_or_failed_commit() {
             drop(writer);
             writer = reopen(&path, limit);
             assert!(matches!(
-                writer.recover_linux_tree(&root, request, now).unwrap(),
+                writer.recover_linux_tree(&root, request, clock()).unwrap(),
                 LinuxRecovery::Uncertain
             ));
             assert!(matches!(
