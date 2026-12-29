@@ -332,7 +332,10 @@ pub struct WriterByteBudget {
     /// Maximum committed main file size after accepting a new request.
     pub admission_bytes: u64,
     /// Hard SQLite page ceiling including space for follow-up events.
-    /// Must leave at least one whole page above admission.
+    /// At least one whole page above admission is required to open. New
+    /// identities also need room for remaining events and B-tree splits.
+    /// On write failure preserve the last confirmed state, restore capacity
+    /// under maintenance and reconcile by ID without repeating dispatch.
     pub database_bytes: u64,
     /// Additional volume space for rollback journals, metadata and other
     /// users. This sample cannot reserve blocks against competing writes.
@@ -384,10 +387,60 @@ impl WriterByteBudget {
         self.check_space(path, used)
     }
 
-    pub(super) fn check_pages(self, db: &Connection) -> Result<(), LedgerError> {
-        if offline::page_bytes(db)? > self.admission_bytes {
+    // Only new reservations pay this check, after inserting their first event.
+    // Count even late terminal upgrades. Do not infer progress from wall time.
+    pub(super) fn check_pages(self, db: &Connection, records: u32) -> Result<(), LedgerError> {
+        let used = offline::page_bytes(db)?;
+        if used > self.admission_bytes {
+            return Err(LedgerError::Capacity);
+        }
+        let page: u32 = db
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .map_err(storage)?;
+        let ceiling: u32 = db
+            .pragma_query_value(None, "max_page_count", |r| r.get(0))
+            .map_err(storage)?;
+        let page = u64::from(page);
+        let free = u64::from(ceiling)
+            .checked_sub(used / page)
+            .ok_or(LedgerError::Capacity)?;
+
+        // Schema 9 UTF-8 event cell: 32 ID bytes, <=56 bytes of codes,
+        // <=21 bytes of integers plus record header and B-tree framing fit
+        // in 128 bytes. Model one-third occupancy plus two split pages.
+        // Tiny pages may use overflow. This is a sizing policy, not a
+        // physical guarantee against fragmentation, IO errors or disk pressure.
+        let per_event = if page < 1024 { 1024 } else { 3 * 128 };
+        let slots = free.saturating_sub(2) * page / per_event;
+        // At most nine more appends per identity. Avoid walking history
+        // when even the all-reserved upper bound fits (record limit is u32).
+        if slots >= u64::from(records) * 9 {
+            return Ok(());
+        }
+        let remaining: i64 = db
+            .query_row(REMAINING_EVENTS, [], |r| r.get(0))
+            .map_err(storage)?;
+        if u64::try_from(remaining).map_err(storage)? > slots {
             return Err(LedgerError::Capacity);
         }
         Ok(())
     }
 }
+
+// Schema 9 monotone paths. A reservation can add claim + dispatch evidence,
+// queued + running, cancellation, terminal status + result + expiry and one
+// independently observed exit code. Uncertain can reach dispatched only
+// through a worker observation. Skipped ranks and duplicates cost no rows.
+// Revisit alongside any new transition, event column or index.
+const REMAINING_EVENTS: &str = "
+    SELECT sum(CASE
+        WHEN e.rank IS NULL THEN 9
+        WHEN state IN ('expired_before_dispatch','capacity_exhausted','capacity_or_admission') THEN 0
+        WHEN state='reserved' AND (become_requested OR context_requested) THEN 1
+        WHEN state='reserved' THEN 9
+        WHEN state='dispatching' THEN 8
+        WHEN state IN ('uncertain','dispatched') THEN 7 - e.rank - cancel_requested
+        WHEN state IN ('succeeded','failed','cancelled','timed_out','unknown')
+            THEN 6 - e.rank + (legacy_exit_code IS NULL)
+        ELSE 9 END)
+    FROM request_current c LEFT JOIN worker_evidence_kinds e ON e.code=c.worker_evidence";

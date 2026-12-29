@@ -643,14 +643,17 @@ impl Ledger {
         }
         // Admission only for new identities; existing requests and receipts
         // remain usable at capacity. Do not delete dedupe evidence to make room.
-        if let Some(limit) = self.record_limit {
-            let count: i64 = tx
+        let new_count = if let Some(limit) = self.record_limit {
+            let count: u32 = tx
                 .query_row("SELECT count(*) FROM requests", [], |row| row.get(0))
                 .map_err(storage)?;
-            if count >= i64::from(limit.get()) {
+            if count >= limit.get() {
                 return Err(LedgerError::Capacity);
             }
-        }
+            Some(count + 1)
+        } else {
+            None
+        };
         if let Some(budget) = self.byte_budget {
             budget.check_admission(&tx)?;
         }
@@ -664,7 +667,7 @@ impl Ledger {
         // Include overflow pages, index splits and the initial event. A
         // failed check rolls back all three inserts in this transaction.
         if let Some(budget) = self.byte_budget {
-            budget.check_pages(&tx)?;
+            budget.check_pages(&tx, new_count.ok_or(LedgerError::InvalidSchema)?)?;
         }
         let snapshot = RequestSnapshot {
             binding: binding.without_payload(),
