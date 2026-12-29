@@ -39,7 +39,8 @@ jobs:
       - name: Verify frozen ownership against the pinned Python authority
         env:
           GWAY_TEST_PYTHON_AUTHORITY: ${{ github.workspace }}/legacy-baseline
-        run: cargo test --locked -p remote-ledger --test dispatch_conformance python_history::
+        run: |
+          cargo test --locked -p remote-ledger --test dispatch_conformance python_history::
   test:
     name: test (${{ matrix.target }})
     strategy:
