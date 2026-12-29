@@ -190,7 +190,7 @@ pub(super) fn check_image(path: &Path, limit: u64) -> Result<u64, LedgerError> {
     Ok(size)
 }
 
-fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError> {
+pub(super) fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError> {
     let size = check_image(path, limit)?;
     let db = Connection::open_with_flags(
         path,
