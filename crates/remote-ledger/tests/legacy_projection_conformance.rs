@@ -232,6 +232,7 @@ fn historical_terminal_state_neither_creates_a_current_receipt_nor_cancellation(
             }
         );
         assert!(!snapshot.cancel_requested());
+        assert_eq!(snapshot.legacy_exit_code(), None);
         assert_eq!(
             snapshot.binding(),
             project_legacy_request(row()).unwrap().binding()

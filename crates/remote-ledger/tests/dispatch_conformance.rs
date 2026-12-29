@@ -906,3 +906,6 @@ mod append_only_schema;
 
 #[path = "support/private_payload.rs"]
 mod private_payload;
+
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;

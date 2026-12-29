@@ -1,5 +1,8 @@
 # Canonical request authority (R2)
 
+See [design status](design-status.md) for the integrated baseline, preview
+limits, and pending runtime decisions.
+
 No production migration yet. R2a introduces the pure `remote-auth` identity
 and current credential policy. The serving adapter must authenticate against a
 trusted read-only consistent snapshot of the existing registry, then use the

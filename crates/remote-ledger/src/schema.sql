@@ -1,4 +1,4 @@
--- Schema 7 (unshipped): the request binding is immutable. State is a stream.
+-- Schema 8 (unshipped): the request binding is immutable. State is a stream.
 CREATE TABLE ledger_identity (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     id TEXT NOT NULL,
@@ -48,6 +48,12 @@ CREATE TABLE request_events (
     cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
     observed_at INTEGER NOT NULL,
     origin TEXT NOT NULL REFERENCES event_origins(code),
+    legacy_exit_code INTEGER CHECK(legacy_exit_code IS NULL OR
+        (legacy_exit_code BETWEEN -2147483648 AND 2147483647
+            AND worker_evidence IN ('terminal_result','terminal_expired')
+            AND state IN ('succeeded','failed','cancelled','timed_out','unknown')
+            AND (state!='succeeded' OR legacy_exit_code=0))),
+    CHECK(state!='succeeded' OR worker_evidence!='terminal_result' OR legacy_exit_code IS 0),
     PRIMARY KEY(request_id,event_no),
     CHECK(
         (state='dispatched' AND worker_evidence IN ('none','queued','running'))
@@ -77,7 +83,7 @@ SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,r.payload_digest,
        e.state,r.created_at,r.expires_at,e.observed_at AS updated_at,
        p.runtime_seconds,p.wire_version AS profile_version,
        p.wire_memory_bytes AS memory_max_bytes,
-       e.worker_evidence,e.cancel_requested,r.become_requested,e.event_no,e.origin
+       e.worker_evidence,e.cancel_requested,r.become_requested,e.event_no,e.origin,e.legacy_exit_code
 FROM requests r
 LEFT JOIN request_events e ON e.request_id=r.request_id
     AND e.event_no=(SELECT MAX(event_no) FROM request_events WHERE request_id=r.request_id)
@@ -85,7 +91,7 @@ LEFT JOIN profile_definitions p ON p.profile_id=r.profile_id;
 
 CREATE VIEW request_history AS
 SELECT r.request_id,r.principal,r.node,r.host_key,r.kind,
-       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin,r.become_requested
+       e.event_no,e.state,e.worker_evidence,e.cancel_requested,e.observed_at,e.origin,r.become_requested,e.legacy_exit_code
 FROM request_events e JOIN requests r ON r.request_id=e.request_id;
 
 -- SQL enforces the append-only shape and local chronology. Typed Rust owns
@@ -99,6 +105,14 @@ CREATE TRIGGER events_append BEFORE INSERT ON request_events BEGIN
     SELECT CASE WHEN NEW.event_no=1 AND NOT (
         (NEW.origin='reservation' AND NEW.state='reserved') OR NEW.origin='legacy_import')
         THEN RAISE(ABORT,'invalid initial event') END;
+    -- Typed elevation is only stored intent in this unshipped schema:
+    -- no legacy transport can supply effective elevation evidence.
+    SELECT CASE WHEN (SELECT become_requested FROM requests WHERE request_id=NEW.request_id)=1
+        AND NEW.state NOT IN ('reserved','expired_before_dispatch')
+        THEN RAISE(ABORT,'elevated dispatch unsupported') END;
+    SELECT CASE WHEN NEW.legacy_exit_code IS NOT NULL AND (
+        NEW.event_no=1 OR (SELECT kind FROM requests WHERE request_id=NEW.request_id)='deployment')
+        THEN RAISE(ABORT,'invalid exit evidence origin') END;
     SELECT CASE WHEN NEW.event_no>1 AND NEW.origin IN ('reservation','legacy_import')
         THEN RAISE(ABORT,'invalid subsequent origin') END;
     SELECT CASE WHEN EXISTS (
@@ -106,12 +120,14 @@ CREATE TRIGGER events_append BEFORE INSERT ON request_events BEGIN
         WHERE prior.request_id=NEW.request_id AND prior.event_no=NEW.event_no-1
         AND (NEW.observed_at<prior.observed_at
           OR NEW.cancel_requested<prior.cancel_requested
+          OR (prior.legacy_exit_code IS NOT NULL AND NEW.legacy_exit_code IS NOT prior.legacy_exit_code)
+          OR (prior.legacy_exit_code IS NULL AND NEW.legacy_exit_code IS NOT NULL AND NEW.origin!='worker')
           OR (SELECT rank FROM worker_evidence_kinds WHERE code=NEW.worker_evidence) <
              (SELECT rank FROM worker_evidence_kinds WHERE code=prior.worker_evidence)
           OR (prior.state IN ('succeeded','failed','cancelled','timed_out','unknown',
                 'expired_before_dispatch','capacity_exhausted','capacity_or_admission') AND prior.state<>NEW.state)
           OR (prior.state=NEW.state AND prior.worker_evidence=NEW.worker_evidence
-              AND prior.cancel_requested=NEW.cancel_requested)))
+              AND prior.cancel_requested=NEW.cancel_requested AND prior.legacy_exit_code IS NEW.legacy_exit_code)))
         THEN RAISE(ABORT,'contradictory observation') END;
 END;
 CREATE TRIGGER ledger_identity_no_update BEFORE UPDATE ON ledger_identity BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;
