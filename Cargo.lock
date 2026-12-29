@@ -274,6 +274,8 @@ dependencies = [
  "remote-protocol",
  "remote-runtime",
  "rustix",
+ "serde",
+ "serde_json",
  "sha2",
 ]
 

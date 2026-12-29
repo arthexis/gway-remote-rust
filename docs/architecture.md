@@ -267,7 +267,8 @@ the single slot, while its original claim stays consumed.
 The Linux x86_64 CI job runs the runtime, ledger and receiver cgroup
 fixtures on its disposable VM. To run these locally, set
 `GWAY_TEST_CGROUP_ROOT` to a dedicated disposable root-controlled cgroup
-v2 subtree. A configured but unusable fixture fails the tests. The
-unprivileged forced-command process still needs a protected local
-handoff to an installed broker. Output retention and profile enforcement
-remain separate. See the [004 pilot plan](pilot-004.md).
+v2 subtree. A configured but unusable fixture fails the tests. The packaged pilot uses a dedicated unprivileged SSH account and a root
+broker with a protected Unix socket. Each end checks the kernel peer UID
+before exchanging its bounded legacy frame. The installation pins a
+separate SSH host key and gateway key. Output retention and profile
+enforcement remain separate. See the [004 pilot plan](pilot-004.md).

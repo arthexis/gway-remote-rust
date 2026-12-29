@@ -1,0 +1,28 @@
+[Unit]
+Description=GWay Remote Rust isolated pilot broker
+ConditionPathExists=/etc/gway-remote-rust-pilot/broker.json
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/gway-remote-rust-pilot broker
+User=root
+Group=root
+UMask=0077
+RuntimeDirectory=gway-remote-rust-pilot
+RuntimeDirectoryMode=0755
+StateDirectory=gway-remote-rust-pilot
+StateDirectoryMode=0700
+Delegate=yes
+KillMode=control-group
+TimeoutStopSec=5s
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
+AmbientCapabilities=CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+TasksMax=128
+MemoryMax=256M

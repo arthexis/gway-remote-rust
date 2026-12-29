@@ -1,0 +1,19 @@
+# Render for a dedicated, isolated pilot listener.
+Port @PILOT_PORT@
+ListenAddress @PILOT_LISTEN_ADDRESS@
+HostKey /etc/gway-remote-rust-pilot/ssh_host_ed25519_key
+PidFile /run/gway-remote-rust-pilot-sshd.pid
+AuthorizedKeysFile /etc/gway-remote-rust-pilot/authorized_keys
+AllowUsers gway-rust-pilot-ssh
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PermitEmptyPasswords no
+PermitTTY no
+PermitUserEnvironment no
+PermitUserRC no
+DisableForwarding yes
+X11Forwarding no
+ForceCommand /usr/libexec/gway-remote-rust-pilot relay
