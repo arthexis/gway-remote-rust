@@ -2,9 +2,9 @@
 //! observation is not authentication, admission, or evidence of a safe retry.
 use crate::legacy::decode_object;
 use crate::{
-    BudgetCandidate, BudgetRequest, CancelObservation, GatewayExecArgs, LEGACY_MAX_REQUEST_BYTES,
-    LegacyCursor, LegacyOperation, LegacyRequest, MAX_LEGACY_REPLY_BYTES, NodeId, NodeObservation,
-    NodeReply, ProfileBinding, ProtocolError, RequestId, ResultObservation, TerminalState,
+    BudgetRequest, CancelObservation, GatewayExecArgs, LEGACY_MAX_REQUEST_BYTES, LegacyCursor,
+    LegacyOperation, LegacyRequest, MAX_LEGACY_REPLY_BYTES, NodeId, NodeObservation, NodeReply,
+    ProfileBinding, ProtocolError, RequestId, ResultObservation, TerminalState,
 };
 use serde_json::{Map, Value};
 
@@ -204,16 +204,7 @@ impl GatewayStartReceipt {
         } else {
             None
         };
-        let choice = match profile {
-            Some(binding) => BudgetCandidate::Profile(binding.profile()),
-            None => BudgetCandidate::Legacy,
-        };
-        if !args.budget().candidates().contains(&choice) {
-            return Err(ProtocolError::MismatchedReceipt);
-        }
-        if let (BudgetRequest::Auto(min), Some(binding)) = (args.budget(), profile)
-            && binding.memory_bytes() < min.memory().bytes()
-        {
+        if !args.budget().accepts_binding(profile) {
             return Err(ProtocolError::MismatchedReceipt);
         }
         let state = LedgerObservation::parse(&status)?;

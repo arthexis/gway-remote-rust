@@ -3,7 +3,7 @@
 use crate::legacy::decode_object;
 use crate::{
     ExecutionProfile, LEGACY_MAX_REQUEST_BYTES, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS,
-    Mebibytes, NodeId, ProtocolError, RequestId, Seconds, ShellCommand,
+    Mebibytes, NodeId, ProfileBinding, ProtocolError, RequestId, Seconds, ShellCommand,
 };
 use serde_json::{Map, Value};
 
@@ -84,6 +84,26 @@ impl BudgetRequest {
             Self::Legacy => vec![BudgetCandidate::Legacy],
             Self::Explicit(p) => vec![BudgetCandidate::Profile(p)],
             Self::Auto(m) => m.candidates(),
+        }
+    }
+
+    /// Verify the concrete negotiated contract, including the legacy v2
+    /// memory limit. A matching profile name alone is not enough for auto.
+    /// This is budget compatibility, not live capacity or authorization.
+    pub fn accepts_binding(self, binding: Option<ProfileBinding>) -> bool {
+        let candidate = match binding {
+            None => BudgetCandidate::Legacy,
+            Some(profile) => BudgetCandidate::Profile(profile.profile()),
+        };
+        if !self.candidates().contains(&candidate) {
+            return false;
+        }
+        match (self, binding) {
+            (Self::Auto(min), Some(profile)) => {
+                profile.runtime_seconds() >= min.runtime().get()
+                    && profile.memory_bytes() >= min.memory().bytes()
+            }
+            _ => true,
         }
     }
 }

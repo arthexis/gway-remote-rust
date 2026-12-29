@@ -5,9 +5,9 @@
 
 use remote_auth::{AuthenticatedNodeCall, NodeClass, RequestKind, RequestOwner};
 use remote_protocol::{
-    ActiveState, BudgetCandidate, CancelObservation, CommitSha, GatewayExecArgs, NodeObservation,
-    NodeReply, ProfileBinding, ProfileWireVersion, RequestId, ResultObservation, Sha256Digest,
-    ShellCommand, StartRejection, TerminalState,
+    ActiveState, CancelObservation, CommitSha, GatewayExecArgs, NodeObservation, NodeReply,
+    ProfileBinding, ProfileWireVersion, RequestId, ResultObservation, Sha256Digest, ShellCommand,
+    StartRejection, TerminalState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -174,11 +174,7 @@ impl RequestBinding {
         if args.become_requested() && call.route().class() != NodeClass::Managed {
             return Err(LedgerError::ElevationUnsupported);
         }
-        let candidate = match profile {
-            None => BudgetCandidate::Legacy,
-            Some(binding) => BudgetCandidate::Profile(binding.profile()),
-        };
-        if !args.budget().candidates().contains(&candidate) {
+        if !args.budget().accepts_binding(profile) {
             return Err(LedgerError::BindingMismatch);
         }
         let owner = call
