@@ -131,7 +131,7 @@ mod durable;
 pub use durable::{DurableExecutionBackend, DurableExecutionError};
 
 mod linux;
-pub use linux::LinuxCanaryBackend;
+pub use linux::{LinuxCanaryBackend, LinuxProfilePolicy};
 
 mod handoff;
 pub use handoff::relay_broker;
