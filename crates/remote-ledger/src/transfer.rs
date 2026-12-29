@@ -116,13 +116,16 @@ impl<W: PrivateTransferSink> TransferStage<W> {
             .filter(|end| *end <= self.expected_size)
             .ok_or(TransferError::InvalidChunk)?;
         let deadline = self.io_deadline(now);
+        let mut digest = self.digest.clone();
+        digest.update(chunk);
+        self.confirm_io(Ok(()), clock(), deadline)?;
         let result = self
             .sink
             .as_mut()
             .ok_or(TransferError::Storage)?
             .write_before(chunk, deadline);
         self.confirm_io(result, clock(), deadline)?;
-        self.digest.update(chunk);
+        self.digest = digest;
         self.offset = end;
         Ok(end)
     }
