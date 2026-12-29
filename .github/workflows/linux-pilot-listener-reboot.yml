@@ -1,0 +1,34 @@
+name: Linux 004 listener reboot and firewall reload
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - quality-deploy
+      - packaging/linux/**
+      - tests/pilot-listener-reboot-*
+      - .github/workflows/linux-pilot-listener-reboot.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guest-reboot:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.6.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y debootstrap qemu-system-x86 e2fsprogs debian-archive-keyring
+          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-listener" "$RUNNER_TEMP/pilot-target"
+      - run: |
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/pilot-listener-reboot-vm.sh \
+            "$RUNNER_TEMP/pilot-listener/gway-remote-rust-pilot-linux-x86_64.tar.gz" "$(git rev-parse HEAD)"

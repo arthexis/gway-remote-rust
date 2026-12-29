@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """The reviewed, 004-only quality deployment of the separate Rust pilot."""
 import base64
+from contextlib import closing
 import ctypes
 import fcntl
 import hashlib
@@ -13,6 +14,7 @@ import platform
 import pwd
 import re
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -185,10 +187,12 @@ def unpack(archive, revision):
             unpacked_bytes += len(files[info.name])
     require(set(files) == expected and files[prefix + "commit"] == (revision + "\n").encode(),
             "artifact revision mismatch")
-    binary = files[f"usr/libexec/{APP}"]
+    return files
+
+
+def require_aarch64_binary(binary):
     require(binary[:6] == b"\x7fELF\x02\x01" and binary[18:20] == b"\xb7\x00",
             "artifact must contain an AArch64 ELF")
-    return files
 
 
 def ssh_config(template):
@@ -288,6 +292,7 @@ def activate(journal):
                 for unit in (BROKER, LISTENER)), "pilot service names are occupied")
     plan, archive = stage_plan()
     files = unpack(archive, plan["revision"])
+    require_aarch64_binary(files[f"usr/libexec/{APP}"])
     listener = ssh_config(files[f"usr/share/{APP}/sshd_config.example"])
     with socket.socket() as probe:
         probe.settimeout(0.25)
@@ -323,6 +328,7 @@ def activate(journal):
         host_key = listener_host_key(listener[0])
         require(units == {unit: unit_state(unit) for unit in (BROKER, LISTENER)},
                 "pilot service invocation changed")
+        bind_installation_ledger(plan["revision"], hashes)
         atomic_json(EVIDENCE, {"revision": plan["revision"], "files": hashes, "units": units,
                                "listener": {"address": listener[0], "port": listener[1],
                                             "host_key": host_key}}, 0o644)
@@ -331,24 +337,347 @@ def activate(journal):
         raise
 
 
+# Recovery provisioning leaves the deployment pin and the original installer in place.
+RECOVERY = Path("/usr/libexec") / f"{APP}-quality-recovery"
+RECOVERY_PLAN = CONTROL / "listener-recovery.json"
+NETWORK_RECORD = CONTROL / "listener-network.json"
+PILOT_ADDRESS = "10.254.99.7"
+PILOT_CIDR = f"{PILOT_ADDRESS}/32"
+PILOT_PORT = 24004
+NFT_TABLE = "gway_rust_pilot_004"
+NFT_CHAIN = "pilot_input"
+IP = "/usr/sbin/ip"
+NFT = "/usr/sbin/nft"
+BPFTOOL = "/usr/sbin/bpftool"
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+LEDGER = Path("/var/lib") / APP / "ledger.sqlite"
+LOOPBACK_DROPIN = Path("/etc/systemd/system") / f"{LISTENER}.d/40-recovery-loopback.conf"
+LOOPBACK_RULE = (b"[Service]\nRestrictNetworkInterfaces=lo\nExecStartPre=/usr/libexec/gway-remote-rust-pilot-quality-recovery --verify-loopback\n")
+
+
+def ledger_identity():
+    sidecars = [Path(str(LEDGER) + suffix) for suffix in ("-journal", "-wal", "-shm")]
+    for parent in reversed(LEDGER.parents):
+        trusted(parent, directory=True)
+    trusted(LEDGER)
+    before = LEDGER.stat()
+    require(not any(os.path.lexists(path) for path in sidecars), "unclean pilot ledger")
+    with closing(sqlite3.connect(LEDGER.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        ids = db.execute("SELECT singleton,id FROM ledger_identity LIMIT 2").fetchall()
+    after = LEDGER.stat()
+    require((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+            and not any(os.path.lexists(path) for path in sidecars)
+            and len(ids) == 1 and ids[0][0] == 1 and isinstance(ids[0][1], str)
+            and re.fullmatch(r"[0-9a-f]{32}", ids[0][1]), "invalid pilot ledger identity")
+    return ids[0][1]
+
+
+def installation_binding(revision, hashes):
+    require(SHA.fullmatch(revision), "invalid pilot revision")
+    path = CONTROL / f"ledger-identity-{revision}.json"
+    if not os.path.lexists(path):
+        return path, None
+    record = json.loads(checked_read(path, 8192))
+    require(set(record) == {"revision", "files", "ledger_id"}
+            and record["revision"] == revision and record["files"] == hashes
+            and re.fullmatch(r"[0-9a-f]{32}", record["ledger_id"]),
+            "invalid protected installation ledger binding")
+    return path, record["ledger_id"]
+
+
+def bind_installation_ledger(revision, hashes):
+    path, installed = installation_binding(revision, hashes)
+    identity = ledger_identity()
+    if installed is None:
+        atomic_json(path, {"revision": revision, "files": hashes, "ledger_id": identity}, 0o600)
+    else:
+        require(installed == identity, "pilot ledger identity mismatch")
+
+
+def inspect_legacy_ledger(journal):
+    active = json.loads(checked_read(EVIDENCE, 8192))
+    record = json.loads(checked_read(journal, 8192))
+    require(active["revision"] == record["revision"] and active["files"] == record["files"],
+            "pilot deployment evidence mismatch")
+    before = LEDGER.stat()
+    identity = ledger_identity()
+    checksum = digest(checked_read(LEDGER, 32 * 1024 * 1024))
+    after = LEDGER.stat()
+    require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            and ledger_identity() == identity, "pilot ledger changed while being inspected")
+    _, installed = installation_binding(active["revision"], active["files"])
+    print(json.dumps({"revision": active["revision"], "observed_ledger_id": identity,
+                      "observed_ledger_sha256": checksum,
+                      "installed_ledger_id": installed}, sort_keys=True))
+
+
+
+def recovery_inputs(journal):
+    registered = json.loads(checked_read(PIN, 4096))
+    plan = json.loads(checked_read(RECOVERY_PLAN, 4096))
+    previous = checked_read(EVIDENCE, 8192)
+    active = json.loads(previous)
+    record = json.loads(checked_read(journal, 8192))
+    require(set(plan) == {"revision", "reservation", "address", "interface", "ledger_id"}
+            and plan["address"] == PILOT_CIDR and plan["interface"] == "lo"
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}", plan["reservation"]),
+            "missing approved loopback reservation")
+    revision = plan["revision"]
+    require(SHA.fullmatch(revision)
+            and registered["deployment"]["revision"] == revision
+            and registered["sha256"] == digest(checked_read(INSTALLER, 65536))
+            and active["revision"] == record["revision"] == revision
+            and active["files"] == record["files"]
+            and set(record["files"]) == set(FILES)
+            and set(active["units"]) == {BROKER, LISTENER},
+            "pilot deployment evidence mismatch")
+    for name, (path, _) in FILES.items():
+        require(record["files"][name] == digest(checked_read(path, MAX_PACKAGE)),
+                "installed pilot artifact changed")
+    artifact, archive = stage_plan()
+    require(artifact["revision"] == revision, "staged artifact revision changed")
+    template = unpack(archive, revision)[f"usr/share/{APP}/sshd_config.example"]
+    require(checked_read(LOOPBACK_DROPIN, 4096) == LOOPBACK_RULE, "pilot loopback unit guard changed")
+    for unit in (BROKER, LISTENER):
+        fields = dict(line.split("=", 1) for line in systemctl(
+            "show", "-p", "FragmentPath,DropInPaths,NeedDaemonReload", unit
+        ).splitlines())
+        require(fields == {"FragmentPath": f"/etc/systemd/system/{unit}",
+                           "DropInPaths": str(LOOPBACK_DROPIN) if unit == LISTENER else "",
+                           "NeedDaemonReload": "no"},
+                "installed pilot unit loading changed")
+    endpoint = active["listener"]
+    try:
+        bind = ssh_config(template)
+    except subprocess.SubprocessError as error:
+        raise PreconditionError("installed pilot sshd configuration is not ready") from error
+    require((endpoint["address"], endpoint["port"]) == (PILOT_ADDRESS, PILOT_PORT)
+            and bind == (PILOT_ADDRESS, PILOT_PORT)
+            and endpoint["host_key"] == listener_host_key(PILOT_ADDRESS),
+            "pilot listener pin changed")
+    config = json.loads(checked_read(CONFIG / "broker.json", 4096))
+    require(config.get("enable_profiles", False) is False
+            and config.get("retain_output", False) is False,
+            "legacy pilot settings changed")
+    _, installed = installation_binding(revision, record["files"])
+    identity = ledger_identity()
+    require(plan["ledger_id"] == identity and (installed is None or installed == identity),
+            "pilot ledger identity mismatch")
+    return active, previous, {
+        "boot": BOOT_ID.read_text().strip(),
+        "revision": revision,
+        "reservation": plan["reservation"],
+        "ledger_id": identity,
+    }
+
+
+def pilot_addresses():
+    return [(link["ifname"], addr["prefixlen"], addr["scope"])
+            for link in json.loads(command(IP, "-j", "-4", "address", "show"))
+            for addr in link["addr_info"] if addr["local"] == PILOT_ADDRESS]
+
+
+def nft_present():
+    tables = json.loads(command(NFT, "-j", "list", "tables"))["nftables"]
+    return any(entry.get("table", {}).get("name") == NFT_TABLE for entry in tables)
+
+
+def verify_nft():
+    objects = json.loads(command(NFT, "-j", "list", "table", "ip", NFT_TABLE))["nftables"]
+    entries = [{key: {k: v for k, v in value.items() if k != "handle"}}
+               for item in objects for key, value in item.items() if key != "metainfo"]
+    expected = [
+        {"table": {"family": "ip", "name": NFT_TABLE}},
+        {"chain": {"family": "ip", "table": NFT_TABLE, "name": NFT_CHAIN,
+                   "type": "filter", "hook": "input", "prio": -151, "policy": "accept"}},
+        {"rule": {"family": "ip", "table": NFT_TABLE, "chain": NFT_CHAIN, "expr": [
+            {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "lo"}},
+            {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}},
+                       "right": PILOT_ADDRESS}},
+            {"drop": None},
+        ]}},
+    ]
+    require(entries == expected, "unexpected pilot ingress table")
+
+
+def install_nft():
+    rules = (f"add table ip {NFT_TABLE}\n"
+             f"add chain ip {NFT_TABLE} {NFT_CHAIN} "
+             "{ type filter hook input priority -151; policy accept; }\n"
+             f'add rule ip {NFT_TABLE} {NFT_CHAIN} iifname != "lo" ip daddr {PILOT_ADDRESS} drop\n')
+    subprocess.run([NFT, "-f", "-"], input=rules, text=True, env=TRUSTED_ENV,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
+
+
+def net_record():
+    if not os.path.lexists(NETWORK_RECORD):
+        return None
+    record = json.loads(checked_read(NETWORK_RECORD, 4096))
+    require(set(record) == {"boot", "revision", "reservation", "ledger_id"}
+            and isinstance(record["ledger_id"], str)
+            and re.fullmatch(r"[0-9a-f]{32}", record["ledger_id"]), "bad pilot network record")
+    return record
+
+
+def listener_sockets():
+    return command("/usr/bin/ss", "-Hlnpt", f"sport = :{PILOT_PORT}").splitlines()
+
+
+def verify_loopback_attachment():
+    group = systemctl("show", "--property=ControlGroup", "--value", LISTENER)
+    require(group == f"/system.slice/{LISTENER}", "pilot listener cgroup mismatch")
+    try:
+        programs = json.loads(command(BPFTOOL, "-j", "cgroup", "show",
+                                      f"/sys/fs/cgroup{group}"))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PreconditionError("cannot query the kernel pilot loopback guard") from error
+    attached = {(entry.get("name"), entry["attach_type"].rsplit("_", 1)[-1]) for entry in programs}
+    require({("sd_restrictif_i", "ingress"), ("sd_restrictif_e", "egress")} <= attached,
+            "kernel pilot loopback guard is unavailable")
+
+
+def observe_listener(active):
+    require((Path("/run") / APP / "requests.sock").is_socket(),
+            "pilot broker socket unavailable")
+    units = {unit: unit_state(unit) for unit in (BROKER, LISTENER)}
+    sockets = listener_sockets()
+    require(len(sockets) == 1 and sockets[0].split()[3] == f"{PILOT_ADDRESS}:{PILOT_PORT}"
+            and f"pid={units[LISTENER]['pid']}," in sockets[0],
+            "pilot listener address or process mismatch")
+    scan = command("/usr/bin/ssh-keyscan", "-T", "3", "-t", "ed25519",
+                   "-p", str(PILOT_PORT), PILOT_ADDRESS, timeout=5)
+    scanned = [line.split() for line in scan.splitlines() if line.strip() and not line.startswith("#")]
+    require(scanned == [[f"[{PILOT_ADDRESS}]:{PILOT_PORT}", "ssh-ed25519",
+                         active["listener"]["host_key"]]], "live pilot host key mismatch")
+    verify_nft()
+    verify_loopback_attachment()
+    require(units == {unit: unit_state(unit) for unit in (BROKER, LISTENER)},
+            "pilot invocation changed during verification")
+    return units
+
+
+def recover_listener(journal):
+    active, previous, ownership = recovery_inputs(journal)
+    before = net_record()
+    addresses = pilot_addresses()
+    table = nft_present()
+    if before != ownership:
+        require(before is None or before | {"boot": ownership["boot"]} == ownership,
+                "pilot reservation changed")
+        require(not addresses and not table and not listener_sockets()
+                and not json.loads(command(IP, "-j", "-4", "route", "show",
+                                           "table", "all", "exact", PILOT_CIDR)),
+                "pilot address, route or port already occupied")
+        require(unit_state(LISTENER, ready=False).get("ActiveState") in {"inactive", "failed"},
+                "pilot listener already active")
+        require("+BPF_FRAMEWORK" in command("/usr/bin/systemctl", "--version").split(),
+                "systemd lacks the pilot loopback BPF framework")
+        atomic_json(NETWORK_RECORD, ownership, 0o600, replace=before is not None)
+    if table:
+        verify_nft()
+    else:
+        if addresses or listener_sockets():
+            require(addresses == [("lo", 32, "host")], "pilot ingress guard is absent")
+            verify_loopback_attachment()
+        install_nft()
+        verify_nft()
+    require(not addresses or addresses == [("lo", 32, "host")], "pilot address interface mismatch")
+    if not addresses:
+        require(not listener_sockets(), "pilot port is occupied")
+        command(IP, "address", "add", PILOT_CIDR, "scope", "host", "dev", "lo")
+    require(pilot_addresses() == [("lo", 32, "host")], "pilot loopback address mismatch")
+    started = unit_state(LISTENER, ready=False).get("ActiveState") != "active"
+    try:
+        if started:
+            require(not listener_sockets(), "pilot port is occupied")
+            try:
+                systemctl("start", LISTENER)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise PreconditionError("cannot start the isolated pilot listener") from error
+        for _ in range(20):
+            if ((Path("/run") / APP / "requests.sock").is_socket()
+                    and listener_ready((PILOT_ADDRESS, PILOT_PORT))):
+                break
+            time.sleep(0.1)
+        units = observe_listener(active)
+        require(ledger_identity() == ownership["ledger_id"], "pilot ledger identity changed during recovery")
+        if units != active["units"]:
+            historical = CONTROL / f"activation-{digest(previous)}.json"
+            if os.path.lexists(historical):
+                require(checked_read(historical, 8192) == previous, "old activation receipt changed")
+            else:
+                atomic_file(historical, previous, 0o600)
+            atomic_json(EVIDENCE, active | {"units": units}, 0o644, replace=True)
+        print("legacy listener recovered with the previous pin")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if started:
+            systemctl("stop", LISTENER)
+        raise
+
+
+def rollback_listener_recovery(journal):
+    _, _, ownership = recovery_inputs(journal)
+    before = net_record()
+    addresses = pilot_addresses()
+    table = nft_present()
+    if before is None:
+        require(not addresses and not table, "unowned pilot network resources")
+        return
+    require(before | {"boot": ownership["boot"]} == ownership, "pilot reservation changed")
+    if before != ownership:
+        require(not addresses and not table and not listener_sockets(),
+                "previous boot owns no current resources")
+    else:
+        require(not addresses or addresses == [("lo", 32, "host")],
+                "pilot address interface mismatch")
+        if table:
+            verify_nft()
+        if addresses and not table and listener_sockets():
+            verify_loopback_attachment()
+        systemctl("stop", LISTENER)
+        require(not listener_sockets(), "pilot listener remains occupied")
+        if addresses:
+            command(IP, "address", "del", PILOT_CIDR, "dev", "lo")
+        require(not pilot_addresses(), "pilot address remains present")
+        if table:
+            command(NFT, "delete", "table", "ip", NFT_TABLE)
+    NETWORK_RECORD.unlink()
+    sync_dir(CONTROL)
+
+
 def main(args):
     require(socket.gethostname() == NODE, "wrong pilot target")
-    if args == ["--preview"]:
+    if args == ["--verify-loopback"]:
+        require(os.geteuid() == 0 and Path(__file__) == RECOVERY, "unsupported quality operation")
+        verify_loopback_attachment()
+    elif args == ["--preview"]:
         print(json.dumps(preview(), sort_keys=True))
     elif not args:
         preview()
         command("/usr/bin/sudo", "-n", str(INSTALLER), "--activate", timeout=90)
     else:
-        require(os.geteuid() == 0 and Path(__file__) == INSTALLER and
-                args in (["--activate"], ["--rollback"]), "unsupported quality operation")
+        operation = (Path(__file__), tuple(args))
+        allowed = {
+            (INSTALLER, ("--activate",)): activate,
+            (INSTALLER, ("--rollback",)): rollback,
+            (RECOVERY, ("--inspect-legacy-ledger",)): inspect_legacy_ledger,
+            (RECOVERY, ("--recover-listener",)): recover_listener,
+            (RECOVERY, ("--rollback-listener-recovery",)): rollback_listener_recovery,
+        }
+        require(os.geteuid() == 0 and operation in allowed, "unsupported quality operation")
         trusted(CONTROL, directory=True)
-        with os.fdopen(os.open(CONTROL / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            journal = CONTROL / "transaction.json"
-            if args == ["--activate"]:
-                activate(journal)
-            else:
-                rollback(journal)
+        journal = CONTROL / "transaction.json"
+        if args == ["--inspect-legacy-ledger"]:
+            trusted(CONTROL / "lock")
+            with os.fdopen(os.open(CONTROL / "lock", os.O_NOFOLLOW | os.O_RDONLY), "r") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                inspect_legacy_ledger(journal)
+        else:
+            with os.fdopen(os.open(CONTROL / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600), "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                allowed[operation](journal)
 
 
 if __name__ == "__main__":
