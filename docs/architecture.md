@@ -11,7 +11,7 @@ Status: accepted for implementation; no fleet cutover.
   serialization and documented legacy encoding. No I/O or provider imports.
 - Integrated libraries: auth (identity, policy and read-side adapters) and
   ledger (single-writer durable state and historical projection).
-- Planned crates: transport (authenticated SSH bridge), federation (manifest,
+- Planned: authenticated SSH adapter, federation (manifest,
   discovery and MCP invocation), runtime (OS-specific worker, artifacts and
   generic deployment runner).
 - Binaries: Watchtower gateway, node agent, CLI. Rust core should run with no
@@ -109,10 +109,23 @@ work that must finish after admission closes, rollback journals, filesystem
 overhead and competing writes. Keep the existing single writer lease and a
 stationary private directory. See [writer limits](ledger.md).
 
-## Pending receipts (PR #24 preview)
+## Pending receipts (integrated in #24)
 
 A single writer can have multiple outstanding claims. Before committing a
 new identity, estimate the remaining events for the entire ledger including
 the proposed row. Refuse new work if it would consume this allowance. Keep
 retries and follow-up evidence independent of this admission decision.
 The estimate does not allocate blocks or guarantee successful writes.
+
+## Legacy follow-up exchange (PR #25 preview)
+
+The proposed transport library loads public metadata for one claimed
+ordinary or profiled execution. It releases the writer borrow before channel
+I/O. The operation is result with a cursor or cancellation. There is no
+submission, command retrieval or retry loop. Use the original v2/v3 budget.
+
+Send one compact JSON document (at most 8192 bytes) then EOF. Read at most
+131072 bytes of stdout plus one overflow probe. Require clean channel exit
+and strict reply correlation. Once writing begins, an exchange failure
+means uncertainty. Only reconciliation can release the validated response.
+See [adapter duties](authority.md) and [race handling](ledger.md).

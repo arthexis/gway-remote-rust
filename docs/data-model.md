@@ -292,7 +292,7 @@ A rollback removes the entire attempted insertion, including overflow pages.
 The hard page limit also applies to later evidence. Preserve the last durable
 observation on write failure and reconcile against the same request identity.
 
-## Event growth estimate (PR #24 preview)
+## Event growth estimate (integrated in #24)
 
 Derive the allowance from the current view and evidence ranks. A reserved
 ordinary request may still append nine events. A deferred context or become
@@ -300,3 +300,10 @@ request can currently only expire. A proven rejection or pre-dispatch expiry
 has no further events. Even terminal expiry can leave one missing exit code.
 No schema or quota rows change. Review this estimate whenever the state
 graph, event encoding, page layout or indexes change.
+
+## Follow-up correlation (PR #25 preview)
+
+The transport reads existing public metadata. No command, output buffer or
+transport attempt becomes a new schema 9 row. Only a changed observation
+accepted by the ledger appends an event. The store ID survives writer
+restart and distinguishes independent stores with matching request IDs.

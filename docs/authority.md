@@ -165,3 +165,16 @@ transport materials and preserve legacy identity and security options.
 All tests use synthetic files. No production paths or real node keys are read.
 The adapter is Unix-only; the common identity/ownership types also build on
 Windows.
+
+## Trusted channel contract (PR #25 preview)
+
+The adapter must authenticate the pinned peer on the channel used for I/O,
+recheck current authority and enrollment, and return that authenticated
+call. The exchange checks the original owner, host key, node, family and
+request ID before writing. Ledger identity only correlates stores.
+
+Use the earlier of the caller deadline and 15 seconds from exchange entry.
+The library checks the clock between phases. The adapter must interrupt
+blocking operations, drain bounded stderr separately, enforce clean exit
+and reap resources on abort. In-memory conformance tests cannot validate
+OpenSSH, key material, OS deadlines or subprocess cleanup.

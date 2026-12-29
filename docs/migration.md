@@ -104,10 +104,16 @@ Before activation, rehearse draining the maximum outstanding workload after
 new admission stops. Include follow-up write failures, recovery and correlated
 receipt retries. Service rollback preserving later receipts remains pending.
 
-## Reopening with pending work (PR #24 preview)
+## Reopening with pending work (integrated in #24)
 
 Reopening reapplies the hard limit. The next new admission accounts for the
 existing evidence, including uncertain claims and late result codes. Opening
 an older ledger cannot create room for its outstanding work. Rehearse that
 load separately before cutover and retain the original dispatch identities
 when restoring capacity.
+
+## R4 exchange coverage (PR #25 preview)
+
+Synthetic short writes, overflow, exit errors, authority changes and
+reconciliation races exercise the library contract. The real SSH adapter
+and both mixed Python/Rust pairings remain prerequisites for cutover.
