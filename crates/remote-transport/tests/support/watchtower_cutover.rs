@@ -49,6 +49,7 @@ fn enrollment() -> Enrollment {
 
 struct OriginalPython {
     calls: Cell<usize>,
+    last_requested: Cell<Option<RequestId>>,
     receipt_id: Option<RequestId>,
 }
 
@@ -62,6 +63,7 @@ impl PythonReceiptAuthority for OriginalPython {
         assert_eq!(caller.id(), principal(1).id());
         assert_eq!(node.as_str(), NODE);
         self.calls.set(self.calls.get() + 1);
+        self.last_requested.set(Some(id));
         Ok(self.receipt_id.map(|receipt_id| {
             let request = LegacyRequest::new(
                 node.clone(), receipt_id, LegacyOperation::Result { cursor: LegacyCursor::new(0).unwrap() },
@@ -143,6 +145,7 @@ fn cutover_keeps_history_and_reopens_a_python_assignment_without_a_receipt() {
 
     let original = OriginalPython {
         calls: Cell::new(0),
+        last_requested: Cell::new(None),
         receipt_id: Some(historical),
     };
     assert!(matches!(
@@ -155,6 +158,7 @@ fn cutover_keeps_history_and_reopens_a_python_assignment_without_a_receipt() {
     );
     let missing = OriginalPython {
         calls: Cell::new(0),
+        last_requested: Cell::new(None),
         receipt_id: None,
     };
     assert_eq!(
@@ -165,7 +169,9 @@ fn cutover_keeps_history_and_reopens_a_python_assignment_without_a_receipt() {
         lost.reconcile(principal(2), &missing),
         Err(RouteError::Authority(AuthError::RequestOwnershipMismatch))
     );
+    assert_eq!(original.last_requested.get(), Some(lost.request_id()));
     assert_eq!(missing.calls.get(), 1);
+    assert_eq!(missing.last_requested.get(), Some(lost.request_id()));
 
     let default = ExecutionRoutes::default();
     assert!(matches!(
