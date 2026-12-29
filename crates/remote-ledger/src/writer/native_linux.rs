@@ -318,7 +318,7 @@ impl WriterSession {
         if !matches!(
             row.state,
             LedgerState::Dispatching | LedgerState::Dispatched | LedgerState::Uncertain
-        ) || row.worker_evidence != WorkerEvidence::None
+        ) || (tree.is_none() && row.worker_evidence != WorkerEvidence::None)
         {
             return Err(LedgerError::InvalidTransition.into());
         }
@@ -327,7 +327,14 @@ impl WriterSession {
         {
             return Ok(LinuxRecovery::Active(handle));
         }
-        if row.state != LedgerState::Uncertain {
+        // A cancelled dispatch or one with durable progress keeps that
+        // evidence. The schema reserves Uncertain for attempts without
+        // worker evidence or cancellation intent. The outcome is still
+        // uncertain on the wire when no original wait status survived.
+        if row.state != LedgerState::Uncertain
+            && row.worker_evidence == WorkerEvidence::None
+            && !row.cancel_requested
+        {
             transition(&tx, &mut row, LedgerState::Uncertain, now)?;
         }
         tx.commit().map_err(storage)?;

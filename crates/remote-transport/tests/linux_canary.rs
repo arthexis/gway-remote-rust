@@ -679,7 +679,12 @@ fn delegated_tree_receiver_recovers_after_abrupt_exit() {
         drop(backend);
         let writer = fixture.reopened();
         let row = writer.get(fixture.id).unwrap().unwrap();
-        assert_eq!(row.state(), LedgerState::Uncertain);
+        let state = if cancel {
+            LedgerState::Dispatched
+        } else {
+            LedgerState::Uncertain
+        };
+        assert_eq!(row.state(), state);
         assert_eq!(row.cancel_requested(), cancel);
         let mut backend = LinuxCanaryBackend::new_contained(
             writer,
