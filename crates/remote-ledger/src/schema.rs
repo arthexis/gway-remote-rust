@@ -60,16 +60,26 @@ pub(super) fn validate(db: &Connection) -> Result<(), LedgerError> {
                 SELECT 1 FROM request_events e JOIN requests r ON e.request_id=r.request_id
                 LEFT JOIN request_events prior ON prior.request_id=e.request_id AND prior.event_no=e.event_no-1
                 WHERE e.observed_at<r.created_at
+                   OR (e.legacy_exit_code IS NOT NULL AND (
+                        e.event_no=1 OR r.kind='deployment'
+                        OR typeof(e.legacy_exit_code)!='integer'
+                        OR e.legacy_exit_code NOT BETWEEN -2147483648 AND 2147483647
+                        OR e.worker_evidence NOT IN ('terminal_result','terminal_expired')
+                        OR e.state NOT IN ('succeeded','failed','cancelled','timed_out','unknown')
+                        OR (e.state='succeeded' AND e.legacy_exit_code!=0)))
+                   OR (e.state='succeeded' AND e.worker_evidence='terminal_result' AND e.legacy_exit_code IS NOT 0)
                    OR (e.event_no=1 AND NOT ((e.origin='reservation' AND e.state='reserved'
                          AND e.worker_evidence='none' AND e.cancel_requested=0) OR e.origin='legacy_import'))
                    OR (e.event_no>1 AND (prior.request_id IS NULL OR e.origin IN ('reservation','legacy_import')
                          OR e.observed_at<prior.observed_at OR e.cancel_requested<prior.cancel_requested
+                         OR (prior.legacy_exit_code IS NOT NULL AND e.legacy_exit_code IS NOT prior.legacy_exit_code)
+                         OR (prior.legacy_exit_code IS NULL AND e.legacy_exit_code IS NOT NULL AND e.origin!='worker')
                          OR (SELECT rank FROM worker_evidence_kinds WHERE code=e.worker_evidence) <
                             (SELECT rank FROM worker_evidence_kinds WHERE code=prior.worker_evidence)
                          OR (prior.state IN ('succeeded','failed','cancelled','timed_out','unknown',
                              'expired_before_dispatch','capacity_exhausted','capacity_or_admission') AND prior.state<>e.state)
                          OR (prior.state=e.state AND prior.worker_evidence=e.worker_evidence
-                             AND prior.cancel_requested=e.cancel_requested)))
+                             AND prior.cancel_requested=e.cancel_requested AND prior.legacy_exit_code IS e.legacy_exit_code)))
             )",
         [], |row| row.get(0)).map_err(|_| LedgerError::InvalidSchema)?;
     if invalid {

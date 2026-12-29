@@ -255,6 +255,7 @@ pub fn project_legacy_request(
         state,
         worker_evidence,
         cancel_requested: false,
+        legacy_exit_code: None,
         created_at,
         expires_at,
         updated_at,

@@ -23,7 +23,7 @@ mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -369,6 +369,7 @@ pub struct RequestSnapshot {
     state: LedgerState,
     worker_evidence: WorkerEvidence,
     cancel_requested: bool,
+    legacy_exit_code: Option<i32>,
     created_at: i64,
     expires_at: i64,
     updated_at: i64,
@@ -385,6 +386,12 @@ impl RequestSnapshot {
     }
     pub const fn cancel_requested(&self) -> bool {
         self.cancel_requested
+    }
+    /// The exact signed value in a correlated legacy worker result; absent
+    /// when no code was supplied. Do not infer signal, OOM, or child status
+    /// from the number alone; native OS outcomes will have a typed contract.
+    pub const fn legacy_exit_code(&self) -> Option<i32> {
+        self.legacy_exit_code
     }
     pub const fn created_at(&self) -> i64 {
         self.created_at
@@ -586,7 +593,7 @@ impl Ledger {
         )
         .map_err(storage)?;
         tx.execute(
-            "INSERT INTO request_events VALUES (?1,1,'reserved','none',0,?2,'reservation')",
+            "INSERT INTO request_events VALUES (?1,1,'reserved','none',0,?2,'reservation',NULL)",
             params![owner.request_id().to_string(), now],
         )
         .map_err(storage)?;
@@ -595,6 +602,7 @@ impl Ledger {
             state: LedgerState::Reserved,
             worker_evidence: WorkerEvidence::None,
             cancel_requested: false,
+            legacy_exit_code: None,
             created_at: now,
             expires_at: expires,
             updated_at: now,
@@ -747,6 +755,17 @@ impl Ledger {
             // legitimate worker receipt under this immutable binding.
             return Err(LedgerError::InvalidTransition);
         }
+        // Only the correlated terminal result carries actual legacy code
+        // evidence. Cancel/status/expiry and active receipts cannot erase it.
+        let observed_code = match reply.observation() {
+            NodeObservation::Result(ResultObservation::Terminal { exit_code, .. }) => *exit_code,
+            _ => None,
+        };
+        let next_code = match (snapshot.legacy_exit_code, observed_code) {
+            (Some(prior), Some(new)) if prior != new => return Err(LedgerError::InvalidTransition),
+            (Some(prior), _) => Some(prior),
+            (None, code) => code,
+        };
         let (next_state, next_evidence, cancel) = match reply.observation() {
             NodeObservation::Start(_) => return Err(LedgerError::InvalidTransition),
             NodeObservation::Result(ResultObservation::Active {
@@ -785,17 +804,21 @@ impl Ledger {
         if next_state == snapshot.state
             && next_evidence == snapshot.worker_evidence
             && cancel == snapshot.cancel_requested
+            && next_code == snapshot.legacy_exit_code
         {
             return Ok(snapshot);
         }
         append_event(
             &tx,
             &mut snapshot,
-            next_state,
-            next_evidence,
-            cancel,
+            EventObservation {
+                state: next_state,
+                worker_evidence: next_evidence,
+                cancel_requested: cancel,
+                legacy_exit_code: next_code,
+                origin: EventOrigin::Worker,
+            },
             now,
-            EventOrigin::Worker,
         )?;
         tx.commit().map_err(storage)?;
         Ok(snapshot)
@@ -864,13 +887,13 @@ fn kind_storage(kind: RequestKind) -> &'static str {
 }
 fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
     let row = db.query_row(
-        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested,become_requested FROM request_current WHERE request_id=?1",
+        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested,become_requested,legacy_exit_code FROM request_current WHERE request_id=?1",
         [id.to_string()], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
             row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
             row.get::<_, i64>(6)?, row.get::<_, i64>(7)?, row.get::<_, i64>(8)?,
             row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?, row.get::<_, Option<i64>>(11)?,
-            row.get::<_, String>(12)?, row.get::<_, i64>(13)?, row.get::<_,i64>(14)?,
+            row.get::<_, String>(12)?, row.get::<_, i64>(13)?, row.get::<_,i64>(14)?, row.get::<_,Option<i32>>(15)?,
         )),
     ).optional().map_err(|_| LedgerError::InvalidSchema)?;
     let Some((
@@ -889,6 +912,7 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         worker_evidence,
         cancel_requested,
         become_requested,
+        legacy_exit_code,
     )) = row
     else {
         return Ok(None);
@@ -918,7 +942,16 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         1 => true,
         _ => return Err(LedgerError::InvalidSchema),
     };
-    if !worker_evidence.consistent(state, cancel_requested) {
+    if !worker_evidence.consistent(state, cancel_requested)
+        || (legacy_exit_code.is_some()
+            && (kind == RequestKind::Deployment
+                || !matches!(state, LedgerState::Terminal(_))
+                || worker_evidence < WorkerEvidence::TerminalResult))
+        || (state == LedgerState::Terminal(TerminalState::Succeeded)
+            && (legacy_exit_code.is_some_and(|code| code != 0)
+                || (worker_evidence == WorkerEvidence::TerminalResult
+                    && legacy_exit_code != Some(0))))
+    {
         return Err(LedgerError::InvalidSchema);
     }
     let profile = match (runtime, version, memory) {
@@ -948,6 +981,7 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         state,
         worker_evidence,
         cancel_requested,
+        legacy_exit_code,
         created_at: created,
         expires_at: expires,
         updated_at: updated,
@@ -1034,30 +1068,46 @@ fn transition(
     append_event(
         db,
         snapshot,
-        next,
-        snapshot.worker_evidence,
-        snapshot.cancel_requested,
+        EventObservation {
+            state: next,
+            worker_evidence: snapshot.worker_evidence,
+            cancel_requested: snapshot.cancel_requested,
+            legacy_exit_code: snapshot.legacy_exit_code,
+            origin: EventOrigin::Dispatch,
+        },
         now,
-        EventOrigin::Dispatch,
     )
 }
+/// One complete append-only event, never independent state/code updates.
+struct EventObservation {
+    state: LedgerState,
+    worker_evidence: WorkerEvidence,
+    cancel_requested: bool,
+    legacy_exit_code: Option<i32>,
+    origin: EventOrigin,
+}
+
 fn append_event(
     db: &Connection,
     snapshot: &mut RequestSnapshot,
-    next: LedgerState,
-    worker_evidence: WorkerEvidence,
-    cancel_requested: bool,
+    observation: EventObservation,
     now: i64,
-    origin: EventOrigin,
 ) -> Result<(), LedgerError> {
+    let EventObservation {
+        state: next,
+        worker_evidence,
+        cancel_requested,
+        legacy_exit_code,
+        origin,
+    } = observation;
     let stamp = snapshot.updated_at.max(now);
     let changed=db.execute(
-        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin)
-         SELECT request_id,event_no+1,?1,?2,?3,?4,?5 FROM request_current
-         WHERE request_id=?6 AND state=?7 AND worker_evidence=?8 AND cancel_requested=?9 AND updated_at=?10",
-        params![next.as_storage(),worker_evidence.as_storage(),i64::from(cancel_requested),stamp,origin.as_storage(),
+        "INSERT INTO request_events(request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin,legacy_exit_code)
+         SELECT request_id,event_no+1,?1,?2,?3,?4,?5,?6 FROM request_current
+         WHERE request_id=?7 AND state=?8 AND worker_evidence=?9 AND cancel_requested=?10 AND updated_at=?11 AND legacy_exit_code IS ?12",
+        params![next.as_storage(),worker_evidence.as_storage(),i64::from(cancel_requested),stamp,origin.as_storage(),legacy_exit_code,
             snapshot.binding.owner.request_id().to_string(),snapshot.state.as_storage(),snapshot.worker_evidence.as_storage(),
-            i64::from(snapshot.cancel_requested),snapshot.updated_at],
+            i64::from(snapshot.cancel_requested),snapshot.updated_at,snapshot.legacy_exit_code],
     ).map_err(storage)?;
     if changed != 1 {
         return Err(LedgerError::InvalidTransition);
@@ -1065,6 +1115,7 @@ fn append_event(
     snapshot.state = next;
     snapshot.worker_evidence = worker_evidence;
     snapshot.cancel_requested = cancel_requested;
+    snapshot.legacy_exit_code = legacy_exit_code;
     snapshot.updated_at = stamp;
     Ok(())
 }
