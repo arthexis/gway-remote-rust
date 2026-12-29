@@ -10,16 +10,30 @@ const MAX_ENVS: usize = 32;
 const MAX_KEY_BYTES: usize = 128;
 const MAX_VALUE_BYTES: usize = 4096;
 
+/// Unambiguous path style. A future serving runtime must match its target OS
+/// and validate actual directory identity before launch; never reinterpret a
+/// POSIX path as a Windows rooted/UNC/device path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkingDirectoryStyle {
+    Posix,
+    WindowsDrive,
+}
+
 /// Absolute path syntax, to be validated on the actual target OS before
 /// launch. We do not normalize or resolve symlinks on the gateway.
 #[derive(Clone, PartialEq, Eq)]
-pub struct WorkingDirectory(String);
+pub struct WorkingDirectory {
+    value: String,
+    style: WorkingDirectoryStyle,
+}
 impl WorkingDirectory {
     pub fn new(value: String) -> Result<Self, ProtocolError> {
         let bytes = value.as_bytes();
         // POSIX absolute paths or absolute Windows drive paths. UNC and
         // device paths are not supported by this preview.
-        let posix = value.starts_with('/') && !value.starts_with("//");
+        // A POSIX-style value deliberately excludes backslashes, including
+        // mixed leading separators which Windows treats as UNC/device paths.
+        let posix = value.starts_with('/') && !value.starts_with("//") && !value.contains('\\');
         let windows = bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
@@ -27,10 +41,18 @@ impl WorkingDirectory {
         if value.len() > MAX_CWD_BYTES || value.contains('\0') || !(posix || windows) {
             return Err(ProtocolError::InvalidWorkingDirectory);
         }
-        Ok(Self(value))
+        let style = if posix {
+            WorkingDirectoryStyle::Posix
+        } else {
+            WorkingDirectoryStyle::WindowsDrive
+        };
+        Ok(Self { value, style })
     }
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.value
+    }
+    pub const fn style(&self) -> WorkingDirectoryStyle {
+        self.style
     }
 }
 impl fmt::Debug for WorkingDirectory {
