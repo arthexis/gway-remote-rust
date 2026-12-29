@@ -255,6 +255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "remote-runtime"
+version = "0.1.0"
+dependencies = [
+ "remote-protocol",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "remote-transport"
 version = "0.1.0"
 dependencies = [

@@ -1,8 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #29
+# GWay Remote Rust — corte de diseño posterior a #30
 
-Base integrada en main `f34d3a68123adf3eb96b47e261a798b15baab1ea`.
-La rama de #29 registró 4/4 y 208 pruebas Linux antes de integrar.
-[CI 52460958492](https://github.com/arthexis/gway-remote-rust/actions/runs/52460958492).
+Base integrada en main `ab3f7128d77717a1b3f1d60c724c90d9c654ee1c`.
+La rama de #30 registró 4/4 y 213 pruebas Linux antes de integrar.
+[CI 52467936456](https://github.com/arthexis/gway-remote-rust/actions/runs/52467936456).
 Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
@@ -144,7 +144,7 @@ perfil de la respuesta. Se verificaron once fixtures Python y nueve
 intercambios OpenSSH desde Python a Rust en loopback. La deduplicación
 durable y la cancelación del proceso pertenecen al backend pendiente.
 
-## Adaptador durable del receptor en revisión
+## Adaptador durable del receptor integrado en #30
 
 La PR #30 confirma vínculo, carga privada y claim en una transacción antes
 de llamar al ejecutor. Un fallo posterior conserva el claim y permite
@@ -154,6 +154,15 @@ el recibo al recibir salida tardía y
 guarda el código de salida como evidencia interna. Se comprobó tras reabrir
 para ordinario, v2 y v3. La recuperación de procesos reales sigue pendiente
 del runtime.
+
+## Supervisor Linux de hijo directo en revisión
+
+La PR #31 liga la solicitud al PID, el arranque, los ticks de inicio y
+el namespace. El pidfd vincula la señal al hijo verificado. Se conserva el
+código o señal observados por separado del motivo local de parada. Un
+registro coincidente permite observar una tarea viva tras reabrir. La
+integración con ledger, la recuperación de salidas y la contención de
+descendientes siguen pendientes.
 
 ## Decisiones de diseño pendientes de implementación
 

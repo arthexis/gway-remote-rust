@@ -1,0 +1,18 @@
+[package]
+name = "remote-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+remote-protocol = { path = "../remote-protocol" }
+rustix = { version = "1", features = ["event", "process"] }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+serde_json = "1"

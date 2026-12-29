@@ -162,10 +162,35 @@ identity and a job backend. The receiver checks the effective UID, reads one
 bounded JSON request through EOF and dispatches typed submit, result or
 cancel operations. Only a validated correlated reply reaches stdout.
 
-## Durable receiver adapter (PR #30 preview)
+## Durable receiver adapter (integrated in #30)
 
 The receiver can commit the node-side binding, private command and one-way
 claim in a single transaction before invoking the local runtime. The
 installation supplies the writer lease and the stable principal namespace
 for the authenticated peer. The runtime owns actual process identity,
 signalling and output retention.
+
+## Linux direct child supervision (PR #31 preview)
+
+`remote-runtime` pairs the request ID with the observed PID, boot ID,
+start ticks and PID namespace identity. When restoring a trusted record,
+it opens a new pidfd, compares all identity fields and checks that the
+task is still live. A missing or mismatched identity leaves the outcome
+unresolved. Reattachment provides a handle for observation only.
+
+The owned child waits on pidfd, a local eventfd and the execution deadline.
+Cancellation and deadline can request SIGKILL through the verified pidfd.
+Exit code and signal come from the actual child status. The stop
+request is carried as separate evidence. This primitive handles one
+direct child. Containment of descendants requires integration with a
+cgroup or other supervisor before serving shell jobs.
+
+The caller supplies an authorized command with its selected cwd,
+environment, privileges and stream routing. The runtime preserves those
+settings. Integration still needs to persist identity and outcome through
+the node ledger and retain private output under the existing bounds.
+
+The process owner must retain exclusive wait responsibility and use procfs
+for its PID namespace. A cancellation or deadline can initiate a stop.
+Final wait and cleanup still depend on the kernel completing child exit.
+If child exit is ready when a stop is observed, return the recorded exit.
