@@ -91,22 +91,21 @@ fn insert(db: &Connection, owner: &PythonHealthOwner) -> Result<(), LedgerError>
         PythonHealthKind::Periodic => ("periodic", None),
         PythonHealthKind::Probe(p) => ("probe", Some(p.to_string())),
     };
-    db.execute(
-        "INSERT INTO gateway_health_routes VALUES (?1,?2,?3,?4)",
-        params![
+    db.prepare_cached("INSERT INTO gateway_health_routes VALUES (?1,?2,?3,?4)")
+        .map_err(storage)?
+        .execute(params![
             owner.request_id.to_string(),
             owner.node.as_str(),
             kind,
             principal
-        ],
-    )
-    .map_err(storage)?;
+        ])
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(super) fn route_count(db: &Connection) -> Result<u32, LedgerError> {
     db.query_row(
-        "SELECT (SELECT count(*) FROM gateway_routes)+(SELECT count(*) FROM gateway_health_routes)",
+        "SELECT count FROM gateway_route_count WHERE singleton=1",
         [],
         |row| row.get(0),
     )
@@ -220,6 +219,7 @@ impl WriterSession {
         if occupied {
             return Err(LedgerError::BindingMismatch);
         }
+        super::gateway_cutover::admit(&tx, &owner.node, ExecutionBackend::Python)?;
         let count = route_count(&tx)?;
         if ledger
             .record_limit

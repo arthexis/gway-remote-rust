@@ -57,3 +57,35 @@ CREATE TRIGGER gateway_periodic_scope_no_update BEFORE UPDATE ON gateway_periodi
 BEGIN SELECT RAISE(ABORT,'immutable periodic scope'); END;
 CREATE TRIGGER gateway_periodic_scope_no_delete BEFORE DELETE ON gateway_periodic_scope
 BEGIN SELECT RAISE(ABORT,'immutable periodic scope'); END;
+
+-- Staged Python 7 imports have one irreversible release followed by drain.
+CREATE TABLE gateway_cutover (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    fence TEXT NOT NULL CHECK(length(fence)=32),
+    pilot TEXT CHECK(length(pilot) BETWEEN 1 AND 63),
+    phase TEXT NOT NULL CHECK(phase IN ('staged','active','python_only')),
+    CHECK((phase='staged')=(pilot IS NULL))
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER gateway_cutover_no_replace BEFORE INSERT ON gateway_cutover
+WHEN EXISTS(SELECT 1 FROM gateway_cutover) OR NEW.phase<>'staged'
+BEGIN SELECT RAISE(ABORT,'immutable cutover origin'); END;
+CREATE TRIGGER gateway_cutover_no_delete BEFORE DELETE ON gateway_cutover
+BEGIN SELECT RAISE(ABORT,'immutable cutover origin'); END;
+CREATE TRIGGER gateway_cutover_next BEFORE UPDATE ON gateway_cutover
+WHEN OLD.singleton<>NEW.singleton OR OLD.fence<>NEW.fence OR NOT (
+    (OLD.phase='staged' AND NEW.phase='active') OR
+    (OLD.phase='active' AND NEW.phase='python_only' AND NEW.pilot IS OLD.pilot)
+)
+BEGIN SELECT RAISE(ABORT,'invalid cutover transition'); END;
+
+-- The registry grows permanently. Maintain the row budget in constant time
+-- during admission and verify it against the trees on protected startup.
+CREATE TABLE gateway_route_count (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    count INTEGER NOT NULL CHECK(count>=0)
+) STRICT, WITHOUT ROWID;
+INSERT INTO gateway_route_count VALUES (1,0);
+CREATE TRIGGER gateway_route_count_add AFTER INSERT ON gateway_routes
+BEGIN UPDATE gateway_route_count SET count=count+1 WHERE singleton=1; END;
+CREATE TRIGGER gateway_health_count_add AFTER INSERT ON gateway_health_routes
+BEGIN UPDATE gateway_route_count SET count=count+1 WHERE singleton=1; END;

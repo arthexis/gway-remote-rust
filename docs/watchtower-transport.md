@@ -132,5 +132,30 @@ or 3,363,840 rows for 32 nodes, plus ordinary and fixed-purpose probe
 identities. Measure DB, WAL and index bytes on the chosen filesystem before
 setting a row or byte budget. The import applies an explicit row count limit
 and can also use the destination writer byte budget. A failed check leaves the
-Python hold in place. Registry compaction and an operator release path are
-outside this dormant handoff.
+Python hold in place. Registry compaction remains outside this handoff.
+
+The lab destination starts staged, with all three admission paths closed.
+Release first commits the destination identity and the distinct pilot in the
+frozen Python authority, then opens the same destination. At a restart in
+between, retry only that destination and pilot. Both inventories stay pinned.
+The original Python database continues serving historical observations under
+its hold. A failure never clears the hold or authorizes a second destination.
+
+For rollback, quiesce all senders before persisting Python-only admission on
+the common writer. Previously issued send capabilities must be drained or
+discarded by the serving process before that transition. Python admissions use
+the same writer and the same trusted ingress. The pilot stays reserved, and
+existing Rust IDs remain eligible for observation and cancellation via their
+original route. A claim without a receipt remains uncertain. Reopening the old
+Python database for independent admission would lose the common writer's new
+ownership decisions and is outside this rollback procedure.
+
+The hosted fixture imports one node-year (105,120 synthetic identities) as a
+bounded sample. It takes source main-file, index and peak WAL measurements while
+batching 4,096 rows, checkpoints and closes WAL before import, and reopens the
+bounded Rust destination. Imported identity rows do not reserve request-event
+headroom because they have no execution lifecycle in the destination. The
+destination still applies the event budget to real request rows, including
+uncertain claims. Size a protected filesystem for both images, source WAL
+during recovery, rollback journals and independent free-space headroom. The
+test's row and byte bounds are fixture settings, not installation guarantees.

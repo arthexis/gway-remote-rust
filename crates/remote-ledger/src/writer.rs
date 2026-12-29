@@ -8,6 +8,7 @@ type GatewaySeed<'a> = (
     &'a [HistoricalPythonOwner],
     &'a [PythonHealthOwner],
     &'a [NodeId],
+    Option<RequestId>,
 );
 
 const LOCK_NAME: &str = ".remote-ledger-writer.lock";
@@ -63,12 +64,18 @@ impl WriterSession {
         record_limit: NonZeroU32,
         history: &[HistoricalPythonOwner],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true, Some((history, &[], &[])))
+        Self::start(
+            path,
+            record_limit,
+            None,
+            true,
+            Some((history, &[], &[], None)),
+        )
     }
 
     /// A missing, ordinary, or invalid database cannot admit new routes.
     pub fn open_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false, Some((&[], &[], &[])))
+        Self::start(path, record_limit, None, false, Some((&[], &[], &[], None)))
     }
 
     pub fn create_bounded_gateway(
@@ -82,7 +89,7 @@ impl WriterSession {
             record_limit,
             Some(budget),
             true,
-            Some((history, &[], &[])),
+            Some((history, &[], &[], None)),
         )
     }
 
@@ -96,7 +103,7 @@ impl WriterSession {
             record_limit,
             Some(budget),
             false,
-            Some((&[], &[], &[])),
+            Some((&[], &[], &[], None)),
         )
     }
 
@@ -107,13 +114,14 @@ impl WriterSession {
         requests: &[HistoricalPythonOwner],
         health: &[PythonHealthOwner],
         periodic_nodes: &[NodeId],
+        fence: Option<RequestId>,
     ) -> Result<Self, LedgerError> {
         Self::start(
             path,
             record_limit,
             budget,
             true,
-            Some((requests, health, periodic_nodes)),
+            Some((requests, health, periodic_nodes, fence)),
         )
     }
 
@@ -140,11 +148,14 @@ impl WriterSession {
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
                 |db| {
-                    if let Some((requests, health, periodic_nodes)) = history {
+                    if let Some((requests, health, periodic_nodes, fence)) = history {
                         super::gateway_dispatch::initialize(db)?;
                         super::gateway_health::seed_periodic_scope(db, periodic_nodes)?;
                         super::gateway_dispatch::seed_python_history(db, requests, record_limit)?;
                         super::gateway_health::seed_health(db, health, record_limit)?;
+                        if let Some(fence) = fence {
+                            super::gateway_cutover::stage(db, fence)?;
+                        }
                     }
                     if let Some(limit) = budget {
                         limit.validate(db)?;
@@ -162,6 +173,7 @@ impl WriterSession {
             let ledger = Ledger::open_bound_mode(path, Some(&canonical), gateway)?;
             if gateway {
                 super::gateway_health::periodic_scope(&ledger.db)?;
+                super::gateway_cutover::verify_route_count(&ledger.db)?;
             }
             if let Some(limit) = budget {
                 offline::check_size(&ledger.db, validate_file(path)?.len())?;
@@ -203,6 +215,9 @@ impl WriterSession {
         now: i64,
         expires: i64,
     ) -> Result<ReserveOutcome, LedgerError> {
+        if self.gateway {
+            super::gateway_cutover::check_local_claim(&self.ledger.db, binding)?;
+        }
         self.ledger.reserve(binding, now, expires)
     }
 
@@ -214,6 +229,9 @@ impl WriterSession {
         now: i64,
         expires: i64,
     ) -> Result<ClaimOutcome, LedgerError> {
+        if self.gateway {
+            super::gateway_cutover::check_local_claim(&self.ledger.db, binding)?;
+        }
         self.ledger.reserve_and_claim(binding, now, expires)
     }
 
@@ -233,6 +251,9 @@ impl WriterSession {
         binding: &RequestBinding,
         now: i64,
     ) -> Result<ClaimOutcome, LedgerError> {
+        if self.gateway {
+            super::gateway_cutover::check_local_claim(&self.ledger.db, binding)?;
+        }
         self.ledger.claim(binding, now)
     }
 
@@ -546,7 +567,7 @@ impl WriterByteBudget {
 // through a worker observation. Skipped ranks and duplicates cost no rows.
 // Revisit alongside any new transition, event column or index.
 const REMAINING_EVENTS: &str = "
-    SELECT sum(CASE
+    SELECT coalesce(sum(CASE
         WHEN e.rank IS NULL THEN 9
         WHEN state IN ('expired_before_dispatch','capacity_exhausted','capacity_or_admission') THEN 0
         WHEN state='reserved' AND (become_requested OR context_requested) THEN 1
@@ -555,7 +576,7 @@ const REMAINING_EVENTS: &str = "
         WHEN state IN ('uncertain','dispatched') THEN 7 - e.rank - cancel_requested
         WHEN state IN ('succeeded','failed','cancelled','timed_out','unknown')
             THEN 6 - e.rank + (legacy_exit_code IS NULL)
-        ELSE 9 END)
+        ELSE 9 END),0)
     FROM request_current c LEFT JOIN worker_evidence_kinds e ON e.code=c.worker_evidence";
 
 #[cfg(target_os = "linux")]

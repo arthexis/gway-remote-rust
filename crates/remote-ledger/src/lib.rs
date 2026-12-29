@@ -13,6 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
+mod gateway_cutover;
 mod gateway_health;
 pub use gateway_health::{PythonHealthKind, PythonHealthOwner};
 mod gateway_dispatch;

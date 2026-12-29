@@ -133,10 +133,15 @@ fn verify_writer(db: &Connection) -> Result<(), LedgerError> {
                 END"),
         )?;
     }
+    require_trigger(db, "request_cutover_target_requires_hold",
+        "CREATE TRIGGER request_cutover_target_requires_hold BEFORE INSERT ON request_cutover_target
+         WHEN NOT EXISTS (SELECT 1 FROM request_cutover_fence)
+         BEGIN SELECT RAISE(ABORT, 'gateway cutover hold required'); END")?;
     for table in [
         "gateway_periodic_inventory",
         "gateway_periodic_legacy_boundary",
         "request_cutover_fence",
+        "request_cutover_target",
     ] {
         for op in ["UPDATE", "DELETE"] {
             let name = format!("{table}_no_{}", op.to_ascii_lowercase());

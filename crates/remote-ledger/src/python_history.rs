@@ -21,6 +21,7 @@ pub struct FrozenPythonHistory {
     owners: Vec<HistoricalPythonOwner>,
     health: Vec<PythonHealthOwner>,
     scope: Option<v7::PeriodicScope>,
+    fence: RequestId,
 }
 
 impl FrozenPythonHistory {
@@ -110,6 +111,7 @@ impl FrozenPythonHistory {
             owners,
             health,
             scope,
+            fence,
         })
     }
 
@@ -145,6 +147,7 @@ impl FrozenPythonHistory {
             &self.owners,
             &self.health,
             periodic_nodes,
+            self.scope.as_ref().map(|_| self.fence),
         )
     }
 
@@ -165,7 +168,47 @@ impl FrozenPythonHistory {
             &self.owners,
             &self.health,
             periodic_nodes,
+            self.scope.as_ref().map(|_| self.fence),
         )
+    }
+
+    /// Release the staged common writer. The source hold stays in force.
+    /// After interruption, only this destination and pilot can finish release.
+    pub fn release_gateway(
+        self,
+        writer: &mut WriterSession,
+        pilot: &NodeId,
+    ) -> Result<(), LedgerError> {
+        use super::gateway_cutover;
+        let scope = self.scope.as_ref().ok_or(LedgerError::InvalidTransition)?;
+        gateway_cutover::verify_release(writer, self.fence, &scope.nodes, pilot)?;
+        self.source
+            .pragma_update(None, "query_only", false)
+            .map_err(storage)?;
+        let expected = (writer.ledger_id().to_string(), pilot.to_string());
+        let mut query = self
+            .source
+            .prepare("SELECT writer_id,pilot FROM request_cutover_target")
+            .map_err(storage)?;
+        let prior = query.query_one([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        });
+        drop(query);
+        match prior {
+            Ok(prior) if prior == expected => {}
+            Ok(_) => return Err(LedgerError::BindingMismatch),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                self.source
+                    .execute(
+                        "INSERT INTO request_cutover_target VALUES (1,?1,?2)",
+                        [&expected.0, &expected.1],
+                    )
+                    .map_err(storage)?;
+            }
+            Err(error) => return Err(storage(error)),
+        }
+        self.source.execute_batch("COMMIT").map_err(storage)?;
+        gateway_cutover::release(writer, self.fence, pilot)
     }
 
     fn verify(

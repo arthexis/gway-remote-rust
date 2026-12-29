@@ -14,7 +14,7 @@ from gway_remote.watchtower_exec_transport import RequestLedger, TransitionOwner
 
 path, action = Path(sys.argv[1]), sys.argv[2]
 timer_node, other = "gway-880007", "gway-880008"
-ledger = RequestLedger(path, timer_nodes=(timer_node, other))
+ledger = RequestLedger(path, timer_nodes=(timer_node, other, NODE))
 fence, pin = "fa" * 16, "aa" * 32
 slot = RETENTION + 1
 next_slot = slot + RETENTION + 1
@@ -59,6 +59,35 @@ if action == "prepare":
     adapter, transport = probe()
     transport.invoke.return_value = {"node": NODE, "request_id": rid, "status": "accepted"}
     assert adapter.start(principal, probe_args)["status"] == "dispatched"
+    ledger.freeze_for_gateway_cutover(fence)
+elif action == "scale":
+    # One full node-year. Batch the generation so WAL use can be sampled
+    # without conflating it with unbounded fixture transaction growth.
+    count, batch_size = 105120, 4096
+    with ledger.connection() as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        wal = path.with_name(path.name + "-wal")
+        peak_wal = 0
+        for start in range(0, count, batch_size):
+            end = min(start + batch_size, count)
+            db.execute("BEGIN IMMEDIATE")
+            db.executemany(
+                "INSERT INTO periodic_health_receipts VALUES (?,?,?,?,'succeeded','synthetic')",
+                ((timer_node, i, request_id(timer_node, i), pin) for i in range(start, end)),
+            )
+            db.execute("INSERT OR REPLACE INTO periodic_health_clock VALUES(1,?)", (end - 1,))
+            db.execute("DELETE FROM periodic_health_receipts WHERE slot<?", (end - 1 - RETENTION,))
+            db.commit()
+            peak_wal = max(peak_wal, wal.stat().st_size)
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert db.execute("SELECT count(*) FROM gateway_request_id_ownership").fetchone()[0] == count
+        pages = dict(db.execute("SELECT name,sum(pgsize) FROM dbstat GROUP BY name"))
+        db.execute("PRAGMA journal_mode=DELETE")
+        main = path.stat().st_size
+        assert 0 < peak_wal < 16 * 1024 * 1024
+        assert main < 32 * 1024 * 1024
+        print(f"cutover_source rows={count} main_bytes={main} peak_wal_bytes={peak_wal} pages={pages}")
     ledger.freeze_for_gateway_cutover(fence)
 elif action == "reconcile":
     try:

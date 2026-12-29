@@ -160,6 +160,7 @@ impl WriterSession {
         let digest = Sha256::digest(args.command().as_str().as_bytes());
         if let Some(prior) = lookup_backend(&tx, id, principal, args.node())? {
             if prior == GatewayOwnership::Rust {
+                super::gateway_cutover::admit(&tx, args.node(), ExecutionBackend::Rust)?;
                 let persisted: Vec<u8> = tx
                     .query_row(
                         "SELECT command_digest FROM gateway_routes WHERE request_id=?1",
@@ -173,6 +174,7 @@ impl WriterSession {
             }
             return Ok(GatewayRouteClaim::Prior(prior));
         }
+        super::gateway_cutover::admit(&tx, args.node(), backend)?;
         let count = route_count(&tx)?;
         if ledger
             .record_limit
