@@ -42,22 +42,27 @@ pub(super) fn validate(
     if nodes.is_empty() || nodes.len() > 32 || nodes.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(LedgerError::InvalidSchema);
     }
-    let legacy_boundary: Option<u64> = singleton(
+    let legacy_boundary: Option<i64> = singleton(
         db,
         "SELECT first_possible_retained_slot FROM gateway_periodic_legacy_boundary",
     )?;
-    if legacy_boundary.is_some_and(|slot| slot >= 1 << 48) {
+    if legacy_boundary.is_some_and(|slot| !(0..1 << 48).contains(&slot)) {
         return Err(LedgerError::InvalidSchema);
     }
 
-    let count: u64 = db
+    let legacy_boundary = legacy_boundary
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| LedgerError::InvalidSchema)?;
+
+    let count: i64 = db
         .query_row(
             "SELECT count(*) FROM (SELECT 1 FROM gateway_request_id_ownership LIMIT ?1)",
             [i64::from(limit.get()) + 1],
             |row| row.get(0),
         )
         .map_err(storage)?;
-    if count > u64::from(limit.get()) {
+    if count > i64::from(limit.get()) {
         return Err(LedgerError::Capacity);
     }
 
