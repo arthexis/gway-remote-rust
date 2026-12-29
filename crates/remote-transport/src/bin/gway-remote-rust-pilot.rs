@@ -8,6 +8,7 @@ mod linux {
     use remote_runtime::linux::CgroupRoot;
     use remote_transport::{ExecutionReceiver, LinuxCanaryBackend, relay_broker};
     use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
         fs::chown,
         process::{Gid, geteuid},
     };
@@ -41,6 +42,8 @@ mod linux {
         ssh_gid: NonZeroU32,
         workload_uid: NonZeroU32,
         workload_gid: NonZeroU32,
+        #[serde(default)]
+        retain_output: bool,
     }
 
     #[derive(Debug)]
@@ -131,24 +134,24 @@ mod linux {
         }
         .map_err(|_| Stage::Ledger)?;
         let account = (config.workload_uid.get(), config.workload_gid.get());
-        let mut backend = LinuxCanaryBackend::new_contained(
-            writer,
-            endpoint,
-            principal,
-            root,
-            account,
-            |request: &remote_protocol::LegacyRequest| {
-                let LegacyOperation::Submit { command } = request.operation() else {
-                    return None;
-                };
-                let mut shell = Command::new("/bin/sh");
-                shell.args(["-c", command.as_str()]);
-                Some((
-                    shell,
-                    Duration::from_secs(u64::from(LEGACY_RUNTIME_SECONDS)),
-                ))
-            },
-        )
+        let prepare = |request: &remote_protocol::LegacyRequest| {
+            let LegacyOperation::Submit { command } = request.operation() else {
+                return None;
+            };
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", command.as_str()]);
+            Some((
+                shell,
+                Duration::from_secs(u64::from(LEGACY_RUNTIME_SECONDS)),
+            ))
+        };
+        let mut backend = if config.retain_output {
+            LinuxCanaryBackend::new_contained_retaining_output(
+                writer, endpoint, principal, root, account, prepare,
+            )
+        } else {
+            LinuxCanaryBackend::new_contained(writer, endpoint, principal, root, account, prepare)
+        }
         .map_err(|_| Stage::Cgroup)?;
 
         let socket = Path::new(SOCKET);
@@ -161,6 +164,23 @@ mod linux {
         fs::set_permissions(socket, fs::Permissions::from_mode(0o660))
             .map_err(|_| Stage::Socket)?;
         loop {
+            if config.retain_output {
+                // Retention expiry is also implemented by the authorized
+                // read path. Cleanup here bounds idle storage lifetime.
+                let _ = backend.reap_expired_output();
+                let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+                match poll(
+                    &mut fds,
+                    Some(&Timespec {
+                        tv_sec: 30,
+                        tv_nsec: 0,
+                    }),
+                ) {
+                    Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                    Ok(_) => {}
+                    Err(_) => return Err(Stage::Socket),
+                }
+            }
             match listener.accept() {
                 Ok((stream, _)) => {
                     // Requests and their errors may contain private material.

@@ -709,3 +709,23 @@ fn delegated_tree_never_releases_after_preparation_or_failed_commit() {
         fs::remove_dir(group).unwrap();
     }
 }
+
+#[test]
+fn older_node_ledger_reopens_without_enabling_output_retention() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let writer = WriterSession::create_new(&path, limit).unwrap();
+    let expected = writer.ledger_id();
+    drop(writer);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TRIGGER linux_output_expire; DROP TABLE linux_private_output; PRAGMA user_version=10;").unwrap();
+    drop(db);
+    let mut writer = reopen(&path, limit);
+    assert_eq!(writer.ledger_id(), expected);
+    assert!(!writer.supports_linux_output());
+    assert_eq!(
+        writer.expire_linux_output(0),
+        Err(LedgerError::InvalidSchema)
+    );
+}
