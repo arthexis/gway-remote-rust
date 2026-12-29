@@ -114,3 +114,23 @@ If the listener or peer cannot be verified, close Rust admission and keep the
 ownership ledger and pins available for reconciliation. Reverse only the
 dedicated listener and its access rule after draining the pilot. Retain stable
 IDs and receipts for uncertain dispatches.
+
+Python gateway schema 7 seals the timer inventory at the first configured
+admission. A changed inventory requires a verified handoff. The cutover reader
+compares that inventory, the persistent fence and the exact ownership tuples
+before creating the destination. Python retains a periodic identity after
+pruning its receipt and Rust imports that identity without receipt payload.
+If a pre-registry clock is present, slots below its recorded retention boundary
+could already have been purged. Their original claims and outcomes are unknown.
+The sealed inventory still reserves their deterministic namespace. An absent
+clock gives no evidence about what was pruned, and previously removed nodes
+outside the sealed inventory cannot be reconstructed from this evidence.
+
+The retained data is one bounded-width identity row and its key index per timer
+slot. At a five-minute interval, budget up to 105,120 rows per node per 365 days,
+or 3,363,840 rows for 32 nodes, plus ordinary and fixed-purpose probe
+identities. Measure DB, WAL and index bytes on the chosen filesystem before
+setting a row or byte budget. The import applies an explicit row count limit
+and can also use the destination writer byte budget. A failed check leaves the
+Python hold in place. Registry compaction and an operator release path are
+outside this dormant handoff.

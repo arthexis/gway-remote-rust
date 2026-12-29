@@ -302,3 +302,157 @@ fn rejects_baseline_health_fence_gap_and_cross_namespace_collision() {
         Err(LedgerError::BindingMismatch)
     ));
 }
+
+fn revision_seven_fixture(authority: &Path, database: &Path, action: &str) {
+    let fixture = include_str!("python_history_v7_fixture.py");
+    let result = Command::new("python3")
+        .args(["-B", "-c", fixture])
+        .arg(database)
+        .arg(action)
+        .env("PYTHONPATH", authority)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "Python 7 fixture {action} failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn revision_seven_health() -> [PythonHealthOwner; 3] {
+    let periodic = |rid: &str| PythonHealthOwner {
+        request_id: rid.parse().unwrap(),
+        node: "gway-880007".parse().unwrap(),
+        kind: PythonHealthKind::Periodic,
+    };
+    [
+        periodic("0000000007e1816c2d806e44d1ca2223"),
+        periodic("000000000fc23a0a1cbf07a3946bb105"),
+        health()[1].clone(),
+    ]
+}
+
+fn revision_seven_owner() -> [HistoricalPythonOwner; 1] {
+    [HistoricalPythonOwner {
+        node: "gway-880008".parse().unwrap(),
+        ..owner(1)
+    }]
+}
+
+#[test]
+fn revision_seven_carries_retired_ids_across_restart() {
+    let Some(authority) = std::env::var_os("GWAY_TEST_PYTHON_V7").map(PathBuf::from) else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let source = scratch.0.join("python-v7.sqlite3");
+    revision_seven_fixture(&authority, &source, "prepare");
+    let destination = scratch.ledger();
+    let reader = FrozenPythonHistory::open(&source, FENCE, LIMIT).unwrap();
+    let expected = revision_seven_health();
+    let prior = revision_seven_owner();
+    assert_eq!(reader.legacy_periodic_retention_boundary(), Some(1));
+    assert_eq!(reader.health_owners(), &expected);
+    // Omitting a retired ID or a node aborts before creating a destination.
+    assert!(matches!(
+        reader.create_gateway(
+            &destination,
+            LIMIT,
+            &prior,
+            &expected[1..],
+            &periodic_nodes()
+        ),
+        Err(LedgerError::BindingMismatch)
+    ));
+    assert!(matches!(
+        reader.create_gateway(
+            &destination,
+            LIMIT,
+            &prior,
+            &expected,
+            &periodic_nodes()[..1]
+        ),
+        Err(LedgerError::BindingMismatch)
+    ));
+    assert!(!destination.exists());
+    drop(reader);
+    revision_seven_fixture(&authority, &source, "reconcile");
+
+    let reader = FrozenPythonHistory::open(&source, FENCE, LIMIT).unwrap();
+    let writer = reader
+        .create_gateway(&destination, LIMIT, &prior, &expected, &periodic_nodes())
+        .unwrap();
+    drop(writer);
+    drop(reader);
+
+    let mut writer = WriterSession::open_gateway(&destination, LIMIT).unwrap();
+    let credential = SyntheticCredential("21".repeat(12).parse().unwrap());
+    let caller = authorize_core(&credential, "synthetic", CoreAccess::Execute, 100).unwrap();
+    assert!(!writer.claim_python_health(&expected[0]).unwrap());
+    assert_eq!(
+        writer.python_health_owner(expected[0].request_id).unwrap(),
+        Some(expected[0].clone())
+    );
+    for id in [
+        expected[0].request_id,
+        // Slot zero may have been purged before registry creation. Its
+        // deterministic namespace remains reserved without a fabricated claim.
+        "000000000000f3b53fb85b00400a923a".parse().unwrap(),
+    ] {
+        assert_eq!(
+            writer.assign_gateway_backend(&args(id, "gway-880008"), caller, ExecutionBackend::Rust),
+            Err(LedgerError::BindingMismatch)
+        );
+    }
+    assert!(
+        writer
+            .python_health_owner("000000000000f3b53fb85b00400a923a".parse().unwrap())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn revision_seven_rejects_missing_or_inconsistent_ownership() {
+    let Some(authority) = std::env::var_os("GWAY_TEST_PYTHON_V7").map(PathBuf::from) else {
+        return;
+    };
+    for (trigger, change) in [
+        (
+            "gateway_request_owner_no_delete",
+            "DELETE FROM gateway_request_id_ownership WHERE kind='ordinary'",
+        ),
+        (
+            "gateway_request_owner_no_update",
+            "UPDATE gateway_request_id_ownership SET retired=1              WHERE kind='periodic' AND retired=0",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let source = scratch.0.join("python-v7.sqlite3");
+        revision_seven_fixture(&authority, &source, "prepare");
+        let mut db = Connection::open(&source).unwrap();
+        let tx = db.transaction().unwrap();
+        let ddl: String = tx
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name=?1",
+                [trigger],
+                |row| row.get(0),
+            )
+            .unwrap();
+        tx.execute_batch(&format!("DROP TRIGGER {trigger}; {change}; {ddl};"))
+            .unwrap();
+        tx.execute_batch("UPDATE gway_exec_schema_stamp SET cookie=(SELECT schema_version FROM pragma_schema_version)").unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        assert!(matches!(
+            FrozenPythonHistory::open(&source, FENCE, LIMIT),
+            Err(LedgerError::BindingMismatch)
+        ));
+        let db = Connection::open(&source).unwrap();
+        assert!(
+            db.execute("DELETE FROM request_admission_gate", [])
+                .is_err()
+        );
+        assert!(!scratch.ledger().exists());
+    }
+}

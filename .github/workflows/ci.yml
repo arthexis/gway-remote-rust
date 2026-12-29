@@ -41,6 +41,17 @@ jobs:
           GWAY_TEST_PYTHON_AUTHORITY: ${{ github.workspace }}/legacy-baseline
         run: |
           cargo test --locked -p remote-ledger --test dispatch_conformance python_history::
+      - name: Checkout exact Python gateway 7 draft for the synthetic cutover
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: arthexis/gway-remote
+          ref: 1dfcbaab37681c782c95883ee11b4f66e445ef01
+          path: gateway-v7
+          persist-credentials: false
+      - name: Verify Python 7 ownership and receipt retirement
+        env:
+          GWAY_TEST_PYTHON_V7: ${{ github.workspace }}/gateway-v7
+        run: cargo test --locked -p remote-ledger --test dispatch_conformance python_history::revision_seven
   test:
     name: test (${{ matrix.target }})
     strategy:

@@ -6,6 +6,9 @@ use super::{
     gateway_health::{is_periodic_id, periodic_id_at},
     offline, storage,
 };
+#[path = "python_history_v7.rs"]
+mod v7;
+
 use remote_protocol::{NodeId, RequestId};
 use rusqlite::ErrorCode;
 use std::{num::NonZeroU32, path::Path, time::Duration};
@@ -17,12 +20,14 @@ pub struct FrozenPythonHistory {
     source: Connection,
     owners: Vec<HistoricalPythonOwner>,
     health: Vec<PythonHealthOwner>,
+    scope: Option<v7::PeriodicScope>,
 }
 
 impl FrozenPythonHistory {
     /// Require the fence already installed by the trusted Python operator.
     /// The caller selects the protected, stationary gateway authority.
-    /// This reader supports the reviewed Python gateway-requests revision 6.
+    /// Revision 7 requires the persistent cutover fence and ownership registry.
+    /// Revision 6 is retained for the legacy laboratory fixture.
     pub fn open(path: &Path, fence: RequestId, limit: NonZeroU32) -> Result<Self, LedgerError> {
         offline::check_image(path, u64::MAX)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -42,10 +47,10 @@ impl FrozenPythonHistory {
         source
             .pragma_update(None, "query_only", true)
             .map_err(storage)?;
-        let schema: bool = source
+        let revision: i64 = source
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM gway_exec_schema_stamp,pragma_schema_version
-              WHERE namespace='gateway_requests' AND revision=6 AND cookie=schema_version)
+                "SELECT revision FROM gway_exec_schema_stamp,pragma_schema_version
+              WHERE namespace='gateway_requests' AND revision IN (6,7) AND cookie=schema_version
               AND (SELECT count(*) FROM sqlite_schema WHERE type='table'
                    AND name IN ('requests','request_admission_gate','periodic_health_receipts','health_probe_requests'))=4
               AND (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='requests'
@@ -56,9 +61,6 @@ impl FrozenPythonHistory {
                 |row| row.get(0),
             )
             .map_err(|_| LedgerError::InvalidSchema)?;
-        if !schema {
-            return Err(LedgerError::InvalidSchema);
-        }
         let frozen: bool = source
             .query_row(
                 "SELECT count(*)=1 AND coalesce(sum(singleton=1 AND token=?1),0)=1
@@ -71,27 +73,43 @@ impl FrozenPythonHistory {
             return Err(LedgerError::BindingMismatch);
         }
         verify_admission_fences(&source)?;
+        let scope = if revision == 7 {
+            Some(v7::validate(&source, fence, limit)?)
+        } else {
+            None
+        };
         let owners = ownership_rows(
             &source,
             "SELECT request_id,principal,node FROM requests ORDER BY request_id LIMIT ?1",
             limit,
         )?;
-        let health = read_health(&source, limit, owners.len())?;
-        if owners
-            .iter()
-            .any(|owner| is_periodic_id(&owner.node, owner.request_id))
-            || health.iter().any(|owner| {
-                owners
+        let query = if scope.is_some() {
+            v7::HEALTH_OWNERS
+        } else {
+            LEGACY_HEALTH_OWNERS
+        };
+        let health = read_health(&source, limit, owners.len(), query)?;
+        if owners.iter().any(|owner| {
+            is_periodic_id(&owner.node, owner.request_id)
+                || scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.protects(owner.request_id))
+        }) || health.iter().any(|owner| {
+            (matches!(owner.kind, PythonHealthKind::Probe(_))
+                && scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.protects(owner.request_id)))
+                || owners
                     .binary_search_by_key(&owner.request_id, |row| row.request_id)
                     .is_ok()
-            })
-        {
+        }) {
             return Err(LedgerError::BindingMismatch);
         }
         Ok(Self {
             source,
             owners,
             health,
+            scope,
         })
     }
 
@@ -101,6 +119,12 @@ impl FrozenPythonHistory {
 
     pub fn health_owners(&self) -> &[PythonHealthOwner] {
         &self.health
+    }
+
+    /// Evidence from the pre-registry timer clock. Slots below this boundary
+    /// could already have been purged. None represents unavailable evidence.
+    pub fn legacy_periodic_retention_boundary(&self) -> Option<u64> {
+        self.scope.as_ref().and_then(|scope| scope.legacy_boundary)
     }
 
     /// Compare exact tuples, then initialize and validate the destination
@@ -113,7 +137,7 @@ impl FrozenPythonHistory {
         health: &[PythonHealthOwner],
         periodic_nodes: &[NodeId],
     ) -> Result<WriterSession, LedgerError> {
-        self.verify(expected, health)?;
+        self.verify(expected, health, periodic_nodes)?;
         WriterSession::create_from_python_snapshot(
             destination,
             limit,
@@ -133,7 +157,7 @@ impl FrozenPythonHistory {
         health: &[PythonHealthOwner],
         periodic_nodes: &[NodeId],
     ) -> Result<WriterSession, LedgerError> {
-        self.verify(expected, health)?;
+        self.verify(expected, health, periodic_nodes)?;
         WriterSession::create_from_python_snapshot(
             destination,
             limit,
@@ -148,9 +172,17 @@ impl FrozenPythonHistory {
         &self,
         expected: &[HistoricalPythonOwner],
         health: &[PythonHealthOwner],
+        periodic_nodes: &[NodeId],
     ) -> Result<(), LedgerError> {
         if self.source.is_autocommit() {
             return Err(LedgerError::InvalidTransition);
+        }
+        if let Some(scope) = &self.scope {
+            let mut supplied = periodic_nodes.to_vec();
+            supplied.sort_unstable();
+            if scope.nodes != supplied {
+                return Err(LedgerError::BindingMismatch);
+            }
         }
         require_exact_history(&self.owners, expected)?;
         if self.health.len() != health.len() {
@@ -200,43 +232,50 @@ fn verify_admission_fences(db: &Connection) -> Result<(), LedgerError> {
             "gateway health admission closed",
         ),
     ] {
-        let sql: String = db
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
-                [name],
-                |row| row.get(0),
-            )
-            .map_err(|_| LedgerError::InvalidSchema)?;
-        let expected = format!(
-            "CREATE TRIGGER {name} BEFORE {operation}
+        require_trigger(
+            db,
+            name,
+            &format!(
+                "CREATE TRIGGER {name} BEFORE {operation}
             WHEN {condition} BEGIN SELECT RAISE(ABORT, '{message}'); END"
-        );
-        if sql
-            .trim_end_matches(';')
-            .split_ascii_whitespace()
-            .ne(expected.split_ascii_whitespace())
-        {
-            return Err(LedgerError::InvalidSchema);
-        }
+            ),
+        )?;
     }
     Ok(())
 }
+
+fn require_trigger(db: &Connection, name: &str, expected: &str) -> Result<(), LedgerError> {
+    let sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|_| LedgerError::InvalidSchema)?;
+    if sql
+        .trim_end_matches(';')
+        .split_ascii_whitespace()
+        .ne(expected.split_ascii_whitespace())
+    {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(())
+}
+
+const LEGACY_HEALTH_OWNERS: &str =
+    "SELECT request_id,node,slot,NULL,'periodic' FROM periodic_health_receipts
+     UNION ALL
+     SELECT request_id,'gway-001',NULL,principal,'probe' FROM health_probe_requests
+     ORDER BY request_id LIMIT ?1";
 
 fn read_health(
     db: &Connection,
     limit: NonZeroU32,
     ordinary_rows: usize,
+    sql: &str,
 ) -> Result<Vec<PythonHealthOwner>, LedgerError> {
     let remaining = limit.get() as usize - ordinary_rows;
-    let mut query = db
-        .prepare(
-            "SELECT request_id,node,slot,principal FROM (
-            SELECT request_id,node,slot,NULL AS principal FROM periodic_health_receipts
-            UNION ALL
-            SELECT request_id,'gway-001' AS node,NULL AS slot,principal FROM health_probe_requests
-         ) ORDER BY request_id LIMIT ?1",
-        )
-        .map_err(storage)?;
+    let mut query = db.prepare(sql).map_err(storage)?;
     let mut rows = query.query([remaining as i64 + 1]).map_err(storage)?;
     let mut owners = Vec::<PythonHealthOwner>::new();
     while let Some(row) = rows.next().map_err(storage)? {
@@ -259,13 +298,25 @@ fn read_health(
             .map(u64::try_from)
             .transpose()
             .map_err(|_| LedgerError::BindingMismatch)?;
-        let kind = match (slot, row.get::<_, Option<String>>(3).map_err(storage)?) {
-            (Some(slot), None) if periodic_id_at(&node, slot, id) => PythonHealthKind::Periodic,
-            (None, Some(principal)) if !is_periodic_id(&node, id) => PythonHealthKind::Probe(
-                principal
-                    .parse()
-                    .map_err(|_| LedgerError::BindingMismatch)?,
-            ),
+        let principal = row.get::<_, Option<String>>(3).map_err(storage)?;
+        let kind = match (
+            row.get::<_, String>(4).map_err(storage)?.as_str(),
+            slot,
+            principal,
+        ) {
+            ("periodic", Some(slot), None) if periodic_id_at(&node, slot, id) => {
+                PythonHealthKind::Periodic
+            }
+            ("periodic", None, None) if is_periodic_id(&node, id) => PythonHealthKind::Periodic,
+            ("probe", None, Some(principal))
+                if node.as_str() == "gway-001" && !is_periodic_id(&node, id) =>
+            {
+                PythonHealthKind::Probe(
+                    principal
+                        .parse()
+                        .map_err(|_| LedgerError::BindingMismatch)?,
+                )
+            }
             _ => return Err(LedgerError::BindingMismatch),
         };
         if owners.last().is_some_and(|prior| prior.request_id >= id) {
