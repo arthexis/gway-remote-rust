@@ -317,3 +317,125 @@ fn ambiguous_runtime_observations_consume_the_claim_without_leaking_details() {
         assert_eq!(runtime.starts, 0);
     }
 }
+
+#[test]
+fn expired_result_never_releases_late_output_after_reopen() {
+    use remote_ledger::WorkerEvidence;
+    use remote_protocol::{
+        ExecutionProfile, LegacyCursor, NodeReply, ProfileBinding, ProfileWireVersion,
+    };
+
+    struct ExpiringRuntime {
+        starts: usize,
+        result: ResultObservation,
+    }
+    impl LegacyExecutionBackend for ExpiringRuntime {
+        type Error = ();
+
+        fn dispatch(&mut self, request: &LegacyRequest) -> Result<NodeObservation, ()> {
+            match request.operation() {
+                LegacyOperation::Submit { .. } | LegacyOperation::SubmitProfile { .. } => {
+                    self.starts += 1;
+                    Ok(NodeObservation::Start(StartObservation::Accepted))
+                }
+                LegacyOperation::Result { .. } | LegacyOperation::ResultProfile { .. } => {
+                    Ok(NodeObservation::Result(self.result.clone()))
+                }
+                _ => Err(()),
+            }
+        }
+    }
+
+    let profile = ProfileBinding::new(
+        ExecutionProfile::Extended,
+        ProfileWireVersion::RuntimeAndMemory,
+    );
+    for profile in [None, Some(profile)] {
+        let store = Store::new();
+        let limit = 16.try_into().unwrap();
+        let ep = endpoint("ab");
+        let principal = "000000000000000000000001".parse().unwrap();
+        let cursor = LegacyCursor::new(0).unwrap();
+        let result = LegacyRequest::new(
+            ep.node().clone(),
+            request_id(),
+            match profile {
+                Some(binding) => LegacyOperation::ResultProfile { cursor, binding },
+                None => LegacyOperation::Result { cursor },
+            },
+        );
+        let initial = match profile {
+            Some(binding) => LegacyRequest::new(
+                ep.node().clone(),
+                request_id(),
+                LegacyOperation::SubmitProfile {
+                    command: ShellCommand::new("synthetic-private-command".into()).unwrap(),
+                    binding,
+                },
+            ),
+            None => submit(&ep),
+        };
+        let expired = ResultObservation::Expired {
+            state: TerminalState::Succeeded,
+        };
+        let mut runtime = ExpiringRuntime {
+            starts: 0,
+            result: expired.clone(),
+        };
+        {
+            let mut writer = WriterSession::create_new(&store.path(), limit).unwrap();
+            let mut backend =
+                DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, principal, 100, 200);
+            backend.dispatch(&initial).unwrap();
+            assert_eq!(
+                backend.dispatch(&result),
+                Ok(NodeObservation::Result(expired.clone()))
+            );
+            assert_eq!(
+                writer
+                    .get(request_id())
+                    .unwrap()
+                    .unwrap()
+                    .legacy_exit_code(),
+                None
+            );
+        }
+
+        runtime.result = ResultObservation::Terminal {
+            state: TerminalState::Succeeded,
+            output: OutputChunk::new("late private stdout".into(), String::new(), false, None),
+            exit_code: Some(0),
+            started_at: None,
+            finished_at: None,
+        };
+        for now in [101, 102] {
+            let mut writer = WriterSession::open_existing(&store.path(), limit).unwrap();
+            let mut backend =
+                DurableExecutionBackend::new(&mut writer, &mut runtime, &ep, principal, now, 200);
+            let visible = backend.dispatch(&result).unwrap();
+            let frame = NodeReply::encode_for(&result, &visible).unwrap();
+            let reply = NodeReply::decode_for(&result, &frame).unwrap();
+            assert_eq!(reply.identity().request_id(), request_id());
+            assert_eq!(reply.identity().node(), ep.node());
+            assert_eq!(reply.identity().profile(), profile);
+            assert_eq!(
+                reply.observation(),
+                &NodeObservation::Result(expired.clone())
+            );
+            assert!(
+                !String::from_utf8(frame)
+                    .unwrap()
+                    .contains("late private stdout")
+            );
+            assert_eq!(
+                backend.dispatch(&initial),
+                Ok(NodeObservation::Start(StartObservation::Accepted))
+            );
+            let stored = writer.get(request_id()).unwrap().unwrap();
+            assert_eq!(stored.worker_evidence(), WorkerEvidence::TerminalExpired);
+            assert_eq!(stored.legacy_exit_code(), Some(0));
+            assert_eq!(stored.updated_at(), 101);
+        }
+        assert_eq!(runtime.starts, 1);
+    }
+}

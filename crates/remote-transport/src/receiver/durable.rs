@@ -2,9 +2,12 @@
 use super::*;
 use remote_auth::{PinnedEndpoint, PrincipalId, RequestKind, RequestOwner};
 use remote_ledger::{
-    ClaimOutcome, DispatchEvidence, LedgerError, LedgerState, RequestBinding, WriterSession,
+    ClaimOutcome, DispatchEvidence, LedgerError, LedgerState, RequestBinding, WorkerEvidence,
+    WriterSession,
 };
-use remote_protocol::{CancelObservation, ProfileBinding, ShellCommand, StartObservation};
+use remote_protocol::{
+    CancelObservation, ProfileBinding, ResultObservation, ShellCommand, StartObservation,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurableExecutionError {
@@ -161,10 +164,19 @@ impl<'a, B: LegacyExecutionBackend> DurableExecutionBackend<'a, B> {
             .writer
             .reconcile_local(binding, &reply, self.now)
             .map_err(Ledger)?;
-        if let (true, LedgerState::Terminal(state)) = (cancel, stored.state()) {
-            return Ok(NodeObservation::Cancel(CancelObservation::Terminal(state)));
+        match (cancel, stored.state(), stored.worker_evidence()) {
+            (true, LedgerState::Terminal(state), _) => {
+                Ok(NodeObservation::Cancel(CancelObservation::Terminal(state)))
+            }
+            // Reconciliation can add late exit evidence while retaining the
+            // tombstone. The committed availability governs the wire reply.
+            (false, LedgerState::Terminal(state), WorkerEvidence::TerminalExpired) => {
+                Ok(NodeObservation::Result(ResultObservation::Expired {
+                    state,
+                }))
+            }
+            _ => Ok(observation),
         }
-        Ok(observation)
     }
 }
 
