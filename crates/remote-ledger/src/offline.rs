@@ -25,7 +25,7 @@ fn invalid<T>(_: T) -> LedgerError {
     LedgerError::InvalidSchema
 }
 
-fn standalone(path: &Path) -> Result<(), LedgerError> {
+pub(super) fn standalone(path: &Path) -> Result<(), LedgerError> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
@@ -173,7 +173,7 @@ fn canonical(s: &RequestSnapshot) -> Result<Vec<u8>, LedgerError> {
     Ok(line)
 }
 
-fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError> {
+pub(super) fn check_image(path: &Path, limit: u64) -> Result<u64, LedgerError> {
     let size = validate_file(path)?.len();
     if size > limit {
         return Err(LedgerError::Capacity);
@@ -187,6 +187,11 @@ fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError>
     if header[18..] != [1, 1] {
         return Err(LedgerError::InvalidSchema);
     }
+    Ok(size)
+}
+
+fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError> {
+    let size = check_image(path, limit)?;
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -199,7 +204,7 @@ fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError>
     Ok((db, size))
 }
 
-fn check_size(tx: &Connection, size: u64) -> Result<(), LedgerError> {
+pub(super) fn page_bytes(tx: &Connection) -> Result<u64, LedgerError> {
     let bytes: i64 = tx
         .query_row(
             "SELECT page_count*page_size FROM pragma_page_count,pragma_page_size",
@@ -207,7 +212,11 @@ fn check_size(tx: &Connection, size: u64) -> Result<(), LedgerError> {
             |r| r.get(0),
         )
         .map_err(invalid)?;
-    if u64::try_from(bytes).map_err(invalid)? != size {
+    u64::try_from(bytes).map_err(invalid)
+}
+
+pub(super) fn check_size(tx: &Connection, size: u64) -> Result<(), LedgerError> {
+    if page_bytes(tx)? != size {
         return Err(LedgerError::InvalidSchema);
     }
     Ok(())

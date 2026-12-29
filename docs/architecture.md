@@ -91,7 +91,7 @@ and verifies the second pass before commit. An imported binding establishes
 historical identity only. Admission and dispatch stay outside the adapter.
 See [migration](migration.md) for preconditions and limits.
 
-## Retained backup verification (PR #22 preview)
+## Retained backup verification (integrated in #22)
 
 `LegacyMaintenance` holds the stage writer lease from open through publication
 or verification. The operator controls both trees, retains the synced backup
@@ -99,3 +99,12 @@ in place and excludes concurrent SQLite users. The lease coordinates stage
 writers only. Recheck both images against the prior manifest and the
 separately retained marker digest before relying on the result. The marker
 cannot select a writer or prove rollback safety after subsequent activity.
+
+## Writer admission (PR #23 preview)
+
+The installer supplies a stable per-session byte policy alongside the identity
+count. Use the bounded constructors on creation and every restart. A sampled
+volume check cannot reserve filesystem blocks. Budget separately for active
+work that must finish after admission closes, rollback journals, filesystem
+overhead and competing writes. Keep the existing single writer lease and a
+stationary private directory. See [writer limits](ledger.md).

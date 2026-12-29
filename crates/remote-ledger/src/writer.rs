@@ -15,26 +15,79 @@ pub struct WriterSession {
 }
 
 impl WriterSession {
+    /// Record-only compatibility entry point for preview callers.
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        let canonical = writer_path(path)?;
-        let lease = acquire(path, true)?;
-        let mut ledger = Ledger::create_bound(path, Some(&canonical))?;
-        ledger.record_limit = Some(record_limit);
-        Ok(Self {
-            ledger,
-            _lease: lease,
-        })
+        Self::start(path, record_limit, None, true)
     }
 
+    /// Record-only compatibility entry point. Never use as fallback when
+    /// bounded startup fails.
     pub fn open_existing(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        // Do not accidentally initialize missing databases in recovery.
-        if !fs::symlink_metadata(path).map_err(storage)?.is_file() {
+        Self::start(path, record_limit, None, false)
+    }
+
+    /// Require a protected stationary local installation with one writer.
+    /// Keep rollback journal headroom outside the main file ceiling.
+    pub fn create_bounded(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, Some(budget), true)
+    }
+
+    /// Supply the installation budget again on every restart. Only clean
+    /// rollback-mode images qualify. A retained journal needs separate
+    /// recovery under exclusive maintenance control. Never delete it here.
+    pub fn open_bounded(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, Some(budget), false)
+    }
+
+    fn start(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: Option<WriterByteBudget>,
+        create: bool,
+    ) -> Result<Self, LedgerError> {
+        if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
             return Err(LedgerError::Storage);
         }
         let canonical = writer_path(path)?;
-        let lease = acquire(path, false)?;
-        let mut ledger = Ledger::open_bound(path, Some(&canonical))?;
+        let lease = acquire(path, create)?;
+        let mut ledger = if create {
+            if let Some(limit) = budget {
+                offline::standalone(path)?;
+                limit.check_space(path, 0)?;
+            }
+            Ledger::initialize_bound(
+                path,
+                Some(&canonical),
+                budget.map(|b| b.database_bytes),
+                |db| {
+                    if let Some(limit) = budget {
+                        limit.validate(db)?;
+                    }
+                    Ok(())
+                },
+            )?
+        } else {
+            if let Some(limit) = budget {
+                offline::check_image(path, limit.database_bytes)?;
+            }
+            let ledger = Ledger::open_bound(path, Some(&canonical))?;
+            if let Some(limit) = budget {
+                offline::check_size(&ledger.db, validate_file(path)?.len())?;
+                offline::cap_pages(&ledger.db, limit.database_bytes)?;
+                limit.validate(&ledger.db)?;
+            }
+            ledger
+        };
         ledger.record_limit = Some(record_limit);
+        ledger.byte_budget = budget;
         Ok(Self {
             ledger,
             _lease: lease,
@@ -268,4 +321,73 @@ fn validate_lock(metadata: &fs::Metadata) -> Result<(), LedgerError> {
         }
     }
     Ok(())
+}
+
+/// Explicit per-session policy. File lengths include all SQLite pages, even
+/// free ones. They exclude filesystem allocation overhead and sidecars.
+/// Keep the budget stable across serving restarts. Reconfiguration belongs
+/// to protected maintenance, never to a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriterByteBudget {
+    /// Maximum committed main file size after accepting a new request.
+    pub admission_bytes: u64,
+    /// Hard SQLite page ceiling including space for follow-up events.
+    /// Must leave at least one whole page above admission.
+    pub database_bytes: u64,
+    /// Additional volume space for rollback journals, metadata and other
+    /// users. This sample cannot reserve blocks against competing writes.
+    pub spare_bytes: std::num::NonZeroU64,
+}
+
+impl WriterByteBudget {
+    fn validate(self, db: &Connection) -> Result<(), LedgerError> {
+        let mode: String = db
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .map_err(storage)?;
+        if mode != "delete" {
+            return Err(LedgerError::InvalidSchema);
+        }
+        let page_size: u32 = db
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .map_err(storage)?;
+        let max_pages: u32 = db
+            .pragma_query_value(None, "max_page_count", |r| r.get(0))
+            .map_err(storage)?;
+        let admission = self.admission_bytes / u64::from(page_size);
+        if admission == 0 || admission >= u64::from(max_pages) {
+            return Err(LedgerError::Capacity);
+        }
+        Ok(())
+    }
+
+    fn check_space(self, path: &Path, used: u64) -> Result<(), LedgerError> {
+        let required = self
+            .database_bytes
+            .checked_sub(used)
+            .and_then(|growth| growth.checked_add(self.spare_bytes.get()))
+            .ok_or(LedgerError::Capacity)?;
+        let dir = path.parent().ok_or(LedgerError::Storage)?;
+        if fs2::available_space(dir).map_err(storage)? < required {
+            return Err(LedgerError::Capacity);
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_admission(self, db: &Connection) -> Result<(), LedgerError> {
+        let path = Path::new(db.path().ok_or(LedgerError::Storage)?);
+        offline::standalone(path)?;
+        let used = validate_file(path)?.len();
+        offline::check_size(db, used)?;
+        if used > self.admission_bytes {
+            return Err(LedgerError::Capacity);
+        }
+        self.check_space(path, used)
+    }
+
+    pub(super) fn check_pages(self, db: &Connection) -> Result<(), LedgerError> {
+        if offline::page_bytes(db)? > self.admission_bytes {
+            return Err(LedgerError::Capacity);
+        }
+        Ok(())
+    }
 }

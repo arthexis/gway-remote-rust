@@ -69,7 +69,7 @@ and whole pages of the staging database. They do not bound aggregate SQLite
 memory, journal space, free disk or subsequent serving writes. Allow separate
 headroom. Advisory diagnostics and periodic probes are outside this corpus.
 
-## Publishing verification evidence (PR #22 preview)
+## Publishing verification evidence (integrated in #22)
 
 1. Independently sync the retained backup and committed unused stage before
    opening maintenance. Exclude all live SQLite users and keep both protected
@@ -90,3 +90,16 @@ headroom. Advisory diagnostics and periodic probes are outside this corpus.
    and match the exact marker bytes. Revalidation cannot prove a missing
    durability barrier, original completeness or safety of reverting a
    service with later receipts.
+
+## Bounded writer restart (PR #23 preview)
+
+Keep the installation policy outside request data. Supply it again on every
+bounded open. Do not fall back to record-only constructors after a failure.
+Validate the local filesystem, Unix permissions or Windows ACLs and reserve
+operational headroom independently. Reject WAL headers, retained WAL, SHM or
+rollback journal files and inconsistent lengths. Preserve residual files for
+exclusive recovery. Never discard a journal to bypass a failed open.
+
+Before activation, rehearse draining the maximum outstanding workload after
+new admission stops. Include follow-up write failures, recovery and correlated
+receipt retries. Service rollback preserving later receipts remains pending.

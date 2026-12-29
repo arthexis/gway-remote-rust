@@ -128,10 +128,9 @@ deployment prerequisite; use the explicit Windows ACL acceptance gate.
 The writer is configured with a nonzero maximum record count. Admission
 of a new immutable identity checks that budget transactionally; matching
 duplicates, reconciliation and existing claims remain possible at capacity.
-No tombstone is dropped to make room. This is a record budget, not a guarantee
-of available filesystem bytes or journal headroom. A future production
-capacity check covers bytes and free space in addition to this limit. No
-separate authorization is introduced.
+No tombstone is dropped to make room. The record count alone cannot
+establish available disk space. Bounded sessions also apply the byte
+policy described below.
 
 Before accepting traffic, the writer can enumerate nonterminal rows in
 stable request-ID order using bounded pages (maximum 256). Each page is
@@ -285,7 +284,7 @@ owner and the digest. Legacy request/receipt/claim paths do not support the
 typed context. SQL append, startup and current lookup restrict contextual
 requests to reserved or expired before dispatch. R4/R6 remain pending.
 
-## Cold comparison (PR #22 preview)
+## Cold comparison (integrated in #22)
 
 Reopen both committed images read-only. Check standalone rollback headers,
 file/page lengths and SQLite integrity. Validate the stage schema, foreign
@@ -301,3 +300,38 @@ pages and the final LF. The JSONL byte limit remains separate. WAL, SHM
 and rollback journal sidecars disqualify either image. Provision separate
 capacity for filesystem allocation, metadata, interrupted attempts, journals
 and serving traffic.
+
+## Active writer byte policy (PR #23 preview)
+
+`create_bounded` and `open_bounded` enforce SQLite DELETE journaling and
+reapply the main database page limit for the connection. Divide admission
+and hard byte limits by the actual SQLite page size, rounding down. The
+admission ceiling must allow at least one page and be strictly below the
+effective hard page ceiling. File lengths include unused pages. Neither
+limit covers filesystem allocation or the rollback journal.
+
+Within the immediate reservation transaction, resolve existing IDs before
+checking admission. Matching retries return the original deadline and
+observation. Mismatched bindings still fail. For new IDs, check the count,
+file length and available volume space. Require at least
+`database_bytes - current_length + spare_bytes` with checked arithmetic.
+Recheck the page footprint after all inserts. An admission failure rolls
+back the new identity. SQLite can reach the hard limit before the final
+check and return a storage error.
+
+### Sizing follow-up space
+
+One extra page is a minimum configuration check. A tree split can require
+multiple pages. In a synthetic Linux run with 4096-byte pages, 72 KiB for
+admission and 76 KiB hard, 37 requests fit. The eleventh sequential result
+failed with Storage while the main file was still 72 KiB. The claim remained
+Dispatching across restart. A maintenance increase allowed the same result
+to reconcile without another dispatch. With a 256 KiB ceiling, the synthetic
+interleaved workload completed after admission closed. These measurements
+are fixture-specific. Size for concurrent active requests, cancellation,
+late evidence and index growth before enabling a service.
+
+When storage is exhausted, retain the last confirmed state, restore capacity
+under controlled maintenance and reconcile without replaying a claimed
+operation. Free space is sampled at creation and new admission. Other writers
+on the same volume can consume it before commit.
