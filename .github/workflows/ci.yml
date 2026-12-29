@@ -53,6 +53,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: rustup show
       - run: cargo test --workspace --locked
       - name: Exercise real cgroup v2 containment on the disposable VM
@@ -99,8 +100,12 @@ jobs:
           cmp "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" "$RUNNER_TEMP/pilot-b/gway-remote-rust-pilot-linux-aarch64.tar.gz"
           mkdir "$RUNNER_TEMP/pilot-installed"
           tar -xzf "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" -C "$RUNNER_TEMP/pilot-installed"
+          installed="$RUNNER_TEMP/pilot-installed/usr"
+          test "$(cat "$installed/share/gway-remote-rust-pilot/commit")" = "$(git rev-parse HEAD)"
           sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            bash tests/pilot-broker-vm.sh "$RUNNER_TEMP/pilot-installed/usr/libexec/gway-remote-rust-pilot"
+            bash tests/pilot-broker-vm.sh "$installed/libexec/gway-remote-rust-pilot" \
+              "$installed/lib/systemd/system/gway-remote-rust-pilot.service" \
+              "$installed/share/gway-remote-rust-pilot/sshd_config.example"
       - name: Upload verified ARM64 pilot package
         if: matrix.target == 'linux-arm64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

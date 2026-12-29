@@ -13,6 +13,7 @@ PermitRootLogin no
 PermitEmptyPasswords no
 PermitTTY no
 PermitUserEnvironment no
+PermitUserRC no
 DisableForwarding yes
 X11Forwarding no
 ForceCommand /usr/libexec/gway-remote-rust-pilot relay
