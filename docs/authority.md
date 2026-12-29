@@ -166,7 +166,7 @@ All tests use synthetic files. No production paths or real node keys are read.
 The adapter is Unix-only; the common identity/ownership types also build on
 Windows.
 
-## Trusted channel contract (PR #25 preview)
+## Trusted channel contract (integrated in #25)
 
 The adapter must authenticate the pinned peer on the channel used for I/O,
 recheck current authority and enrollment, and return that authenticated
@@ -178,3 +178,24 @@ The library checks the clock between phases. The adapter must interrupt
 blocking operations, drain bounded stderr separately, enforce clean exit
 and reap resources on abort. In-memory conformance tests cannot validate
 OpenSSH, key material, OS deadlines or subprocess cleanup.
+
+## Unix SSH material (PR #26 preview)
+
+Re-resolve the execution route and compare the principal, intent, endpoint
+and class. Read the selected pin again and match endpoint and class. Take
+the account and file locations from this pin. The account uses a restricted
+Unix name and each absolute canonical path excludes expansion syntax.
+
+The immediate directory must belong to root or the expected owner and deny
+group and other writes. Check the opened regular files for the expected
+owner, private mode, a single link, distinct device/inode pairs and lengths
+from 2 through 131072 bytes. Inspect only identity metadata. Require one
+literal alias in known_hosts, match the SHA-256 of the decoded SSH blob and
+check the embedded algorithm prefix. Allow Ed25519, ECDSA P-256 or RSA with
+SHA-2 signatures. Full key parsing and possession checks belong to OpenSSH.
+
+The plan contains paths. It does not retain descriptors or prevent later
+replacement. Protect the entire installation tree, including ancestors,
+through the client's separate opens. Discard plans on configuration change.
+A future adapter must authenticate the actual peer and recheck authority
+on that channel before sending any request.

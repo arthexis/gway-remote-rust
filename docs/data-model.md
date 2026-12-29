@@ -301,9 +301,15 @@ has no further events. Even terminal expiry can leave one missing exit code.
 No schema or quota rows change. Review this estimate whenever the state
 graph, event encoding, page layout or indexes change.
 
-## Follow-up correlation (PR #25 preview)
+## Follow-up correlation (integrated in #25)
 
 The transport reads existing public metadata. No command, output buffer or
 transport attempt becomes a new schema 9 row. Only a changed observation
 accepted by the ledger appends an event. The store ID survives writer
 restart and distinguishes independent stores with matching request IDs.
+
+## Local SSH preparation (PR #26 preview)
+
+The route and pin supply ephemeral connection parameters. Schema 9 stores
+neither the argument vector nor SSH material. A local fingerprint match
+cannot establish delivery, change an event or acquire another claim.

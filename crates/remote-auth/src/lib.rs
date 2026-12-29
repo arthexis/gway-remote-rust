@@ -278,4 +278,4 @@ pub use node_authority::{
 #[cfg(unix)]
 mod legacy_enrollment;
 #[cfg(unix)]
-pub use legacy_enrollment::LegacyEnrollmentSource;
+pub use legacy_enrollment::{LegacyEnrollmentSource, LegacySshTarget};

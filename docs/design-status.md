@@ -1,8 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #24
+# GWay Remote Rust — corte de diseño posterior a #25
 
-Base integrada en main: `488b0c108ea773fe54c58afa2b58b1d12f2660f1`.
-[CI de la rama de #24 antes de integrar](https://github.com/arthexis/gway-remote-rust/actions/runs/52451610047):
-4/4 en verde y 185 pruebas Linux. Baseline Python:
+Base integrada en main: `ebcea874b8763636cb39b95465d0f23237164cd0`.
+[CI de la rama de #25 antes de integrar](https://github.com/arthexis/gway-remote-rust/actions/runs/52453469808):
+4/4 en verde y 191 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -98,7 +98,7 @@ la admisión se cierra a tiempo para guardar el resultado. La estimación no
 reserva bloques físicos. Ante un fallo de escritura se debe verificar el
 estado durable y reconciliar sin repetir el despacho.
 
-## Seguimiento legacy en revisión
+## Seguimiento legacy integrado en #25
 
 La [PR #25](https://github.com/arthexis/gway-remote-rust/pull/25), implementación
 `ed29159f58e3bb1958f9d10f9ef8c1dbed8de4ff`, introduce consultas de
@@ -106,6 +106,15 @@ resultado y cancelación con un canal confiable. Comprueba identidad, límites
 y correlación. Una respuesta ambigua conserva el estado durable. La prueba
 sintética no acredita un canal OpenSSH real. Quedan pendientes el adaptador,
 el envío inicial y las combinaciones de componentes Python y Rust.
+
+## Preparación local de OpenSSH en revisión
+
+La [PR #26](https://github.com/arthexis/gway-remote-rust/pull/26), implementación
+`d986bb5a060763c2ee2573790bdac40540b117f4`, vuelve a resolver la ruta Unix,
+valida los archivos y prepara argumentos separados para el comando fijo.
+El plan contiene rutas sensibles. La instalación debe permanecer protegida
+y estable hasta que OpenSSH abra los archivos. Quedan pendientes el proceso,
+la autenticación del par y la comprobación de autoridad en el canal real.
 
 ## Decisiones de diseño pendientes de implementación
 

@@ -357,7 +357,7 @@ Fragmentation, deeper splits, journal space and concurrent volume use can
 still cause failures. The allowance is an admission estimate. Never infer
 a terminal outcome or permission to resend from a storage error.
 
-## In-flight legacy follow-ups (PR #25 preview)
+## In-flight legacy follow-ups (integrated in #25)
 
 Capture the ledger identity, binding and original timestamps. On return,
 recheck them against the writer and reconcile against its latest state.

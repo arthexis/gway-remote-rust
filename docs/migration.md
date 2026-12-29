@@ -112,8 +112,17 @@ an older ledger cannot create room for its outstanding work. Rehearse that
 load separately before cutover and retain the original dispatch identities
 when restoring capacity.
 
-## R4 exchange coverage (PR #25 preview)
+## R4 exchange coverage (integrated in #25)
 
 Synthetic short writes, overflow, exit errors, authority changes and
 reconciliation races exercise the library contract. The real SSH adapter
 and both mixed Python/Rust pairings remain prerequisites for cutover.
+
+## SSH preflight compatibility (PR #26 preview)
+
+Before activation, check installation ownership, protected ancestors,
+literal host aliases, supported algorithms and path syntax. Coordinate
+rotation so the plan and subsequent OpenSSH opens use the same protected
+configuration. Inspect effective options locally with synthetic inputs.
+Configuration expansion alone cannot test a handshake, credential use,
+forced-command enforcement, timeouts or child cleanup.
