@@ -19,7 +19,9 @@ pub use legacy_import::{
     project_legacy_request,
 };
 mod offline;
-pub use offline::{LegacyLimits, LegacyManifest, export_legacy_requests, stage_legacy_requests};
+pub use offline::{
+    LegacyLimits, LegacyMaintenance, LegacyManifest, export_legacy_requests, stage_legacy_requests,
+};
 mod schema;
 mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};

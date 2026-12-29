@@ -417,3 +417,6 @@ fn aliases_and_exposed_permissions_fail_closed() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(export_legacy_requests(&path, budget, io::sink()).is_err());
 }
+
+#[path = "maintenance.rs"]
+mod maintenance;

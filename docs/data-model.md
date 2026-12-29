@@ -3,7 +3,7 @@
 See [design status](design-status.md) for the integrated baseline, preview
 limits, and pending runtime decisions.
 
-Status: schema 9 integrated in #19 and unshipped. PR #21 previews offline staging against that schema.
+Status: schema 9 integrated in #19 and unshipped. PR #21 integrated offline staging. PR #22 previews external evidence.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -113,7 +113,7 @@ allowing necessary reconciliation. No new external authorization.
 3. Completed in schema 7: exact private command or canonical deployment
    payload, owner-checked point lookup, and digest verification before claim.
    Private export and retention policies remain pending.
-4. PR #21 previews read-only joins and transactional staging. Each request
+4. PR #21 integrated read-only joins and transactional staging. Each request
    supplies one immutable binding, its exact private command with NULL
    context and a single initial `legacy_import` event. Preserve UTC
    microseconds and the original deadline. An imported terminal state has
@@ -157,7 +157,7 @@ authorization. Raw SQL is not an interface to execute commands.
 
 Schema 5 (unshipped) remains incompatible and is refused on open. Schema 6
 has no in-place upgrader; the later offline migrator creates a fresh staged
-store. Exact command storage is now implemented in schema 7; offline staging is in review.
+store. Exact command storage is now implemented in schema 7; offline staging is integrated.
 R6/R7 runtime entities remain pending. Update this file with each subsequent physical
 model change.
 
@@ -270,3 +270,14 @@ actual selected legacy contract when translating. Keep the requested minima
 distinct from that allocation. Auto is a selector. Validate bounded values
 against versioned policy rules instead of seeding every possible pair.
 Verify correlated receipts and recover the same choice after restart.
+
+## External verification marker (PR #22 preview)
+
+The private file `.remote-ledger-legacy-v1` is a compact JSON array with
+one trailing LF. In order it carries the tag `gway-legacy-stage-v1`, schema
+version, ledger ID, prior manifest record count, export length and SHA-256,
+then the original backup length and SHA-256, then the stage length and SHA-256.
+The two image hashes include every byte, including unused pages. Changes to
+backup metadata can invalidate the marker even with identical request JSONL.
+Keep its SHA-256 independently. This artifact adds no schema rows or worker
+receipts and cannot recover the private payload on its own.

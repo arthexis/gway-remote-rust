@@ -82,7 +82,7 @@ peer and check capacity and authority before binding any candidate. Persist
 the actual choice before dispatch. Never retry a larger candidate after an
 uncertain send. See [future persistence](data-model.md#native-budget-persistence-future).
 
-## Offline verification boundary (PR #21 preview)
+## Offline verification boundary (integrated in #21)
 
 The operator supplies a protected standalone backup and separately retains
 the verification manifest. The offline adapter projects the request family
@@ -90,3 +90,12 @@ in one read transaction per pass. Staging takes the destination writer lease
 and verifies the second pass before commit. An imported binding establishes
 historical identity only. Admission and dispatch stay outside the adapter.
 See [migration](migration.md) for preconditions and limits.
+
+## Retained backup verification (PR #22 preview)
+
+`LegacyMaintenance` holds the stage writer lease from open through publication
+or verification. The operator controls both trees, retains the synced backup
+in place and excludes concurrent SQLite users. The lease coordinates stage
+writers only. Recheck both images against the prior manifest and the
+separately retained marker digest before relying on the result. The marker
+cannot select a writer or prove rollback safety after subsequent activity.

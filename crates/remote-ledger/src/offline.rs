@@ -1,6 +1,8 @@
 //! Offline request corpus only. Input is a protected, standalone SQLite
 //! backup supplied by the operator, never a serving gateway connection.
 use super::*;
+mod maintenance;
+pub use maintenance::LegacyMaintenance;
 use rusqlite::{Row, limits::Limit};
 
 #[derive(Clone, Copy)]
@@ -171,13 +173,9 @@ fn canonical(s: &RequestSnapshot) -> Result<Vec<u8>, LedgerError> {
     Ok(line)
 }
 
-fn scan(
-    path: &Path,
-    limits: LegacyLimits,
-    mut visit: impl FnMut(&RequestSnapshot, &[u8]) -> Result<(), LedgerError>,
-) -> Result<LegacyManifest, LedgerError> {
+fn open_image(path: &Path, limit: u64) -> Result<(Connection, u64), LedgerError> {
     let size = validate_file(path)?.len();
-    if size > limits.source_bytes {
+    if size > limit {
         return Err(LedgerError::Capacity);
     }
     standalone(path)?;
@@ -189,7 +187,7 @@ fn scan(
     if header[18..] != [1, 1] {
         return Err(LedgerError::InvalidSchema);
     }
-    let mut db = Connection::open_with_flags(
+    let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
@@ -198,7 +196,10 @@ fn scan(
         .map_err(storage)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")
         .map_err(storage)?;
-    let tx = db.transaction().map_err(storage)?;
+    Ok((db, size))
+}
+
+fn check_size(tx: &Connection, size: u64) -> Result<(), LedgerError> {
     let bytes: i64 = tx
         .query_row(
             "SELECT page_count*page_size FROM pragma_page_count,pragma_page_size",
@@ -208,6 +209,31 @@ fn scan(
         .map_err(invalid)?;
     if u64::try_from(bytes).map_err(invalid)? != size {
         return Err(LedgerError::InvalidSchema);
+    }
+    Ok(())
+}
+
+fn check_integrity(tx: &Connection) -> Result<(), LedgerError> {
+    let integrity: String = tx
+        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+        .map_err(invalid)?;
+    if integrity != "ok" {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(())
+}
+
+fn scan(
+    path: &Path,
+    limits: LegacyLimits,
+    verify_integrity: bool,
+    mut visit: impl FnMut(&RequestSnapshot, &[u8]) -> Result<(), LedgerError>,
+) -> Result<LegacyManifest, LedgerError> {
+    let (mut db, size) = open_image(path, limits.source_bytes)?;
+    let tx = db.transaction().map_err(storage)?;
+    check_size(&tx, size)?;
+    if verify_integrity {
+        check_integrity(&tx)?;
     }
     let expected = check_tables(&tx, limits.records.get())?;
     let mut stmt = tx.prepare(JOIN).map_err(invalid)?;
@@ -253,7 +279,7 @@ pub fn export_legacy_requests(
     limits: LegacyLimits,
     mut sink: impl std::io::Write,
 ) -> Result<LegacyManifest, LedgerError> {
-    let manifest = scan(path, limits, |_, line| {
+    let manifest = scan(path, limits, false, |_, line| {
         sink.write_all(line).map_err(storage)
     })?;
     sink.flush().map_err(storage)?;
@@ -286,25 +312,14 @@ pub fn stage_legacy_requests(
     expected: LegacyManifest,
     limits: LegacyLimits,
 ) -> Result<(), LedgerError> {
-    validate_file(source)?;
-    let canonical = writer::writer_path(destination)?;
-    if source
-        .parent()
-        .ok_or(LedgerError::Storage)?
-        .canonicalize()
-        .map_err(storage)?
-        == Path::new(&canonical).parent().ok_or(LedgerError::Storage)?
-    {
-        return Err(LedgerError::Storage);
-    }
-    standalone(destination)?;
+    let canonical = separate_paths(source, destination)?;
     let _lease = writer::acquire(destination, true)?;
     Ledger::initialize_bound(
         destination,
         Some(&canonical),
         Some(limits.staging_bytes),
         |db| {
-            let observed = scan(source, limits, |s, _| {
+            let observed = scan(source, limits, false, |s, _| {
                 insert_binding(db, &s.binding, s.created_at, s.expires_at)?;
                 let id = s.binding.owner.request_id();
                 db.execute(
@@ -332,4 +347,20 @@ pub fn stage_legacy_requests(
         },
     )?;
     Ok(())
+}
+
+fn separate_paths(source: &Path, destination: &Path) -> Result<String, LedgerError> {
+    validate_file(source)?;
+    let canonical = writer::writer_path(destination)?;
+    if source
+        .parent()
+        .ok_or(LedgerError::Storage)?
+        .canonicalize()
+        .map_err(storage)?
+        == Path::new(&canonical).parent().ok_or(LedgerError::Storage)?
+    {
+        return Err(LedgerError::Storage);
+    }
+    standalone(destination)?;
+    Ok(canonical)
 }
