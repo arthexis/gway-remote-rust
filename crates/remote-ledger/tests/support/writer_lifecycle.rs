@@ -422,3 +422,129 @@ fn recovery_caps_page_size_and_rejects_a_selected_corrupt_row() {
     );
     assert_eq!(fs::read(&path).unwrap(), original);
 }
+
+#[test]
+fn serving_and_offline_openings_are_not_interchangeable() {
+    use remote_ledger::Ledger;
+
+    let scratch = Scratch::new();
+    let offline = scratch.0.join("offline.sqlite");
+    let serving = scratch.ledger();
+    drop(Ledger::create_new(&offline).unwrap());
+    drop(WriterSession::create_new(&serving, limit(2)).unwrap());
+    let original_offline = fs::read(&offline).unwrap();
+    let original_serving = fs::read(&serving).unwrap();
+
+    assert_eq!(
+        WriterSession::open_existing(&offline, limit(2)).err(),
+        Some(LedgerError::WrongLedger)
+    );
+    assert_eq!(
+        Ledger::open_existing(&serving).err(),
+        Some(LedgerError::WrongLedger)
+    );
+    assert!(Ledger::open_existing(&offline).is_ok());
+    assert!(WriterSession::open_existing(&serving, limit(2)).is_ok());
+    assert_eq!(fs::read(&offline).unwrap(), original_offline);
+    assert_eq!(fs::read(&serving).unwrap(), original_serving);
+}
+
+#[test]
+fn serving_rejects_copied_and_hardlinked_database_paths_even_with_a_sidecar() {
+    let scratch = Scratch::new();
+    let other_installation = Scratch::new();
+    let original = scratch.ledger();
+    let alias = other_installation.ledger();
+    let sidecar = other_installation.0.join(LOCK);
+    drop(WriterSession::create_new(&original, limit(2)).unwrap());
+    let bytes = fs::read(&original).unwrap();
+    fs::copy(&original, &alias).unwrap();
+    assert_eq!(
+        WriterSession::open_existing(&alias, limit(2)).err(),
+        Some(LedgerError::Storage)
+    );
+    assert!(!sidecar.exists());
+
+    // Create a genuine empty sidecar in the alternate installation.
+    let alternate = other_installation.0.join("alternate.sqlite");
+    drop(WriterSession::create_new(&alternate, limit(2)).unwrap());
+    assert_eq!(
+        WriterSession::open_existing(&alias, limit(2)).err(),
+        Some(LedgerError::WrongLedger)
+    );
+    fs::remove_file(&alias).unwrap();
+    let current = WriterSession::open_existing(&original, limit(2)).unwrap();
+    fs::hard_link(&original, &alias).unwrap();
+    assert!(matches!(
+        WriterSession::open_existing(&alias, limit(2)).err(),
+        Some(LedgerError::Storage | LedgerError::WrongLedger)
+    ));
+    fs::remove_file(&alias).unwrap();
+    drop(current);
+    assert!(WriterSession::open_existing(&original, limit(2)).is_ok());
+    assert!(WriterSession::open_existing(&alternate, limit(2)).is_ok());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert_eq!(fs::read(&sidecar).unwrap(), b"");
+}
+
+#[test]
+fn restart_rejects_missing_and_nonempty_sidecars_without_repairing_them() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let sidecar = scratch.0.join(LOCK);
+    let saved = scratch.0.join("saved-sidecar");
+    drop(WriterSession::create_new(&path, limit(2)).unwrap());
+    let original = fs::read(&path).unwrap();
+    fs::rename(&sidecar, &saved).unwrap();
+
+    assert_eq!(
+        WriterSession::open_existing(&path, limit(2)).err(),
+        Some(LedgerError::Storage)
+    );
+    assert!(!sidecar.exists());
+    fs::rename(&saved, &sidecar).unwrap();
+    fs::write(&sidecar, b"foreign lock contents").unwrap();
+    assert_eq!(
+        WriterSession::open_existing(&path, limit(2)).err(),
+        Some(LedgerError::Storage)
+    );
+    assert_eq!(
+        WriterSession::create_new(&path, limit(2)).err(),
+        Some(LedgerError::Storage)
+    );
+    assert_eq!(fs::read(&sidecar).unwrap(), b"foreign lock contents");
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn recovery_rejects_an_unknown_state_on_the_page_after_a_cursor() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let mut writer = WriterSession::create_new(&path, limit(3)).unwrap();
+    let requests = [1, 2, 3].map(|n| fixture_binding(n, ORDINARY));
+    for request in &requests {
+        writer.reserve(request, 100, 200).unwrap();
+    }
+    drop(writer);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA ignore_check_constraints=ON;")
+        .unwrap();
+    db.execute(
+        "UPDATE requests SET state='invalid_fixture_state' WHERE request_id=?1",
+        [id(&requests[2]).to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let original = fs::read(&path).unwrap();
+
+    let mut reopened = WriterSession::open_existing(&path, limit(3)).unwrap();
+    let first = reopened.recovery_page(None, limit(2), 130).unwrap();
+    assert_eq!(first.entries.len(), 2);
+    assert_eq!(first.next_after, Some(id(&requests[1])));
+    assert_eq!(
+        reopened.recovery_page(first.next_after, limit(2), 130),
+        Err(LedgerError::InvalidSchema)
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}

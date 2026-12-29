@@ -558,7 +558,7 @@ fn opening_requires_requests_with_a_primary_key_even_with_valid_markers_and_iden
 fn opening_requires_exactly_one_valid_identity_row() {
     for sql in [
         "UPDATE ledger_identity SET singleton=2;",
-        "INSERT INTO ledger_identity SELECT 2,id FROM ledger_identity;",
+        "INSERT INTO ledger_identity (singleton,id) SELECT 2,id FROM ledger_identity;",
     ] {
         let scratch = Scratch::new();
         let path = scratch.ledger();
