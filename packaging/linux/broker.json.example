@@ -1,0 +1,10 @@
+{
+  "node": "gway-987654321",
+  "address": "10.254.99.7",
+  "host_key_sha256": "abababababababababababababababababababababababababababababababab",
+  "principal": "000000000000000000000001",
+  "ssh_uid": 1101,
+  "ssh_gid": 1101,
+  "workload_uid": 1102,
+  "workload_gid": 1102
+}

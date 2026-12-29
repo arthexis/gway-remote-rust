@@ -83,3 +83,28 @@ jobs:
             done
           done
       - run: cargo build --workspace --locked --release
+      - name: Verify isolated broker through actual OpenSSH and systemd
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            bash tests/pilot-broker-vm.sh "$PWD/target/release/gway-remote-rust-pilot"
+      - name: Build and compare two ARM64 pilot packages
+        if: matrix.target == 'linux-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-a" "$RUNNER_TEMP/pilot-target-a"
+          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-b" "$RUNNER_TEMP/pilot-target-b"
+          cmp "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" "$RUNNER_TEMP/pilot-b/gway-remote-rust-pilot-linux-aarch64.tar.gz"
+          mkdir "$RUNNER_TEMP/pilot-installed"
+          tar -xzf "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" -C "$RUNNER_TEMP/pilot-installed"
+          sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            bash tests/pilot-broker-vm.sh "$RUNNER_TEMP/pilot-installed/usr/libexec/gway-remote-rust-pilot"
+      - name: Upload verified ARM64 pilot package
+        if: matrix.target == 'linux-arm64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gway-remote-rust-pilot-linux-aarch64
+          path: ${{ runner.temp }}/pilot-a/
+          if-no-files-found: error

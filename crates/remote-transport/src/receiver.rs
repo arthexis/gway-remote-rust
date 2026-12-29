@@ -52,12 +52,42 @@ impl ExecutionReceiver {
     pub fn serve(
         &self,
         input: impl Read,
-        mut output: impl Write,
+        output: impl Write,
         backend: &mut impl LegacyExecutionBackend,
     ) -> Result<(), ReceiveError> {
         if rustix::process::geteuid().as_raw() != self.account_uid {
             return Err(ReceiveError::Identity);
         }
+        self.serve_authenticated(input, output, backend)
+    }
+
+    /// Accept one local handoff from the dedicated forced-command UID. The
+    /// installation restricts that OS account to the enrolled gateway key.
+    pub fn serve_broker(
+        &self,
+        stream: std::os::unix::net::UnixStream,
+        backend: &mut impl LegacyExecutionBackend,
+    ) -> Result<(), ReceiveError> {
+        use rustix::{net::sockopt::socket_peercred, process::geteuid};
+        if !geteuid().is_root()
+            || socket_peercred(&stream)
+                .map_err(|error| ReceiveError::Io(error.into()))?
+                .uid
+                .as_raw()
+                != self.account_uid
+        {
+            return Err(ReceiveError::Identity);
+        }
+        let stream = handoff::TimedStream::new(&stream);
+        self.serve_authenticated(stream, stream, backend)
+    }
+
+    fn serve_authenticated(
+        &self,
+        input: impl Read,
+        mut output: impl Write,
+        backend: &mut impl LegacyExecutionBackend,
+    ) -> Result<(), ReceiveError> {
         let mut raw = Vec::new();
         input
             .take(LEGACY_MAX_REQUEST_BYTES as u64 + 1)
@@ -102,3 +132,6 @@ pub use durable::{DurableExecutionBackend, DurableExecutionError};
 
 mod linux;
 pub use linux::LinuxCanaryBackend;
+
+mod handoff;
+pub use handoff::relay_broker;
