@@ -359,6 +359,17 @@ with sqlite3.connect(ledger_path.as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT expires_at-created_at FROM request_current WHERE request_id=?", (identifier,)).fetchone()[0] == seconds * 1_000_000
 print("profile broker: v2/v3 SSH receipts, budgets, restart, pressure, cancellation and single-job admission passed")
 
+# Restore the original fixture before the existing Rust-client compatibility check.
+subprocess.run(["systemctl", "stop", unit], check=True)
+ledger_path.rename(ledger_path.with_name("profile-fixture.sqlite"))
+ledger_path.with_name("legacy-fixture.sqlite").rename(ledger_path)
+settings.update(retain_output=False, enable_profiles=False)
+broker_config.write_text(json.dumps(settings))
+dropin.unlink()
+subprocess.run(["systemctl", "daemon-reload"], check=True)
+subprocess.run(["systemctl", "start", unit], check=True)
+wait_for(lambda: Path(f"/run/{unit}/requests.sock").exists())
+
 PY
 if [ -n "$rust_client_test" ]; then
     # The pinned client replaces the executable only inside the test's
