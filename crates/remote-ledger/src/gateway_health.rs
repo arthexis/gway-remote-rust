@@ -1,0 +1,194 @@
+//! Reserve the Python health namespaces in the same gateway writer.
+use super::*;
+use remote_auth::PrincipalId;
+use remote_protocol::NodeId;
+
+const PROBE_NODE: &str = "gway-001";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum PythonHealthKind {
+    Periodic,
+    Probe(PrincipalId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct PythonHealthOwner {
+    pub request_id: RequestId,
+    pub node: NodeId,
+    pub kind: PythonHealthKind,
+}
+
+// Python derives these IDs from a 48-bit slot and the enrolled node. Protect
+// the namespace even when the timer has not reserved that slot or pruned it.
+pub(super) fn is_periodic_id(node: &NodeId, id: RequestId) -> bool {
+    let bytes = id.as_bytes();
+    let mut slot = [0; 8];
+    slot[2..].copy_from_slice(&bytes[..6]);
+    let slot = u64::from_be_bytes(slot);
+    let hash = Sha256::digest(format!("gway-periodic-health-v1:{node}:{slot}"));
+    bytes[6..] == hash[..10]
+}
+
+pub(super) fn periodic_id_at(node: &NodeId, slot: u64, id: RequestId) -> bool {
+    let mut stored_slot = [0; 8];
+    stored_slot[2..].copy_from_slice(&id.as_bytes()[..6]);
+    u64::from_be_bytes(stored_slot) == slot && is_periodic_id(node, id)
+}
+
+fn validate(owner: &PythonHealthOwner) -> Result<(), LedgerError> {
+    let periodic = is_periodic_id(&owner.node, owner.request_id);
+    match owner.kind {
+        PythonHealthKind::Periodic if periodic => Ok(()),
+        PythonHealthKind::Probe(_) if owner.node.as_str() == PROBE_NODE && !periodic => Ok(()),
+        _ => Err(LedgerError::BindingMismatch),
+    }
+}
+
+fn insert(db: &Connection, owner: &PythonHealthOwner) -> Result<(), LedgerError> {
+    validate(owner)?;
+    let (kind, principal) = match owner.kind {
+        PythonHealthKind::Periodic => ("periodic", None),
+        PythonHealthKind::Probe(p) => ("probe", Some(p.to_string())),
+    };
+    db.execute(
+        "INSERT INTO gateway_health_routes VALUES (?1,?2,?3,?4)",
+        params![
+            owner.request_id.to_string(),
+            owner.node.as_str(),
+            kind,
+            principal
+        ],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+pub(super) fn route_count(db: &Connection) -> Result<u32, LedgerError> {
+    db.query_row(
+        "SELECT (SELECT count(*) FROM gateway_routes)+(SELECT count(*) FROM gateway_health_routes)",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
+pub(super) fn seed_health(
+    db: &Connection,
+    owners: &[PythonHealthOwner],
+    limit: NonZeroU32,
+) -> Result<(), LedgerError> {
+    if owners.len() > (limit.get().saturating_sub(route_count(db)?)) as usize {
+        return Err(LedgerError::Capacity);
+    }
+    for owner in owners {
+        insert(db, owner)?;
+    }
+    for owner in owners {
+        if health_owner(db, owner.request_id)?.as_ref() != Some(owner) {
+            return Err(LedgerError::BindingMismatch);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn health_owner(
+    db: &Connection,
+    id: RequestId,
+) -> Result<Option<PythonHealthOwner>, LedgerError> {
+    let row = db
+        .query_row(
+            "SELECT node,kind,principal FROM gateway_health_routes WHERE request_id=?1",
+            [id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(storage)?;
+    let Some((node, kind, principal)) = row else {
+        return Ok(None);
+    };
+    let node = node.parse().map_err(|_| LedgerError::InvalidSchema)?;
+    let kind = match (kind.as_str(), principal) {
+        ("periodic", None) => PythonHealthKind::Periodic,
+        ("probe", Some(principal)) => {
+            PythonHealthKind::Probe(principal.parse().map_err(|_| LedgerError::InvalidSchema)?)
+        }
+        _ => return Err(LedgerError::InvalidSchema),
+    };
+    let owner = PythonHealthOwner {
+        request_id: id,
+        node,
+        kind,
+    };
+    validate(&owner)?;
+    Ok(Some(owner))
+}
+
+impl WriterSession {
+    /// Internal identity lookup for the trusted Python health adapters.
+    /// They continue to validate enrollment, credentials and receipt access.
+    pub fn python_health_owner(
+        &self,
+        id: RequestId,
+    ) -> Result<Option<PythonHealthOwner>, LedgerError> {
+        if !self.gateway {
+            return Err(LedgerError::WrongLedger);
+        }
+        health_owner(&self.ledger.db, id)
+    }
+
+    /// Called only after the original Python authority admits this purpose.
+    /// True is a first assignment. False permits reconciliation only. The
+    /// caller must preserve uncertainty after an interrupted handoff.
+    pub fn claim_python_health(&mut self, owner: &PythonHealthOwner) -> Result<bool, LedgerError> {
+        if !self.gateway {
+            return Err(LedgerError::WrongLedger);
+        }
+        validate(owner)?;
+        let ledger = &mut self.ledger;
+        let tx = ledger
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        if let Some(prior) = health_owner(&tx, owner.request_id)? {
+            return if prior == *owner {
+                Ok(false)
+            } else {
+                Err(LedgerError::BindingMismatch)
+            };
+        }
+        let id = owner.request_id.to_string();
+        let occupied: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM gateway_routes WHERE request_id=?1)
+              OR EXISTS(SELECT 1 FROM requests WHERE request_id=?1)",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(storage)?;
+        if occupied {
+            return Err(LedgerError::BindingMismatch);
+        }
+        let count = route_count(&tx)?;
+        if ledger
+            .record_limit
+            .is_some_and(|limit| count >= limit.get())
+        {
+            return Err(LedgerError::Capacity);
+        }
+        if let Some(budget) = ledger.byte_budget {
+            budget.check_admission(&tx)?;
+        }
+        insert(&tx, owner)?;
+        if let Some(budget) = ledger.byte_budget {
+            budget.check_pages(&tx, count + 1)?;
+        }
+        tx.commit().map_err(storage)?;
+        Ok(true)
+    }
+}

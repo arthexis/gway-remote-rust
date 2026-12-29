@@ -1,10 +1,12 @@
 //! Guarded projection of the Python gateway's retained request ownership.
 use super::{
-    Connection, HistoricalPythonOwner, LedgerError, OpenFlags, WriterByteBudget, WriterSession,
+    Connection, HistoricalPythonOwner, LedgerError, OpenFlags, PythonHealthKind, PythonHealthOwner,
+    WriterByteBudget, WriterSession,
     gateway_dispatch::{ownership_rows, require_exact_history},
+    gateway_health::{is_periodic_id, periodic_id_at},
     offline, storage,
 };
-use remote_protocol::RequestId;
+use remote_protocol::{NodeId, RequestId};
 use rusqlite::ErrorCode;
 use std::{num::NonZeroU32, path::Path, time::Duration};
 
@@ -14,6 +16,7 @@ use std::{num::NonZeroU32, path::Path, time::Duration};
 pub struct FrozenPythonHistory {
     source: Connection,
     owners: Vec<HistoricalPythonOwner>,
+    health: Vec<PythonHealthOwner>,
 }
 
 impl FrozenPythonHistory {
@@ -44,9 +47,11 @@ impl FrozenPythonHistory {
                 "SELECT EXISTS(SELECT 1 FROM gway_exec_schema_stamp,pragma_schema_version
               WHERE namespace='gateway_requests' AND revision=6 AND cookie=schema_version)
               AND (SELECT count(*) FROM sqlite_schema WHERE type='table'
-                   AND name IN ('requests','request_admission_gate'))=2
+                   AND name IN ('requests','request_admission_gate','periodic_health_receipts','health_probe_requests'))=4
               AND (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='requests'
-                   AND name IN ('request_admission_closed','request_dispatch_closed'))=2",
+                   AND name IN ('request_admission_closed','request_dispatch_closed'))=2
+              AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger'
+                  AND tbl_name='periodic_health_receipts' AND name='periodic_admission_closed')",
                 [],
                 |row| row.get(0),
             )
@@ -65,16 +70,50 @@ impl FrozenPythonHistory {
         if !frozen {
             return Err(LedgerError::BindingMismatch);
         }
+        // The reviewed legacy freeze does not fence health-probe inserts or
+        // periodic pruning. Require both durable guards before reading.
+        require_trigger(
+            &source,
+            "health_probe_admission_closed",
+            "INSERT",
+            "health_probe_requests",
+        )?;
+        require_trigger(
+            &source,
+            "periodic_history_retention_closed",
+            "DELETE",
+            "periodic_health_receipts",
+        )?;
         let owners = ownership_rows(
             &source,
             "SELECT request_id,principal,node FROM requests ORDER BY request_id LIMIT ?1",
             limit,
         )?;
-        Ok(Self { source, owners })
+        let health = read_health(&source, limit, owners.len())?;
+        if owners
+            .iter()
+            .any(|owner| is_periodic_id(&owner.node, owner.request_id))
+            || health.iter().any(|owner| {
+                owners
+                    .binary_search_by_key(&owner.request_id, |row| row.request_id)
+                    .is_ok()
+            })
+        {
+            return Err(LedgerError::BindingMismatch);
+        }
+        Ok(Self {
+            source,
+            owners,
+            health,
+        })
     }
 
     pub fn owners(&self) -> &[HistoricalPythonOwner] {
         &self.owners
+    }
+
+    pub fn health_owners(&self) -> &[PythonHealthOwner] {
+        &self.health
     }
 
     /// Compare exact tuples, then initialize and validate the destination
@@ -84,9 +123,16 @@ impl FrozenPythonHistory {
         destination: &Path,
         limit: NonZeroU32,
         expected: &[HistoricalPythonOwner],
+        health: &[PythonHealthOwner],
     ) -> Result<WriterSession, LedgerError> {
-        self.verify(expected)?;
-        WriterSession::create_gateway(destination, limit, &self.owners)
+        self.verify(expected, health)?;
+        WriterSession::create_from_python_snapshot(
+            destination,
+            limit,
+            None,
+            &self.owners,
+            &self.health,
+        )
     }
 
     pub fn create_bounded_gateway(
@@ -95,15 +141,118 @@ impl FrozenPythonHistory {
         limit: NonZeroU32,
         budget: WriterByteBudget,
         expected: &[HistoricalPythonOwner],
+        health: &[PythonHealthOwner],
     ) -> Result<WriterSession, LedgerError> {
-        self.verify(expected)?;
-        WriterSession::create_bounded_gateway(destination, limit, budget, &self.owners)
+        self.verify(expected, health)?;
+        WriterSession::create_from_python_snapshot(
+            destination,
+            limit,
+            Some(budget),
+            &self.owners,
+            &self.health,
+        )
     }
 
-    fn verify(&self, expected: &[HistoricalPythonOwner]) -> Result<(), LedgerError> {
+    fn verify(
+        &self,
+        expected: &[HistoricalPythonOwner],
+        health: &[PythonHealthOwner],
+    ) -> Result<(), LedgerError> {
         if self.source.is_autocommit() {
             return Err(LedgerError::InvalidTransition);
         }
-        require_exact_history(&self.owners, expected)
+        require_exact_history(&self.owners, expected)?;
+        if self.health.len() != health.len() {
+            return Err(LedgerError::BindingMismatch);
+        }
+        let mut ordered = health.iter().collect::<Vec<_>>();
+        ordered.sort_unstable();
+        if self.health.iter().ne(ordered) {
+            return Err(LedgerError::BindingMismatch);
+        }
+        Ok(())
     }
+}
+
+fn require_trigger(
+    db: &Connection,
+    name: &str,
+    operation: &str,
+    table: &str,
+) -> Result<(), LedgerError> {
+    let sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
+            [name, table],
+            |row| row.get(0),
+        )
+        .map_err(|_| LedgerError::InvalidSchema)?;
+    let expected = format!(
+        "CREATE TRIGGER {name} BEFORE {operation} ON {table}
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway health admission closed'); END"
+    );
+    if sql
+        .trim_end_matches(';')
+        .split_ascii_whitespace()
+        .ne(expected.split_ascii_whitespace())
+    {
+        return Err(LedgerError::InvalidSchema);
+    }
+    Ok(())
+}
+
+fn read_health(
+    db: &Connection,
+    limit: NonZeroU32,
+    ordinary_rows: usize,
+) -> Result<Vec<PythonHealthOwner>, LedgerError> {
+    let remaining = limit.get() as usize - ordinary_rows;
+    let mut query = db
+        .prepare(
+            "SELECT request_id,node,slot,principal FROM (
+            SELECT request_id,node,slot,NULL AS principal FROM periodic_health_receipts
+            UNION ALL
+            SELECT request_id,'gway-001' AS node,NULL AS slot,principal FROM health_probe_requests
+         ) ORDER BY request_id LIMIT ?1",
+        )
+        .map_err(storage)?;
+    let mut rows = query.query([remaining as i64 + 1]).map_err(storage)?;
+    let mut owners = Vec::<PythonHealthOwner>::new();
+    while let Some(row) = rows.next().map_err(storage)? {
+        if owners.len() >= remaining {
+            return Err(LedgerError::Capacity);
+        }
+        let id: RequestId = row
+            .get::<_, String>(0)
+            .map_err(storage)?
+            .parse()
+            .map_err(|_| LedgerError::BindingMismatch)?;
+        let node: NodeId = row
+            .get::<_, String>(1)
+            .map_err(storage)?
+            .parse()
+            .map_err(|_| LedgerError::BindingMismatch)?;
+        let kind = match (
+            row.get::<_, Option<u64>>(2).map_err(storage)?,
+            row.get::<_, Option<String>>(3).map_err(storage)?,
+        ) {
+            (Some(slot), None) if periodic_id_at(&node, slot, id) => PythonHealthKind::Periodic,
+            (None, Some(principal)) if !is_periodic_id(&node, id) => PythonHealthKind::Probe(
+                principal
+                    .parse()
+                    .map_err(|_| LedgerError::BindingMismatch)?,
+            ),
+            _ => return Err(LedgerError::BindingMismatch),
+        };
+        if owners.last().is_some_and(|prior| prior.request_id >= id) {
+            return Err(LedgerError::BindingMismatch);
+        }
+        owners.push(PythonHealthOwner {
+            request_id: id,
+            node,
+            kind,
+        });
+    }
+    Ok(owners)
 }

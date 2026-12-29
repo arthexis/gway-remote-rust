@@ -1,4 +1,5 @@
 //! Immutable backend ownership in the gateway's existing writer database.
+use super::gateway_health::{health_owner, is_periodic_id, route_count};
 use super::*;
 use remote_auth::{AuthorizedPrincipal, CoreAccess, PrincipalId};
 use remote_protocol::NodeId;
@@ -36,6 +37,9 @@ pub(super) fn seed_python_history(
         return Err(LedgerError::Capacity);
     }
     for owner in history {
+        if is_periodic_id(&owner.node, owner.request_id) {
+            return Err(LedgerError::BindingMismatch);
+        }
         db.execute(
             "INSERT INTO gateway_routes VALUES (?1,?2,?3,'python',NULL,'cutover')",
             params![
@@ -167,9 +171,7 @@ impl WriterSession {
             }
             return Ok(GatewayRouteClaim::Prior(prior));
         }
-        let count: u32 = tx
-            .query_row("SELECT count(*) FROM gateway_routes", [], |row| row.get(0))
-            .map_err(storage)?;
+        let count = route_count(&tx)?;
         if ledger
             .record_limit
             .is_some_and(|limit| count >= limit.get())
@@ -219,6 +221,9 @@ fn lookup_backend(
     principal: AuthorizedPrincipal,
     node: &NodeId,
 ) -> Result<Option<GatewayOwnership>, LedgerError> {
+    if is_periodic_id(node, id) || health_owner(db, id)?.is_some() {
+        return Err(LedgerError::BindingMismatch);
+    }
     let row = db
         .query_row(
             "SELECT principal,node,backend,origin FROM gateway_routes WHERE request_id=?1",

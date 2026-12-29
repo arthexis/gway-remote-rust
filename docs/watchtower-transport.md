@@ -45,9 +45,11 @@ and changing any production configuration are separate changes.
 2. In the private lab, open the pinned Python gateway-requests revision 6
    authority with the original fence token. Use a stationary rollback-mode
    database. The reader takes a SQLite immediate transaction without
-   waiting for another writer and reads only request ID, principal and
-   node from every row of Python's requests table. It includes reserved,
-   dispatching and uncertain requests. Compare the independently prepared
+   waiting for another writer and reads ownership from Python's requests,
+   periodic-health and purpose-specific probe tables. It includes reserved,
+   dispatching and uncertain requests. Periodic identities keep their original
+   node and deterministic slot ID. Purpose-specific probes retain their
+   original principal and fixed Python node. Compare the independently prepared
    inventory as an exact set of tuples, then verify the persisted tuples
    in the same destination transaction that initializes the gateway.
    Keep the source lock until that transaction finishes. Missing,
@@ -71,11 +73,21 @@ and changing any production configuration are separate changes.
    the ID and reconcile from the original authority; an uncertain result
    never starts a second dispatch.
 
-The lab covers the Python requests ownership table. Before field
-activation, account for the separate health-probe and periodic ID
-namespaces and keep their original ownership rules. The database
-must remain stationary, and the deployment coordinator must keep the
-fence until it can enforce the shared writer at the live entry points.
+All three namespaces use the same writer to reserve IDs in the lab.
+An existing health ID can only be reconciled through its original Python
+authority. Ordinary admission also rejects a periodic ID for the requested
+node even if the slot has no retained row.
+
+The pinned Python baseline has an insertion fence for ordinary requests
+and periodic receipts. It needs guards for purpose-specific probe
+insertion and periodic retention deletes before a cutover. The lab
+installs those guards on its synthetic source, and the Rust reader
+requires them before accepting a cutover. Existing Python result handlers
+can reconcile already claimed work while the guards block new ownership.
+The durable fence stays in place across a process restart. Field wiring
+must move all three admission points to the shared writer before releasing
+the old fence. Keep the original Python result handlers available. The
+lab does not wire these guards or the admission handoff in production.
 
 ## Remote lab and later field pilot
 

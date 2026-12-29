@@ -56,12 +56,12 @@ impl WriterSession {
         record_limit: NonZeroU32,
         history: &[HistoricalPythonOwner],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, true, Some(history))
+        Self::start(path, record_limit, None, true, Some((history, &[])))
     }
 
     /// A missing, ordinary, or invalid database cannot admit new routes.
     pub fn open_gateway(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, None, false, Some(&[]))
+        Self::start(path, record_limit, None, false, Some((&[], &[])))
     }
 
     pub fn create_bounded_gateway(
@@ -70,7 +70,7 @@ impl WriterSession {
         budget: WriterByteBudget,
         history: &[HistoricalPythonOwner],
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), true, Some(history))
+        Self::start(path, record_limit, Some(budget), true, Some((history, &[])))
     }
 
     pub fn open_bounded_gateway(
@@ -78,7 +78,17 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
-        Self::start(path, record_limit, Some(budget), false, Some(&[]))
+        Self::start(path, record_limit, Some(budget), false, Some((&[], &[])))
+    }
+
+    pub(super) fn create_from_python_snapshot(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: Option<WriterByteBudget>,
+        requests: &[HistoricalPythonOwner],
+        health: &[PythonHealthOwner],
+    ) -> Result<Self, LedgerError> {
+        Self::start(path, record_limit, budget, true, Some((requests, health)))
     }
 
     fn start(
@@ -86,7 +96,7 @@ impl WriterSession {
         record_limit: NonZeroU32,
         budget: Option<WriterByteBudget>,
         create: bool,
-        history: Option<&[HistoricalPythonOwner]>,
+        history: Option<(&[HistoricalPythonOwner], &[PythonHealthOwner])>,
     ) -> Result<Self, LedgerError> {
         let gateway = history.is_some();
         if !create && !fs::symlink_metadata(path).map_err(storage)?.is_file() {
@@ -104,14 +114,15 @@ impl WriterSession {
                 Some(&canonical),
                 budget.map(|b| b.database_bytes),
                 |db| {
-                    if let Some(history) = history {
+                    if let Some((requests, health)) = history {
                         super::gateway_dispatch::initialize(db)?;
-                        super::gateway_dispatch::seed_python_history(db, history, record_limit)?;
+                        super::gateway_dispatch::seed_python_history(db, requests, record_limit)?;
+                        super::gateway_health::seed_health(db, health, record_limit)?;
                     }
                     if let Some(limit) = budget {
                         limit.validate(db)?;
-                        if let Some(history) = history {
-                            limit.check_pages(db, history.len() as u32)?;
+                        if history.is_some() {
+                            limit.check_pages(db, super::gateway_health::route_count(db)?)?;
                         }
                     }
                     Ok(())

@@ -1,6 +1,13 @@
 use super::Scratch;
-use remote_ledger::{FrozenPythonHistory, HistoricalPythonOwner, LedgerError};
-use remote_protocol::RequestId;
+use remote_auth::{
+    AuthError, CoreAccess, CredentialId, CredentialRecord, CredentialScope, CredentialSnapshot,
+    PrincipalId, authorize_core,
+};
+use remote_ledger::{
+    ExecutionBackend, FrozenPythonHistory, HistoricalPythonOwner, LedgerError, PythonHealthKind,
+    PythonHealthOwner, WriterSession,
+};
+use remote_protocol::{GatewayExecArgs, RequestId};
 use rusqlite::Connection;
 use std::{
     fs,
@@ -42,6 +49,50 @@ fn owner(number: u8) -> HistoricalPythonOwner {
     }
 }
 
+const PERIODIC_ID: &str = "00000000002a52114087855ad00bc489";
+const FUTURE_ID: &str = "00000000002b84cf37aba83fb89ca0bc";
+
+fn health() -> [PythonHealthOwner; 2] {
+    [
+        PythonHealthOwner {
+            request_id: PERIODIC_ID.parse().unwrap(),
+            node: "gway-880007".parse().unwrap(),
+            kind: PythonHealthKind::Periodic,
+        },
+        PythonHealthOwner {
+            request_id: RequestId::from_bytes([0x12; 16]),
+            node: "gway-001".parse().unwrap(),
+            kind: PythonHealthKind::Probe("13".repeat(12).parse().unwrap()),
+        },
+    ]
+}
+
+struct SyntheticCredential(CredentialId);
+impl CredentialSnapshot for SyntheticCredential {
+    fn authenticate_leaf(&self, _: &str) -> Result<CredentialId, AuthError> {
+        Ok(self.0)
+    }
+    fn record(&self, id: CredentialId) -> Result<Option<CredentialRecord>, AuthError> {
+        Ok(Some(CredentialRecord {
+            id,
+            scope: CredentialScope::Execute,
+            expires_at: 200,
+            revoked: false,
+            parent: None,
+        }))
+    }
+    fn operator_binding(&self, _: CredentialId) -> Result<Option<PrincipalId>, AuthError> {
+        Ok(None)
+    }
+}
+
+fn args(id: RequestId, node: &str) -> GatewayExecArgs {
+    GatewayExecArgs::decode(
+        format!(r#"{{"node":"{node}","request_id":"{id}","command":"exit 0"}}"#).as_bytes(),
+    )
+    .unwrap()
+}
+
 #[test]
 fn exact_frozen_history_keeps_pending_and_uncertain_owners_without_payloads() {
     let Some(authority) = authority() else { return };
@@ -54,11 +105,13 @@ fn exact_frozen_history_keeps_pending_and_uncertain_owners_without_payloads() {
     let mut expected = (1..=4).map(owner).collect::<Vec<_>>();
     assert!(reader.owners() == expected);
     expected.reverse();
+    assert_eq!(reader.health_owners(), &health());
     python(&authority, &source, "locked");
+    python(&authority, &source, "health_locked");
 
     let destination = scratch.ledger();
     let writer = reader
-        .create_gateway(&destination, LIMIT, &expected)
+        .create_gateway(&destination, LIMIT, &expected, &health())
         .unwrap();
     for expected in &expected {
         assert!(writer.get(expected.request_id).unwrap().is_none());
@@ -74,6 +127,43 @@ fn exact_frozen_history_keeps_pending_and_uncertain_owners_without_payloads() {
     // survives and still rejects both a reservation and a pending dispatch.
     python(&authority, &source, "fenced");
     python(&authority, &source, "claim_fenced");
+    python(&authority, &source, "health_fenced");
+    // The original purpose-specific authorities can still resolve the old
+    // requests in a new Python process while all new admissions stay fenced.
+    python(&authority, &source, "reconcile_health");
+
+    let mut writer = WriterSession::open_gateway(&destination, LIMIT).unwrap();
+    let credential = SyntheticCredential("21".repeat(12).parse().unwrap());
+    let caller = authorize_core(&credential, "synthetic", CoreAccess::Execute, 100).unwrap();
+    for prior in health() {
+        assert_eq!(
+            writer.python_health_owner(prior.request_id).unwrap(),
+            Some(prior.clone())
+        );
+        assert!(!writer.claim_python_health(&prior).unwrap());
+        assert_eq!(
+            writer.assign_gateway_backend(
+                &args(prior.request_id, "gway-880005"),
+                caller,
+                ExecutionBackend::Python
+            ),
+            Err(LedgerError::BindingMismatch)
+        );
+    }
+    let mut future = health()[0].clone();
+    future.request_id = FUTURE_ID.parse().unwrap();
+    assert_eq!(
+        writer.assign_gateway_backend(
+            &args(future.request_id, future.node.as_str()),
+            caller,
+            ExecutionBackend::Rust
+        ),
+        Err(LedgerError::BindingMismatch)
+    );
+    assert!(writer.claim_python_health(&future).unwrap());
+    drop(writer);
+    let mut writer = WriterSession::open_gateway(&destination, LIMIT).unwrap();
+    assert!(!writer.claim_python_health(&future).unwrap());
 }
 
 #[test]
@@ -90,7 +180,14 @@ fn omitted_or_disagreeing_history_does_not_create_a_destination() {
     assert_eq!(reader.owners().len(), 5);
     let destination = scratch.ledger();
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &proposed),
+        reader.create_gateway(&destination, LIMIT, &proposed, &health()),
+        Err(LedgerError::BindingMismatch)
+    ));
+    assert!(!destination.exists());
+
+    let complete = (1..=5).map(owner).collect::<Vec<_>>();
+    assert!(matches!(
+        reader.create_gateway(&destination, LIMIT, &complete, &health()[..1]),
         Err(LedgerError::BindingMismatch)
     ));
     assert!(!destination.exists());
@@ -98,18 +195,18 @@ fn omitted_or_disagreeing_history_does_not_create_a_destination() {
     let mut wrong = (1..=5).map(owner).collect::<Vec<_>>();
     wrong[1].principal = owner(3).principal;
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &wrong),
+        reader.create_gateway(&destination, LIMIT, &wrong, &health()),
         Err(LedgerError::BindingMismatch)
     ));
     wrong[1] = owner(2);
     wrong[1].node = owner(3).node;
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &wrong),
+        reader.create_gateway(&destination, LIMIT, &wrong, &health()),
         Err(LedgerError::BindingMismatch)
     ));
     wrong[1] = owner(1);
     assert!(matches!(
-        reader.create_gateway(&destination, LIMIT, &wrong),
+        reader.create_gateway(&destination, LIMIT, &wrong, &health()),
         Err(LedgerError::BindingMismatch)
     ));
     assert!(!destination.exists());
@@ -139,4 +236,25 @@ fn python_history_refuses_missing_fence_or_a_concurrent_writer() {
     ));
     assignment.execute_batch("ROLLBACK").unwrap();
     assert!(FrozenPythonHistory::open(&source, FENCE, LIMIT).is_ok());
+}
+
+#[test]
+fn rejects_baseline_health_fence_gap_and_cross_namespace_collision() {
+    let Some(authority) = authority() else { return };
+    let scratch = Scratch::new();
+    let baseline = scratch.0.join("baseline.sqlite3");
+    python(&authority, &baseline, "baseline");
+    python(&authority, &baseline, "freeze");
+    assert!(matches!(
+        FrozenPythonHistory::open(&baseline, FENCE, LIMIT),
+        Err(LedgerError::InvalidSchema)
+    ));
+
+    let conflicting = scratch.0.join("conflict.sqlite3");
+    python(&authority, &conflicting, "collision");
+    python(&authority, &conflicting, "freeze");
+    assert!(matches!(
+        FrozenPythonHistory::open(&conflicting, FENCE, LIMIT),
+        Err(LedgerError::BindingMismatch)
+    ));
 }
