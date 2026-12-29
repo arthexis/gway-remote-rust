@@ -231,3 +231,101 @@ fn recovery_view_supports_an_indexed_seek_past_the_cursor() {
         "{plan:?}"
     );
 }
+
+#[test]
+fn replace_cannot_target_a_physical_row_identifier_with_recursion_disabled() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let first = fixture_binding(1, ORDINARY);
+    let second = fixture_binding(2, ORDINARY);
+    let original_first = reserve(&mut ledger, &first);
+    let original_second = reserve(&mut ledger, &second);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let result = db.execute(
+        "REPLACE INTO request_events(rowid,request_id,event_no,state,worker_evidence,cancel_requested,observed_at,origin)
+         SELECT rowid,?1,2,'dispatching','none',0,110,'dispatch' FROM request_events WHERE request_id=?2",
+        [id(&second).to_string(), id(&first).to_string()],
+    );
+    assert!(
+        result.is_err(),
+        "a replacement via physical rowid succeeded"
+    );
+    assert_eq!(ledger.get(id(&first)).unwrap(), Some(original_first));
+    assert_eq!(ledger.get(id(&second)).unwrap(), Some(original_second));
+    let rowid_tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type='table'
+         AND name NOT LIKE 'sqlite_%' AND (wr=0 OR strict=0)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rowid_tables, 0);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn opening_rejects_fabricated_initial_event_even_with_exact_ddl_restored() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    reserve(&mut ledger, &fixture_binding(1, ORDINARY));
+    drop(ledger);
+    let db = Connection::open(&path).unwrap();
+    corrupt_fixture(
+        &db,
+        "request_events_no_update",
+        "UPDATE request_events SET state='dispatched' WHERE event_no=1",
+    );
+    drop(db);
+
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        Ledger::open_existing(&path).err(),
+        Some(LedgerError::InvalidSchema)
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn opening_rejects_out_of_order_events_and_contradictory_terminal_states() {
+    for (trigger, sql) in [
+        (
+            "request_events_no_update",
+            "UPDATE request_events SET observed_at=125 WHERE event_no=3",
+        ),
+        (
+            "events_append",
+            "INSERT INTO request_events SELECT request_id,4,'failed','terminal_status',0,160,'worker' FROM requests",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let mut ledger = Ledger::create_new(&path).unwrap();
+        let binding = fixture_binding(1, ORDINARY);
+        let rid = id(&binding);
+        reserve(&mut ledger, &binding);
+        let _proof = claim(&mut ledger, &binding, 130);
+        ledger
+            .reconcile_worker(&ordinary_peer(), rid, &cancel(rid, "cancelled"), 150)
+            .unwrap();
+        drop(ledger);
+        // Ensure each otherwise-identical store is accepted before corrupting its history.
+        drop(Ledger::open_existing(&path).unwrap());
+
+        let db = Connection::open(&path).unwrap();
+        corrupt_fixture(&db, trigger, sql);
+        drop(db);
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            Ledger::open_existing(&path).err(),
+            Some(LedgerError::InvalidSchema),
+            "{sql}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}

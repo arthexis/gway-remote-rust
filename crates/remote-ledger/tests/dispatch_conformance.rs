@@ -556,7 +556,9 @@ fn opening_requires_requests_with_a_primary_key_even_with_valid_markers_and_iden
         db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE requests;")
             .unwrap();
         if leave_nonunique_table {
-            let nonunique = ddl.replacen("request_id TEXT PRIMARY KEY", "request_id TEXT", 1);
+            let nonunique = ddl
+                .replacen("request_id TEXT PRIMARY KEY", "request_id TEXT", 1)
+                .replacen("STRICT, WITHOUT ROWID", "STRICT", 1);
             assert_ne!(nonunique, ddl);
             db.execute_batch(&nonunique).unwrap();
         }
