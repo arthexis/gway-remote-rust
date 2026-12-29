@@ -356,3 +356,57 @@ fn rejects_invalid_dates_and_keeps_plaintext_out_of_debug_and_errors() {
     .unwrap_err();
     assert!(!format!("{error} {error:?}").contains("synthetic-secret-marker"));
 }
+
+#[test]
+fn nonzero_fraction_beyond_nanoseconds_is_rejected_before_truncation() {
+    for input in [
+        LegacyRequestRow {
+            expires_at: "1970-01-01T00:00:00.1234560001Z",
+            ..row()
+        },
+        LegacyRequestRow {
+            created_at: "1969-12-31T23:59:59.999999000001Z",
+            ..row()
+        },
+        LegacyRequestRow {
+            updated_at: "1969-12-31T20:00:00.00000100001-04:00",
+            ..row()
+        },
+    ] {
+        assert_eq!(
+            project_legacy_request(input),
+            Err(LegacyProjectionError::InvalidTimestamp)
+        );
+    }
+}
+
+#[test]
+fn trailing_fractional_zeros_preserve_negative_utc_micros_and_adjacent_deadlines() {
+    let original = project_legacy_request(LegacyRequestRow {
+        created_at: "1969-12-31T23:59:59.999996Z",
+        updated_at: "1969-12-31T23:59:59.999997Z",
+        expires_at: "1969-12-31T23:59:59.999998Z",
+        ..row()
+    })
+    .unwrap();
+    let with_offsets = |expires_at| {
+        project_legacy_request(LegacyRequestRow {
+            created_at: "1970-01-01T05:29:59.999996000000+05:30",
+            updated_at: "1969-12-31T19:59:59.999997000000-04:00",
+            expires_at,
+            ..row()
+        })
+        .unwrap()
+    };
+    let same = with_offsets("1970-01-01T05:29:59.999998000000+05:30");
+    let later = with_offsets("1970-01-01T05:29:59.999999000000+05:30");
+
+    assert_eq!(same, original);
+    assert_eq!(
+        (same.created_at(), same.updated_at(), same.expires_at()),
+        (-4, -3, -2)
+    );
+    assert_eq!(later.binding(), same.binding());
+    assert_eq!(later.expires_at(), -1);
+    assert_eq!(later.expires_at() - same.expires_at(), 1);
+}
