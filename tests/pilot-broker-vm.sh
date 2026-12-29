@@ -108,8 +108,10 @@ if [ -n "$rust_client_test" ]; then
     test -z "$(ip -n "$client_ns" route show default)"
     test -z "$(ip -n "$server_ns" route show default)"
     ip -n "$client_ns" route get "$listen_address" | grep -F "dev $veth_client"
-    client_network=(ip netns exec "$client_ns")
-    server_network=(ip netns exec "$server_ns")
+    # Enter only the network namespace. ip netns exec also remounts /sys,
+    # hiding the broker's host cgroup mount from the lifecycle assertions.
+    client_network=(nsenter --net="/run/netns/$client_ns" --)
+    server_network=(nsenter --net="/run/netns/$server_ns" --)
 fi
 port=$("${server_network[@]}" python3 - "$listen_address" <<'PY'
 import socket
