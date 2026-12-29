@@ -403,10 +403,11 @@ if real_seconds:
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
             assert db.execute("PRAGMA user_version").fetchone()[0] == 13
             event = db.execute(
-                "SELECT state,expires_at-created_at,updated_at-created_at,"
-                "exit_code,signal,stop_request,oom_kills,task_limit_hits "
-                "FROM request_current JOIN linux_process_evidence USING(request_id) "
-                "JOIN linux_resource_evidence USING(request_id,event_no) WHERE request_id=?",
+                "SELECT c.state,c.expires_at-c.created_at,c.updated_at-c.created_at,"
+                "e.exit_code,e.signal,e.stop_request,r.oom_kills,r.task_limit_hits "
+                "FROM request_current c JOIN linux_resource_evidence r ON r.request_id=c.request_id "
+                "JOIN linux_process_evidence e "
+                "ON e.request_id=r.request_id AND e.event_no=r.event_no WHERE c.request_id=?",
                 (identifier,),
             ).fetchone()
         assert event is not None
