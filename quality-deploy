@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
 """The reviewed, 004-only quality deployment of the separate Rust pilot."""
+import base64
+import ctypes
 import fcntl
 import hashlib
 import io
@@ -109,6 +111,18 @@ def sync_dir(path):
         os.close(fd)
 
 
+def rename_no_replace(source, destination):
+    # Both names are in the same protected directory. Publish in one operation
+    # so even SIGKILL cannot leave a second hard link to a trusted file.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    if rename(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(destination), rename_noreplace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def atomic_file(path, data, mode, *, replace=False):
     trusted(path.parent, directory=True)
     fd, name = tempfile.mkstemp(prefix=".quality-", dir=path.parent)
@@ -121,7 +135,7 @@ def atomic_file(path, data, mode, *, replace=False):
         if replace:
             os.replace(name, path)
         else:
-            os.link(name, path)  # fail atomically on existing files or aliases
+            rename_no_replace(name, path)
         sync_dir(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -191,6 +205,17 @@ def ssh_config(template):
             .replace(b"@PILOT_LISTEN_ADDRESS@", addresses[0].encode()), "unexpected SSH policy")
     command("/usr/sbin/sshd", "-t", "-f", str(CONFIG / "sshd_config"))
     return addresses[0], int(ports[0])
+
+
+def listener_host_key(address):
+    key_path = CONFIG / "ssh_host_ed25519_key"
+    trusted(key_path)
+    key_type, public_key = command("/usr/bin/ssh-keygen", "-y", "-f", str(key_path)).split()[:2]
+    broker = json.loads(checked_read(CONFIG / "broker.json", 4096))
+    require(key_type == "ssh-ed25519" and broker.get("address") == address
+            and digest(base64.b64decode(public_key, validate=True)) == broker.get("host_key_sha256"),
+            "pilot listener does not match the enrolled host key")
+    return public_key
 
 
 def listener_ready(endpoint):
@@ -295,8 +320,12 @@ def activate(journal):
                 raise PreconditionError("pilot SSH listener unavailable")
             time.sleep(0.1)
         units = {unit: unit_state(unit) for unit in (BROKER, LISTENER)}
+        host_key = listener_host_key(listener[0])
+        require(units == {unit: unit_state(unit) for unit in (BROKER, LISTENER)},
+                "pilot service invocation changed")
         atomic_json(EVIDENCE, {"revision": plan["revision"], "files": hashes, "units": units,
-                               "listener": {"address": listener[0], "port": listener[1]}}, 0o644)
+                               "listener": {"address": listener[0], "port": listener[1],
+                                            "host_key": host_key}}, 0o644)
     except (OSError, ValueError, subprocess.SubprocessError):
         rollback(journal)
         raise

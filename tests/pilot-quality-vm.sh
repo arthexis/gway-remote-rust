@@ -89,6 +89,35 @@ test ! -e "$control/transaction.json"
 test ! -e "/usr/libexec/$app"
 test ! -e "/etc/systemd/system/$app.service"
 install -m 0600 "$scratch/good-config" "$config/broker.json"
+
+# Kill the installer immediately after publishing the binary, before the
+# directory barrier or temporary-name cleanup can run.
+set +e
+unshare --uts bash -eu -c 'hostname gway-004; exec /usr/bin/python3 - "$1"' pilot "$installer" <<'PYTHON'
+import os, runpy, signal, sys
+from pathlib import Path
+
+namespace = runpy.run_path(sys.argv[1])
+main = namespace["main"]
+sync_dir = main.__globals__["sync_dir"]
+binary = Path("/usr/libexec/gway-remote-rust-pilot")
+
+def interrupt(path):
+    if path == binary.parent and binary.exists():
+        os.kill(os.getpid(), signal.SIGKILL)
+    sync_dir(path)
+
+main.__globals__["sync_dir"] = interrupt
+main(["--activate"])
+PYTHON
+interrupted=$?
+set -e
+test "$interrupted" -eq 137
+test -f "$control/transaction.json"
+test "$(stat -c %h "/usr/libexec/$app")" = 1
+invoke --rollback
+test ! -e "$control/transaction.json"
+test ! -e "/usr/libexec/$app"
 invoke --activate
 
 python3 - "$scratch" "$ssh_user" "$listener_ip" "$port" <<'PY'
