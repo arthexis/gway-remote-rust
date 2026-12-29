@@ -426,7 +426,7 @@ the ledger preserves both expiry and the internal code. A duplicate submit
 returns the prior acceptance without another start. The receiver regression
 exercises ordinary, runtime-only v2 and runtime-and-memory v3 requests.
 
-## Direct child evidence (PR #31 preview)
+## Direct child evidence (integrated in #31)
 
 A future runtime can persist the observed exit code or signal separately
 from the local stop request. Reattachment observes a live task. Durable
@@ -455,3 +455,16 @@ The schema advances from the unshipped schema 9. Existing schema 9 files
 require explicit migration before reopening. The Linux adapter is intended
 for controlled direct children. Forced-command wiring, descendant
 containment and output retention remain future integration work.
+
+### Open review findings in PR #32
+
+The Linux evidence insert trigger accepts REPLACE against existing rows
+when recursive triggers are off. A synthetic store with foreign keys on
+accepted replacement of identity_json by an invalid record while keeping
+the event link. Guard the primary key and the identity/exit uniqueness
+constraints before any replacement can remove a row.
+
+Native recovery can return an available terminal receipt with a prior exit
+code after the ledger reaches TerminalExpired. Derive receipt availability
+from committed worker evidence and preserve the internal native wait facts.
+The current empty output does not change the expiry contract.

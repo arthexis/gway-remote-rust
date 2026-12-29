@@ -158,9 +158,16 @@ runtime counted three starts across separate receiver processes. This
 exercises persistent deduplication. Process restart, signalling and retention
 need a runtime with verifiable process identity.
 
-## Linux supervisor prerequisites (PR #31 preview)
+## Linux supervisor prerequisites (integrated in #31)
 
 Use compatible pidfd and eventfd support, trusted procfs in the current
 PID namespace and exclusive responsibility for reaping the child. Before
 activation, add process-group or cgroup containment, bounded private
 output retention and service recovery for the existing durable claim.
+
+## Schema 10 preview (PR #32)
+
+The writer rejects schema 9 and preserves its contents. Moving an existing
+store to schema 10 requires an explicit migration. A version marker change
+alone cannot create the required schema or restore evidence. Production
+migration and rollback validation remain pending.

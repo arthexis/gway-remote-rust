@@ -170,7 +170,7 @@ installation supplies the writer lease and the stable principal namespace
 for the authenticated peer. The runtime owns actual process identity,
 signalling and output retention.
 
-## Linux direct child supervision (PR #31 preview)
+## Linux direct child supervision (integrated in #31)
 
 `remote-runtime` pairs the request ID with the observed PID, boot ID,
 start ticks and PID namespace identity. When restoring a trusted record,
@@ -194,3 +194,11 @@ The process owner must retain exclusive wait responsibility and use procfs
 for its PID namespace. A cancellation or deadline can initiate a stop.
 Final wait and cleanup still depend on the kernel completing child exit.
 If child exit is ready when a stop is observed, return the recorded exit.
+
+## Native Linux writer bridge (PR #32 preview)
+
+After a durable claim, launch the prepared child and commit its verified
+identity with the dispatch event. Wait outside the writer borrow and commit
+the actual wait facts with the terminal event before returning a receipt.
+A crash between spawn and identity commit can leave uncertainty. The claim
+still bars a repeat start. The bridge awaits forced-command integration.

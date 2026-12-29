@@ -147,3 +147,145 @@ fn stop_reason_is_durable_and_independent_of_signal_and_code() {
         assert_eq!(exit.stop_requested, Some(stop));
     }
 }
+
+#[test]
+fn wrong_store_and_expired_claim_do_not_start_a_process() {
+    let first = Scratch::new();
+    let second = Scratch::new();
+    let limit = 16.try_into().unwrap();
+    let mut a = WriterSession::create_new(&first.ledger(), limit).unwrap();
+    let mut b = WriterSession::create_new(&second.ledger(), limit).unwrap();
+    let marker = first.ledger().with_extension("invoked");
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", r#": > "$1""#, "fixture"]).arg(&marker);
+    let binding = fixture_binding(1, ORDINARY);
+    let ClaimOutcome::Claimed(claim) = a.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    assert!(matches!(
+        b.launch_linux(claim, &mut command, 101),
+        Err(remote_ledger::LinuxRuntimeError::Ledger(
+            LedgerError::WrongLedger
+        ))
+    ));
+    let ClaimOutcome::Claimed(claim) = b.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim in second store");
+    };
+    assert!(matches!(
+        b.launch_linux(claim, &mut command, 200),
+        Err(remote_ledger::LinuxRuntimeError::Ledger(
+            LedgerError::InvalidTransition
+        ))
+    ));
+    assert!(!marker.exists());
+    for writer in [&mut a, &mut b] {
+        assert!(matches!(
+            writer.recover_linux(id(&binding), 201).unwrap(),
+            LinuxRecovery::Uncertain
+        ));
+        assert!(matches!(
+            writer.reserve_and_claim(&binding, 202, 300).unwrap(),
+            ClaimOutcome::Prior(_)
+        ));
+    }
+}
+
+#[test]
+fn native_evidence_links_dispatch_and_exit_and_stays_out_of_views() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let request = id(&binding);
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    let execution = writer
+        .launch_linux(claim, &mut Command::new("/bin/true"), 101)
+        .unwrap();
+    execution
+        .wait(
+            Instant::now() + Duration::from_secs(5),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap()
+        .persist(&mut writer, 102)
+        .unwrap();
+    drop(writer);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;")
+        .unwrap();
+    let mut query = connection
+        .prepare(
+            "SELECT origin, state, identity_json IS NOT NULL, exit_code
+         FROM linux_process_evidence JOIN request_events USING(request_id,event_no)
+         WHERE request_id=?1 ORDER BY event_no",
+        )
+        .unwrap();
+    let facts = query
+        .query_map([request.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<i32>>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        facts,
+        vec![
+            ("dispatch".into(), "dispatched".into(), true, None),
+            ("worker".into(), "succeeded".into(), false, Some(0))
+        ]
+    );
+    for sql in [
+        "UPDATE linux_process_evidence SET exit_code=8 WHERE identity_json IS NULL",
+        "DELETE FROM linux_process_evidence",
+    ] {
+        assert!(connection.execute(sql, []).is_err(), "{sql}");
+    }
+    for view in ["request_current", "request_history"] {
+        assert!(
+            connection
+                .prepare(&format!(
+                    "SELECT identity_json,signal,stop_request FROM {view}"
+                ))
+                .is_err()
+        );
+    }
+    let problems: u32 = connection
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(problems, 0);
+}
+
+#[test]
+fn legacy_schema_requires_explicit_migration_and_open_keeps_bytes() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    writer.reserve_and_claim(&binding, 100, 200).unwrap();
+    drop(writer);
+
+    // Schema 10 adds one table and its own indexes and triggers. Dropping
+    // that table and restoring the marker gives the previous physical shape.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE linux_process_evidence; PRAGMA user_version=9;")
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        WriterSession::open_existing(&path, limit),
+        Err(LedgerError::InvalidSchema)
+    ));
+    assert!(std::fs::read(&path).unwrap() == before);
+}
