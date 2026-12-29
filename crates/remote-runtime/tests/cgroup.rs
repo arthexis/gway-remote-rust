@@ -212,15 +212,12 @@ fn delegated_tree_profiles_verify_memory_and_task_ceilings_before_release() {
             fs::read_to_string(group.join("pids.max")).unwrap().trim(),
             "32"
         );
+        let identity = serde_json::to_value(staged.identity()).unwrap();
+        let comm = format!("/proc/{}/comm", identity["pid"].as_u64().unwrap());
         let worker = staged.release(now_micros() + 5_000_000).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while fs::read_to_string(group.join("cgroup.procs"))
-            .unwrap()
-            .lines()
-            .count()
-            != 1
-        {
-            assert!(Instant::now() < deadline);
+        while fs::read_to_string(&comm).unwrap().trim() != "sleep" {
+            assert!(Instant::now() < deadline, "payload did not start");
             thread::sleep(Duration::from_millis(5));
         }
         // The shortened lab deadline exercises the real stop path without

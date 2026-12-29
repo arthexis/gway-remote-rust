@@ -238,8 +238,12 @@ def all_output():
         next_cursor = page["cursor"]
         if next_cursor is None:
             return "".join(stdout), "".join(stderr)
-        assert next_cursor > cursor
-        cursor = next_cursor
+        # Node receipts serialize the offset as text. Result requests
+        # carry the same internal offset as an unsigned JSON number.
+        assert isinstance(next_cursor, str) and next_cursor.isascii() and next_cursor.isdecimal()
+        offset = int(next_cursor)
+        assert str(offset) == next_cursor and offset > cursor
+        cursor = offset
         page = call("result", captured, cursor=cursor)
     raise AssertionError("cursor did not terminate")
 
