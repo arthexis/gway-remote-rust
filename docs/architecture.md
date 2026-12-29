@@ -55,3 +55,29 @@ Preserve public MCP/HTTP and existing internal wire protocol first. Legacy
 wire profiles 2/3 are not protocol-v2 negotiation. Use authenticated capability
 negotiation before sending a different envelope, never fallback after a
 mutation may have been accepted.
+
+## Native budget policy v1 (PR #20 preview)
+
+The native request resolves to one of two profiles. An omitted native choice
+selects Standard (60 s, 128 MiB, one slot). Explicit Extended selects 300 s,
+512 MiB and two slots. Auto requires both positive minima, at most 900 s and
+1024 MiB. Raise each dimension independently to the Standard floor. Keep
+Standard at the floor and select Extended above either floor. Extended costs
+two slots through 300 s and 512 MiB, three if either threshold is exceeded.
+Native receipt compatibility requires an exact match to the resolved budget.
+
+| Native selection | Eligible legacy contracts in preference order |
+| --- | --- |
+| Standard | Ordinary only |
+| Extended | standard v2, standard v3, extended v2, extended v3, filtered by both dimensions |
+
+Legacy standard runs for up to 300 s and extended for up to 900 s. Both v2
+profiles provide 128 MiB. Their v3 budgets are 512 and 1024 MiB respectively.
+For example, Auto at 240 s and 256 MiB resolves exactly to those values with
+two native slots. The first compatible legacy candidate is standard v3 with
+300 s and 512 MiB. Legacy profile names retain their deployed meaning.
+
+Only the pure policy is in preview. Future negotiation must authenticate the
+peer and check capacity and authority before binding any candidate. Persist
+the actual choice before dispatch. Never retry a larger candidate after an
+uncertain send. See [future persistence](data-model.md#native-budget-persistence-future).

@@ -1,9 +1,9 @@
-# GWay Remote Rust — corte de diseño posterior a #18
+# GWay Remote Rust — corte de diseño posterior a #19
 
-Base integrada en main: `308795180640d854342c26095a71e069c2a824cb`.
-[PR #18](https://github.com/arthexis/gway-remote-rust/pull/18) y
-[CI del commit integrado 52427437457](https://github.com/arthexis/gway-remote-rust/actions/runs/52427437457):
-4/4 en verde y 140 pruebas. Baseline Python:
+Base integrada en main: `aae22a7141f60e32ae4f06de6f727da564836c54`.
+[PR #19](https://github.com/arthexis/gway-remote-rust/pull/19) y
+[CI del commit integrado 52430697038](https://github.com/arthexis/gway-remote-rust/actions/runs/52430697038):
+4/4 en verde y 151 pruebas. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -13,7 +13,7 @@ Base integrada en main: `308795180640d854342c26095a71e069c2a824cb`.
   verificar el peer real. Un tipo `AuthenticatedNodeCall` no sustituye ese paso.
 - R3a–R3c.2a más #16–#18 consolidan reserva, claim de despacho único,
   reconciliación, recuperación por cursor y proyección histórica pura. El
-  esquema 8 está integrado y sin despliegue. Conserva el payload completo
+  esquema 9 está integrado y sin despliegue. Conserva el payload completo
   privado y su digest SHA-256. El acceso explícito comprueba identidad actual
   y digest. Consultas ordinarias y vistas públicas del modelo excluyen el texto.
 - `node_exec.become` es opcional y estrictamente booleano, con valor por defecto
@@ -31,10 +31,8 @@ Base integrada en main: `308795180640d854342c26095a71e069c2a824cb`.
   borra por expiración. La intención elevada sólo puede quedar reservada o
   vencida antes del despacho, con controles en SQL, apertura y lectura.
 
-## Preview y límites de la evidencia
+## Contexto integrado en #19 y límites de la evidencia
 
-[PR #19](https://github.com/arthexis/gway-remote-rust/pull/19) revisa el esquema
-9 desde el commit de implementación `5195b0ba6043da055ca371761f0b7c21f06d876c`.
 `node_exec` acepta `cwd` y `envs` como datos privados tipados. Sólo un
 contexto no vacío añade un sufijo JSON versionado al digest; omitir ambos
 campos o enviar sólo `envs={}` conserva la identidad histórica. La ruta
@@ -49,8 +47,6 @@ admite ambos separadores internos. El runtime deberá comprobar que el estilo
 coincida con el sistema operativo destino y verificar el directorio antes
 del lanzamiento. La ruta legacy y el claim actual rechazan un contexto no vacío.
 SQL, apertura y lectura limitan esos IDs a reserva o vencimiento sin despacho.
-Consultar [los checks de la PR](https://github.com/arthexis/gway-remote-rust/pull/19/checks)
-para el head exacto de revisión.
 
 El ledger permite pruebas sintéticas de lifecycle y el proyector histórico
 conserva sólo evidencia aportada por su entrada validada. Falta el adaptador
@@ -60,16 +56,18 @@ solicitud de cancelación. CI y los diagramas de diseño no certifican las
 combinaciones desplegadas. No se ha habilitado despacho elevado, receptor
 Rust, SSH real ni corte de producción en este punto.
 
+## Política nativa v1 en revisión
+
+La [PR #20](https://github.com/arthexis/gway-remote-rust/pull/20) incorpora
+una función pura en `remote-protocol`. El esquema 9, los argumentos legacy
+y el despacho conservan su contrato. La [arquitectura](architecture.md)
+detalla la selección y el [modelo](data-model.md) la persistencia futura.
+
 ## Decisiones de diseño pendientes de implementación
 
-- **Versioned budget policy (R5/R6/R7)**. The proposed future default is
-  `standard`: 60 s, 128 MiB and one slot. There is no separate `basic` profile
-  in this decision. Future `extended` absorbs today's expanded profiles and
-  negotiates up to 900 s and 1 GiB, reserving only the agreed resources.
-  `auto` remains a selector. Translate by wire version and negotiated values;
-  legacy `standard` continues to mean 300 s, with 512 MiB in v3 or 128 MiB in
-  v2. Never reinterpret the historical label or a stored digest. This
-  vocabulary and negotiation are future design.
+- **Negociación de presupuesto**. Verificar versión, oferta autenticada,
+  capacidad y autoridad antes de elegir el contrato efectivo. Vincular
+  esa elección a la identidad antes del despacho y cotejar el recibo.
 - **Operaciones de archivo en evaluación**. Priorizar un contrato tipado
   de `node_file` para lectura por rango de líneas, límite de bytes y digest,
   reutilizando los contratos existentes de lectura, subida y descarga.
@@ -96,7 +94,7 @@ Rust, SSH real ni corte de producción en este punto.
   salida. Deadline y cancelación se procesan por eventos. Solicitar cancelar
   y observar el desenlace son eventos distintos; el reloj del gateway
   no certifica muerte ni ejecución. Recuperar sin reenviar órdenes dudosas.
-- **Resultado y motivo (R6/R7)**. A partir del código legado opcional en preview,
+- **Resultado y motivo (R6/R7)**. A partir del código legado opcional integrado,
   separar el resultado nativo, exit code observado
   o señal (o evidencia desconocida), y motivo tipado de deadline,
   cancelación, OOM u otro fallo. Correlacionar OOM con evidencia del OS y

@@ -254,7 +254,7 @@ lookup enforce this invariant. A reservation can expire at its deadline
 without a claim or worker code. R4/R6 peer and runtime evidence is required
 before the ledger can record an elevated dispatch.
 
-## Private execution context (schema 9 preview, PR #19)
+## Private execution context (schema 9 integrated, PR #19)
 
 `cwd` is an optional absolute working directory. `envs` is an optional
 map of portable names and exact UTF-8 values. The decoder rejects invalid
