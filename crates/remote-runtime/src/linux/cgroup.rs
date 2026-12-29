@@ -8,6 +8,7 @@ use rustix::{
 };
 use std::{
     io::{Seek, SeekFrom, Write},
+    os::fd::AsRawFd,
     path::{Component, Path},
     process::{ChildStderr, ChildStdin, ChildStdout, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -143,20 +144,38 @@ impl CgroupRoot {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let mut directory = openat(&self.directory, ".", DIRECTORY, Mode::empty())?;
+        let origin = mount_id(&directory)?;
         loop {
+            // cgroup.type is a kernel-provided non-root file, independent
+            // of controller delegation. A mount boundary alone does not
+            // identify the cgroup hierarchy root.
+            let is_nonroot = match protected_control(&directory, "cgroup.type") {
+                Ok(_) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            if is_nonroot {
+                check_headroom(&directory, "memory.max", "memory.current", bytes)?;
+                check_headroom(&directory, "pids.max", "pids.current", 32)?;
+            }
+
             let parent = openat(&directory, "..", DIRECTORY, Mode::empty())?;
             let child_stat = fstat(&directory)?;
             let parent_stat = fstat(&parent)?;
-            if fstatfs(&parent)?.f_type as u64 != CGROUP2_MAGIC
+            let boundary = fstatfs(&parent)?.f_type as u64 != CGROUP2_MAGIC
+                || mount_id(&parent)? != origin
                 || (child_stat.st_dev, child_stat.st_ino)
-                    == (parent_stat.st_dev, parent_stat.st_ino)
-            {
-                // The cgroup v2 mount root has no configurable limits.
+                    == (parent_stat.st_dev, parent_stat.st_ino);
+            if boundary && !is_nonroot {
+                protected_control(&directory, "cgroup.controllers")?;
                 return Ok(());
             }
+            if boundary || !is_nonroot {
+                // Do not follow a bind mount's parent into a sibling
+                // hierarchy and mistake it for the true ancestor chain.
+                return Err(io::ErrorKind::Unsupported.into());
+            }
             protected(&parent)?;
-            check_headroom(&directory, "memory.max", "memory.current", bytes)?;
-            check_headroom(&directory, "pids.max", "pids.current", 32)?;
             directory = parent;
         }
     }
@@ -301,22 +320,35 @@ impl CgroupRoot {
     }
 }
 
+fn mount_id(fd: &OwnedFd) -> io::Result<u64> {
+    let info = read_small(std::fs::File::open(format!(
+        "/proc/self/fdinfo/{}",
+        fd.as_raw_fd()
+    ))?)?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .and_then(|id| id.trim().parse().ok())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+fn protected_control(directory: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    let fd = openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    protected(&fd)?;
+    Ok(fd)
+}
+
 fn check_headroom(
     directory: &OwnedFd,
     ceiling: &str,
     current: &str,
     needed: u64,
 ) -> io::Result<()> {
-    let read = |name| -> io::Result<String> {
-        let fd = openat(
-            directory,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        protected(&fd)?;
-        read_small(std::fs::File::from(fd))
-    };
+    let read = |name| read_small(std::fs::File::from(protected_control(directory, name)?));
     let ceiling = read(ceiling)?;
     if ceiling.trim() == "max" {
         return Ok(());

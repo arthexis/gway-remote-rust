@@ -501,7 +501,7 @@ fn slot_keeps_unknown_identity_and_releases_stale_pid_without_signalling() {
             .record_dispatch(claim, DispatchEvidence::Confirmed, 101)
             .unwrap();
         drop(writer);
-        let writer = reopen(&path, limit);
+        let mut writer = reopen(&path, limit);
         assert!(
             writer.linux_slot_occupied().unwrap(),
             "claim without identity"
@@ -524,6 +524,10 @@ fn slot_keeps_unknown_identity_and_releases_stale_pid_without_signalling() {
             writer.linux_slot_occupied().unwrap(),
             mismatch == "namespace_inode"
         );
+        assert!(matches!(
+            writer.recover_linux(request, 201).unwrap(),
+            LinuxRecovery::Uncertain
+        ));
         assert!(other.identity().reattach(request).unwrap().is_some());
     }
 }
