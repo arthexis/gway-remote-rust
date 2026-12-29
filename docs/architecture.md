@@ -255,10 +255,19 @@ An empty recovered group supplies no wait status and cannot authorize
 relaunch. The installation must keep group names exclusive and retain
 their directories until durable evidence has been reconciled.
 
-The direct-child canary remains a separate laboratory path. Wiring this
-backend into the receiver requires protected installation configuration
-for the broker, workload account and subtree. Output retention and
-profile enforcement are separate. The Linux x86_64 CI job also runs the kernel fixtures on its disposable
-VM. To run the kernel tree and ledger fixtures locally, set
-`GWAY_TEST_CGROUP_ROOT` set to a dedicated, disposable root-controlled
-cgroup v2 subtree. A configured but unusable fixture fails the tests.
+The durable Linux receiver can be constructed with the protected cgroup
+root and a configured non-root workload account. It uses the original
+claim and binds its effective execution deadline before spawning. A
+cancellation request is durable before the local event signal. After
+restart it can revalidate and supervise the group until cancellation or
+the persisted deadline, with no new leader exit status. An unresolved
+group identity keeps admission closed. A verified empty group releases
+the single slot, while its original claim stays consumed.
+
+The Linux x86_64 CI job runs the runtime, ledger and receiver cgroup
+fixtures on its disposable VM. To run these locally, set
+`GWAY_TEST_CGROUP_ROOT` to a dedicated disposable root-controlled cgroup
+v2 subtree. A configured but unusable fixture fails the tests. The
+unprivileged forced-command process still needs a protected local
+handoff to an installed broker. Output retention and profile enforcement
+remain separate. See the [004 pilot plan](pilot-004.md).

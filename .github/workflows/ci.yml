@@ -66,6 +66,7 @@ jobs:
           }
           runtime_test=$(test_binary remote-runtime cgroup)
           ledger_test=$(test_binary remote-ledger dispatch_conformance)
+          receiver_test=$(test_binary remote-transport linux_canary)
           root="/sys/fs/cgroup/gway-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           sudo mkdir -m 0700 -- "$root"
           cleanup() {
@@ -73,7 +74,7 @@ jobs:
             sudo find "$root" -depth -type d -exec rmdir -- {} + || true
           }
           trap cleanup EXIT
-          for binary in "$runtime_test" "$ledger_test"; do
+          for binary in "$runtime_test" "$ledger_test" "$receiver_test"; do
             tests=$("$binary" --list delegated_tree | awk '/: test$/ {print $1}')
             test "$(wc -w <<< "$tests")" -eq 2
             for test_name in $tests; do

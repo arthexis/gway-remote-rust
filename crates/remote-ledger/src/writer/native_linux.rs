@@ -61,19 +61,24 @@ impl LinuxRecovery {
     }
 }
 
+/// Recovery and admission for the dedicated single-slot contained receiver.
+pub enum LinuxTreeSlot {
+    Empty,
+    Blocked,
+    Active {
+        id: RequestId,
+        group: CgroupTree,
+        expires_at: i64,
+        cancel_requested: bool,
+    },
+}
+
 impl WriterSession {
     /// Check the dedicated Linux node store before admitting a new child.
     /// A status receipt can expire while a task still occupies the slot.
     /// Missing identity or inability to revalidate it keeps admission closed.
     pub fn linux_slot_occupied(&self) -> Result<bool, LedgerError> {
-        let db = &self.ledger.db;
-        let mut statement = db.prepare(
-            "SELECT c.request_id,p.identity_json FROM request_current c
-             LEFT JOIN linux_process_evidence p ON p.request_id=c.request_id AND p.identity_json IS NOT NULL
-             WHERE (c.state IN ('dispatching','dispatched','uncertain') OR p.identity_json IS NOT NULL)
-               AND NOT EXISTS (SELECT 1 FROM linux_process_evidence e
-                               WHERE e.request_id=c.request_id AND e.identity_json IS NULL)"
-        ).map_err(storage)?;
+        let mut statement = self.linux_slot_candidates()?;
         let mut rows = statement.query([]).map_err(storage)?;
         while let Some(row) = rows.next().map_err(storage)? {
             let id: RequestId = row
@@ -90,6 +95,60 @@ impl WriterSession {
             }
         }
         Ok(false)
+    }
+
+    /// Only a verified empty group releases the slot. An unresolved identity
+    /// still closes admission, even if another known group can be supervised.
+    pub fn linux_tree_slot(&self, root: &CgroupRoot) -> Result<LinuxTreeSlot, LedgerError> {
+        let mut statement = self.linux_slot_candidates()?;
+        let mut rows = statement.query([]).map_err(storage)?;
+        let mut slot = LinuxTreeSlot::Empty;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let id = row
+                .get::<_, String>(0)
+                .map_err(storage)?
+                .parse()
+                .map_err(|_| LedgerError::InvalidSchema)?;
+            let raw = row.get::<_, Option<String>>(1).map_err(storage)?;
+            let tree = raw
+                .as_deref()
+                .map(|raw| decode_identity(raw, id))
+                .transpose()?
+                .and_then(ProcessIdentity::tree);
+            if let Some(group) = tree.and_then(|tree| root.reopen(tree, id).ok()) {
+                match group.populated() {
+                    Ok(false) => continue,
+                    Ok(true) => {
+                        if matches!(slot, LinuxTreeSlot::Active { .. }) {
+                            return Err(LedgerError::InvalidTransition);
+                        }
+                        slot = LinuxTreeSlot::Active {
+                            id,
+                            group,
+                            expires_at: row.get(2).map_err(storage)?,
+                            cancel_requested: row.get(3).map_err(storage)?,
+                        };
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
+            if matches!(slot, LinuxTreeSlot::Empty) {
+                slot = LinuxTreeSlot::Blocked;
+            }
+        }
+        Ok(slot)
+    }
+
+    fn linux_slot_candidates(&self) -> Result<rusqlite::Statement<'_>, LedgerError> {
+        let db = &self.ledger.db;
+        db.prepare(
+            "SELECT c.request_id,p.identity_json,c.expires_at,c.cancel_requested FROM request_current c
+             LEFT JOIN linux_process_evidence p ON p.request_id=c.request_id AND p.identity_json IS NOT NULL
+             WHERE (c.state IN ('dispatching','dispatched','uncertain') OR p.identity_json IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM linux_process_evidence e
+                               WHERE e.request_id=c.request_id AND e.identity_json IS NULL)"
+        ).map_err(storage)
     }
 
     /// Consume the existing node-side claim. Call only with a prepared,

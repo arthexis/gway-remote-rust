@@ -25,7 +25,9 @@ pub use offline::{
 mod schema;
 mod writer;
 #[cfg(target_os = "linux")]
-pub use writer::{CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError};
+pub use writer::{
+    CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot,
+};
 pub use writer::{
     RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterByteBudget, WriterSession,
 };
