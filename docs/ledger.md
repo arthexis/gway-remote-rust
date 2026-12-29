@@ -105,3 +105,40 @@ observation columns to schema 2. This does not install or migrate any actual
 store. A pending cancellation's transport dispatch and restart/writer lifecycle
 remain separate tasks; do not dispatch another command or infer non-delivery
 from the absence of a reply. R3c will address historical import and recovery.
+
+## R3c.1: exclusive serving lifecycle and read-only recovery walk
+
+A serving writer owns a `WriterSession` for the entire dispatch lifetime, in
+a private installation directory containing the ledger. The OS file lock on
+a permanent empty sidecar guards one writer per installation; it is not a
+permission grant, a device reservation, or an expiring lease. A stale file
+after process loss has no authority and does not block reopening when the
+kernel releases its lock. Never remove the lock file to recover. A second
+serving writer fails before opening the ledger. The service must stop all
+dispatch tasks before releasing its writer session. The low-level
+transactional Ledger remains available for isolated offline tooling and
+conformance tests, not a second serving path; deployment must ensure Python
+and Rust do not both own the same external mutation path. A private local
+filesystem with reliable advisory locking and protected parent path is a
+deployment prerequisite; use the explicit Windows ACL acceptance gate.
+
+The writer is configured with a nonzero maximum record count. Admission
+of a new immutable identity checks that budget transactionally; matching
+duplicates, reconciliation and existing claims remain possible at capacity.
+No tombstone is dropped to make room. This is a record budget, not a guarantee
+of available filesystem bytes or journal headroom. A future production
+capacity check covers bytes and free space in addition to this limit. No
+separate authorization is introduced.
+
+Before accepting traffic, the writer can enumerate nonterminal rows in
+stable request-ID order using bounded pages (maximum 256). Each page is
+read-only and internally consistent; the startup walk must be serialized
+with mutations. Unclaimed rows are distinguished from unclaimed expired
+rows, possibly sent rows (Dispatching/Uncertain), and proven delivery
+(Dispatched). No mutation, rerun, inferred worker failure, reissued claim,
+or expiry transition occurs during inspection. Only an authenticated matching
+submission with its exact payload can claim an unexpired Reserved row.
+Claimed rows may only be followed up using correlated worker evidence.
+The normal claim path persists pre-dispatch expiry if needed. The list
+does not include already terminal/rejected rows. No legacy migration,
+physical free-space policy or transport has been activated by this increment.

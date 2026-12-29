@@ -10,7 +10,10 @@ use remote_protocol::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
-use std::{fmt, fs, path::Path, time::Duration};
+use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
+
+mod writer;
+pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
 const SCHEMA_VERSION: i64 = 3;
@@ -25,6 +28,8 @@ pub enum LedgerError {
     BindingMismatch,
     InvalidTransition,
     WrongLedger,
+    WriterBusy,
+    Capacity,
 }
 impl LedgerError {
     pub const fn code(self) -> &'static str {
@@ -37,6 +42,8 @@ impl LedgerError {
             Self::BindingMismatch => "request_binding_mismatch",
             Self::InvalidTransition => "invalid_ledger_transition",
             Self::WrongLedger => "wrong_ledger",
+            Self::WriterBusy => "ledger_writer_busy",
+            Self::Capacity => "ledger_capacity",
         }
     }
 }
@@ -284,9 +291,12 @@ pub enum DispatchEvidence {
     Rejected(StartRejection),
 }
 
+/// Low-level transactional store for isolated tooling/tests. Serving code
+/// must own a WriterSession for the entire dispatch lifetime.
 pub struct Ledger {
     db: Connection,
     identity: RequestId,
+    record_limit: Option<NonZeroU32>,
 }
 impl Ledger {
     /// Create only a fresh file at a trusted installation-owned path.
@@ -355,7 +365,11 @@ impl Ledger {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        Ok(Self { db, identity })
+        Ok(Self {
+            db,
+            identity,
+            record_limit: None,
+        })
     }
 
     /// Opens exactly our schema; never creates or migrates an existing DB.
@@ -366,7 +380,11 @@ impl Ledger {
         // A read transaction ensures the marker, shape and identity come
         // from one snapshot; no schema repair or write on open.
         tx.commit().map_err(storage)?;
-        Ok(Self { db, identity })
+        Ok(Self {
+            db,
+            identity,
+            record_limit: None,
+        })
     }
 
     /// Read-only observation. A changed/missing record is not synthesized.
@@ -392,6 +410,16 @@ impl Ledger {
         }
         if expires <= now {
             return Err(LedgerError::InvalidDeadline);
+        }
+        // Admission only for new identities; existing requests and receipts
+        // remain usable at capacity. Do not delete dedupe evidence to make room.
+        if let Some(limit) = self.record_limit {
+            let count: i64 = tx
+                .query_row("SELECT count(*) FROM requests", [], |row| row.get(0))
+                .map_err(storage)?;
+            if count >= i64::from(limit.get()) {
+                return Err(LedgerError::Capacity);
+            }
         }
         let owner = &binding.owner;
         let (runtime, version, memory) = binding.storage_profile();
