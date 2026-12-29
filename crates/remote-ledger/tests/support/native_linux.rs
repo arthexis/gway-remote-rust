@@ -849,10 +849,7 @@ fn delegated_tree_profile_claim_survives_reopen_and_keeps_pressure_separate() {
 
     // Isolated hosted runner: the test never stresses a real service. The
     // private child caps memory at 128 MiB and task count at 32.
-    assert_eq!(
-        fs::read_to_string("/proc/swaps").unwrap().lines().count(),
-        1
-    );
+    fs::write(directory.join("memory.swap.max"), "0").unwrap();
     let oom = "allocation = bytearray(160 * 1024 * 1024)\nfor offset in range(0, len(allocation), 4096): allocation[offset] = 1";
     let tasks = r#"
 import subprocess
