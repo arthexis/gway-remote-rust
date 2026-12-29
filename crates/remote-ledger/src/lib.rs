@@ -19,6 +19,7 @@ pub use legacy_import::{
     project_legacy_request,
 };
 mod offline;
+pub mod transfer;
 pub use offline::{
     LegacyLimits, LegacyMaintenance, LegacyManifest, export_legacy_requests, stage_legacy_requests,
 };
