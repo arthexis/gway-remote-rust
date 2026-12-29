@@ -136,7 +136,11 @@ directory = pathlib.Path(sys.argv[1])
 ssh, workload = (pwd.getpwnam(name) for name in sys.argv[2:4])
 scratch = pathlib.Path(sys.argv[4])
 host = (directory / "ssh_host_ed25519_key.pub").read_text().split()[1]
-config = dict(node="gway-987654321", address=sys.argv[5],
+listen_address = sys.argv[5]
+# The ARM64 fixture retains its loopback listener and a private protocol
+# identity. In the remote lab the enrolled address is the veth peer.
+broker_address = "10.254.99.7" if listen_address == "127.0.0.1" else listen_address
+config = dict(node="gway-987654321", address=broker_address,
               host_key_sha256=hashlib.sha256(base64.b64decode(host)).hexdigest(),
               principal="000000000000000000000001",
               ssh_uid=ssh.pw_uid, ssh_gid=ssh.pw_gid,
