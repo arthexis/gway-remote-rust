@@ -16,7 +16,7 @@ listener_ip=10.254.99.7
 ssh_user=gway-rust-pilot-ssh
 work_user=gway-rust-pilot-work
 scratch=$(mktemp -d)
-for path in "$control" "$config" "$installer" "$pin" "/usr/share/$app/active.json" "/var/lib/$app"; do
+for path in "$control" "$config" "$installer" "$pin" "$config/active.json" "/var/lib/$app"; do
     test ! -e "$path"
 done
 cleanup() {
@@ -26,7 +26,6 @@ cleanup() {
     ip address del "$listener_ip/32" dev lo || true
     rm -f -- "$pin" "$installer"
     rm -rf -- "$scratch" "$control" "$config" "/var/lib/$app"
-    rmdir "/usr/share/$app" 2>/dev/null || true
     userdel "$ssh_user" || true
     userdel "$work_user" || true
 }
@@ -112,13 +111,13 @@ PY
 ledger=/var/lib/$app/ledger.sqlite
 before=$(sha256sum "$ledger")
 if ! invoke --rollback; then
-    namei -l "$control/transaction.json" "/usr/share/$app/active.json" \
+    namei -l "$control/transaction.json" "$config/active.json" \
         "/usr/libexec/$app" "/etc/systemd/system/$app.service" \
         "/etc/systemd/system/$app-ssh.service" || true
     exit 1
 fi
 test ! -e "$control/transaction.json"
-test ! -e "/usr/share/$app/active.json"
+test ! -e "$config/active.json"
 test ! -e "/usr/libexec/$app"
 test ! -e "/etc/systemd/system/$app-ssh.service"
 test "$(sha256sum "$ledger")" = "$before"

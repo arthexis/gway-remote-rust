@@ -78,8 +78,8 @@ The transaction is for first activation or an already rolled-back pilot.
 It refuses occupied pilot files, service names, or an unresolved
 transaction. The runner verifies archive bytes, ARM architecture and exact
 commit, then starts only the two pilot units. A root-owned activation
-record binds the installed bytes, service invocations and listener to the
-commit. The independent quality observer checks that evidence before
+record under the protected pilot configuration binds the installed bytes,
+service invocations and listener to the commit. The independent quality observer checks that evidence before
 reporting health. Stop on a missing or mismatched observation.
 
 Rollback closes the dedicated listener, checks that request groups have

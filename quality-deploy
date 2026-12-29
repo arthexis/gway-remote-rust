@@ -25,7 +25,7 @@ INSTALLER = Path("/usr/libexec") / f"{APP}-quality"
 PIN = Path("/etc/gway-mcp-providers/gway_remote_rust.deployment")
 CONTROL = Path("/var/lib") / f"{APP}-quality"
 CONFIG = Path("/etc") / APP
-EVIDENCE = Path("/usr/share") / APP / "active.json"
+EVIDENCE = CONFIG / "active.json"
 BROKER = f"{APP}.service"
 LISTENER = f"{APP}-ssh.service"
 FILES = {
@@ -269,10 +269,11 @@ def activate(journal):
         require(probe.connect_ex(listener) != 0, "pilot listener address is occupied")
     require(all(os.path.lexists(CONFIG / name) for name in
                 ("broker.json", "authorized_keys", "ssh_host_ed25519_key")), "pilot identity is not staged")
-    # This directory contains public status only. The broker's private ledger
-    # and owner configuration are outside the activation transaction.
-    EVIDENCE.parent.mkdir(mode=0o755, exist_ok=True)
-    trusted(EVIDENCE.parent, directory=True)
+    # Reject unsafe ancestors before writing the transaction. A successful
+    # installation must also admit the same safety checks during rollback.
+    for path in [EVIDENCE, *(entry[0] for entry in FILES.values())]:
+        for parent in reversed(path.parents):
+            trusted(parent, directory=True)
     hashes = {name: digest(files[name]) for name in FILES}
     atomic_json(journal, {"revision": plan["revision"], "files": hashes}, 0o600)
     try:
