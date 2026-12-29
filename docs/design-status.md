@@ -70,6 +70,16 @@ Rust, SSH real ni corte de producción en este punto.
   legacy `standard` continues to mean 300 s, with 512 MiB in v3 or 128 MiB in
   v2. Never reinterpret the historical label or a stored digest. This
   vocabulary and negotiation are future design.
+- **Operaciones de archivo en evaluación**. Priorizar un contrato tipado
+  de `node_file` para lectura por rango de líneas, límite de bytes y digest,
+  reutilizando los contratos existentes de lectura, subida y descarga.
+  Evaluar creación, reemplazo, append y patch como métodos explícitos,
+  con SHA esperado cuando corresponda, escritura atómica donde aplique y
+  recibo correlacionado. Reutilizar la autoridad y el lifecycle existentes.
+  Distinguir lectura, transformación en pipe, escritura por redirección o
+  heredoc y salida diagnóstica. Esta última debe quedar en los resultados
+  estructurados de `node_exec`. Probar equivalencia de efecto y de salida
+  antes de sustituir operaciones de shell.
 - **Operaciones genéricas en evaluación**. Priorizar consultas de sólo
   lectura de systemd en `node_control`, con verbos tipados y ownership
   explícito; las operaciones de proveedor tienen su propio contrato.
