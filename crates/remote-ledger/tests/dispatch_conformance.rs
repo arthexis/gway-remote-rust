@@ -822,3 +822,6 @@ fn version_one_is_not_opened_or_migrated() {
     );
     assert_eq!(fs::read(&path).unwrap(), original);
 }
+
+#[path = "support/worker_reconciliation.rs"]
+mod worker_reconciliation;
