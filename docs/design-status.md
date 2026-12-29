@@ -1,8 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #30
+# GWay Remote Rust — corte de diseño posterior a #31
 
-Base integrada en main `ab3f7128d77717a1b3f1d60c724c90d9c654ee1c`.
-La rama de #30 registró 4/4 y 213 pruebas Linux antes de integrar.
-[CI 52467936456](https://github.com/arthexis/gway-remote-rust/actions/runs/52467936456).
+Base integrada en main `3b0b5d9b1a68be00a55f3894398b73144e0df427`.
+La rama de #31 registró 4/4 y 219 pruebas Linux antes de integrar.
+[CI 52473777307](https://github.com/arthexis/gway-remote-rust/actions/runs/52473777307).
 Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
@@ -155,7 +155,7 @@ guarda el código de salida como evidencia interna. Se comprobó tras reabrir
 para ordinario, v2 y v3. La recuperación de procesos reales sigue pendiente
 del runtime.
 
-## Supervisor Linux de hijo directo en revisión
+## Supervisor Linux de hijo directo integrado en #31
 
 La PR #31 liga la solicitud al PID, el arranque, los ticks de inicio y
 el namespace. El pidfd vincula la señal al hijo verificado. Se conserva el
@@ -163,6 +163,17 @@ código o señal observados por separado del motivo local de parada. Un
 registro coincidente permite observar una tarea viva tras reabrir. La
 integración con ledger, la recuperación de salidas y la contención de
 descendientes siguen pendientes.
+
+## Evidencia nativa del proceso en revisión
+
+La PR #32 propone schema 10 con evidencia privada ligada a eventos de
+despacho y terminación. Un fallo tras el arranque puede dejar el claim
+consumido sin evidencia de identidad. La observación tras reabrir no
+recupera el wait del padre anterior. Se cerraron los hallazgos de
+inmutabilidad y expiración. REPLACE y UPSERT se rechazan antes de tocar
+la evidencia existente. La recuperación conserva
+la expiración y guarda el wait tardío como evidencia interna. Continúan
+pendientes el receptor integrado, los descendientes y la retención de salida.
 
 ## Decisiones de diseño pendientes de implementación
 

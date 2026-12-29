@@ -1,0 +1,481 @@
+use super::{ORDINARY, Scratch, fixture_binding, id};
+use remote_ledger::{ClaimOutcome, LedgerError, LedgerState, LinuxRecovery, WriterSession};
+use remote_protocol::{ResultObservation, TerminalState};
+use remote_runtime::linux::{Cancel, StopRequest};
+use std::{
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+// A concurrently forked fixture can briefly carry the inherited lock
+// descriptor until exec closes it. Treat Busy as transient in the tests.
+fn reopen(path: &std::path::Path, limit: std::num::NonZeroU32) -> WriterSession {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match WriterSession::open_existing(path, limit) {
+            Ok(writer) => return writer,
+            Err(LedgerError::WriterBusy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => panic!("reopen failed: {error}"),
+        }
+    }
+}
+
+fn sleep() -> Command {
+    let mut command = Command::new("/bin/sleep");
+    command
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+#[test]
+fn observed_exit_is_durable_and_cannot_launch_again() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("new claim")
+    };
+    let execution = writer
+        .launch_linux(claim, Command::new("/bin/sh").args(["-c", "exit 17"]), 101)
+        .unwrap();
+    drop(writer);
+    let exit = execution
+        .wait(
+            Instant::now() + Duration::from_secs(3),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap();
+    let mut writer = reopen(&path, limit);
+    let observation = exit.persist(&mut writer, 102).unwrap();
+    assert!(matches!(
+        observation,
+        ResultObservation::Terminal {
+            state: TerminalState::Failed,
+            exit_code: Some(17),
+            ..
+        }
+    ));
+    drop(writer);
+    let mut writer = reopen(&path, limit);
+    let recovery = writer.recover_linux(id(&binding), 103).unwrap();
+    assert_eq!(recovery.receipt(), Some(observation));
+    let LinuxRecovery::Exited(stored) = recovery else {
+        panic!("durable exit")
+    };
+    assert_eq!(stored.code, Some(17));
+    assert_eq!(stored.signal, None);
+    assert_eq!(stored.stop_requested, None);
+    assert!(matches!(
+        writer.reserve_and_claim(&binding, 103, 203).unwrap(),
+        ClaimOutcome::Prior(_)
+    ));
+}
+
+#[test]
+fn reattach_proves_liveness_then_lost_wait_evidence_stays_uncertain() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("new claim")
+    };
+    let execution = writer.launch_linux(claim, &mut sleep(), 101).unwrap();
+    drop(writer);
+    let mut writer = reopen(&path, limit);
+    let LinuxRecovery::Active(handle) = writer.recover_linux(id(&binding), 102).unwrap() else {
+        panic!("verified live child")
+    };
+    assert!(!handle.exited().unwrap());
+    drop(execution);
+    assert!(handle.exited().unwrap());
+    drop(writer);
+    let mut writer = reopen(&path, limit);
+    assert!(matches!(
+        writer.recover_linux(id(&binding), 103).unwrap(),
+        LinuxRecovery::Uncertain
+    ));
+    let ClaimOutcome::Prior(row) = writer.reserve_and_claim(&binding, 104, 204).unwrap() else {
+        panic!("no redispatch")
+    };
+    assert_eq!(row.state(), LedgerState::Uncertain);
+    assert_eq!(row.legacy_exit_code(), None);
+}
+
+#[test]
+fn stop_reason_is_durable_and_independent_of_signal_and_code() {
+    for (stop, terminal) in [
+        (StopRequest::Cancellation, TerminalState::Cancelled),
+        (StopRequest::Deadline, TerminalState::TimedOut),
+    ] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let limit = 16.try_into().unwrap();
+        let mut writer = WriterSession::create_new(&path, limit).unwrap();
+        let binding = fixture_binding(1, ORDINARY);
+        let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap()
+        else {
+            panic!("new claim")
+        };
+        let execution = writer.launch_linux(claim, &mut sleep(), 101).unwrap();
+        let cancel = Cancel::new().unwrap();
+        let deadline = if stop == StopRequest::Cancellation {
+            cancel.request().unwrap();
+            Instant::now() + Duration::from_secs(3)
+        } else {
+            Instant::now()
+        };
+        let exit = execution.wait(deadline, &cancel).unwrap();
+        assert!(
+            matches!(exit.persist(&mut writer,102).unwrap(),ResultObservation::Terminal{state,exit_code:None,..} if state==terminal)
+        );
+        drop(writer);
+        let mut writer = reopen(&path, limit);
+        let LinuxRecovery::Exited(exit) = writer.recover_linux(id(&binding), 103).unwrap() else {
+            panic!("durable exit")
+        };
+        assert_eq!(exit.signal, Some(9));
+        assert_eq!(exit.code, None);
+        assert_eq!(exit.stop_requested, Some(stop));
+    }
+}
+
+#[test]
+fn wrong_store_and_expired_claim_do_not_start_a_process() {
+    let first = Scratch::new();
+    let second = Scratch::new();
+    let limit = 16.try_into().unwrap();
+    let mut a = WriterSession::create_new(&first.ledger(), limit).unwrap();
+    let mut b = WriterSession::create_new(&second.ledger(), limit).unwrap();
+    let marker = first.ledger().with_extension("invoked");
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", r#": > "$1""#, "fixture"]).arg(&marker);
+    let binding = fixture_binding(1, ORDINARY);
+    let ClaimOutcome::Claimed(claim) = a.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    assert!(matches!(
+        b.launch_linux(claim, &mut command, 101),
+        Err(remote_ledger::LinuxRuntimeError::Ledger(
+            LedgerError::WrongLedger
+        ))
+    ));
+    let ClaimOutcome::Claimed(claim) = b.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim in second store");
+    };
+    assert!(matches!(
+        b.launch_linux(claim, &mut command, 200),
+        Err(remote_ledger::LinuxRuntimeError::Ledger(
+            LedgerError::InvalidTransition
+        ))
+    ));
+    assert!(!marker.exists());
+    for writer in [&mut a, &mut b] {
+        assert!(matches!(
+            writer.recover_linux(id(&binding), 201).unwrap(),
+            LinuxRecovery::Uncertain
+        ));
+        assert!(matches!(
+            writer.reserve_and_claim(&binding, 202, 300).unwrap(),
+            ClaimOutcome::Prior(_)
+        ));
+    }
+}
+
+#[test]
+fn native_evidence_links_dispatch_and_exit_and_stays_out_of_views() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let request = id(&binding);
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    let execution = writer
+        .launch_linux(claim, &mut Command::new("/bin/true"), 101)
+        .unwrap();
+    execution
+        .wait(
+            Instant::now() + Duration::from_secs(5),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap()
+        .persist(&mut writer, 102)
+        .unwrap();
+    drop(writer);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;")
+        .unwrap();
+    let mut query = connection
+        .prepare(
+            "SELECT origin, state, identity_json IS NOT NULL, exit_code
+         FROM linux_process_evidence JOIN request_events USING(request_id,event_no)
+         WHERE request_id=?1 ORDER BY event_no",
+        )
+        .unwrap();
+    let facts = query
+        .query_map([request.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<i32>>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        facts,
+        vec![
+            ("dispatch".into(), "dispatched".into(), true, None),
+            ("worker".into(), "succeeded".into(), false, Some(0))
+        ]
+    );
+    for recursive in [false, true] {
+        connection
+            .pragma_update(None, "recursive_triggers", recursive)
+            .unwrap();
+        for sql in [
+            "INSERT OR REPLACE INTO linux_process_evidence SELECT request_id,event_no,'{}',NULL,NULL,NULL FROM linux_process_evidence WHERE identity_json IS NOT NULL",
+            "INSERT OR REPLACE INTO linux_process_evidence SELECT request_id,event_no,NULL,exit_code,signal,'deadline' FROM linux_process_evidence WHERE identity_json IS NULL",
+            "INSERT INTO linux_process_evidence SELECT request_id,event_no,'{}',NULL,NULL,NULL FROM linux_process_evidence WHERE identity_json IS NOT NULL ON CONFLICT(request_id,event_no) DO UPDATE SET identity_json=excluded.identity_json",
+            "UPDATE linux_process_evidence SET exit_code=8 WHERE identity_json IS NULL",
+            "DELETE FROM linux_process_evidence",
+        ] {
+            assert!(connection.execute(sql, []).is_err(), "{sql}");
+        }
+    }
+    for view in ["request_current", "request_history"] {
+        assert!(
+            connection
+                .prepare(&format!(
+                    "SELECT identity_json,signal,stop_request FROM {view}"
+                ))
+                .is_err()
+        );
+    }
+    let problems: u32 = connection
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(problems, 0);
+}
+
+#[test]
+fn legacy_schema_requires_explicit_migration_and_open_keeps_bytes() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    writer.reserve_and_claim(&binding, 100, 200).unwrap();
+    drop(writer);
+
+    // Schema 10 adds one table and its own indexes and triggers. Dropping
+    // that table and restoring the marker gives the previous physical shape.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE linux_process_evidence; PRAGMA user_version=9;")
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        WriterSession::open_existing(&path, limit),
+        Err(LedgerError::InvalidSchema)
+    ));
+    assert!(std::fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn recovered_linux_receipt_does_not_reopen_expired_output() {
+    use super::worker_reconciliation::{reply, result};
+    use remote_ledger::WorkerEvidence;
+
+    for expire_first in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let limit = 16.try_into().unwrap();
+        let binding = fixture_binding(1, ORDINARY);
+        let request = id(&binding);
+        let mut writer = WriterSession::create_new(&path, limit).unwrap();
+        let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap()
+        else {
+            panic!("missing claim");
+        };
+        let completion = writer
+            .launch_linux(claim, &mut Command::new("/bin/true"), 101)
+            .unwrap()
+            .wait(
+                Instant::now() + Duration::from_secs(5),
+                &Cancel::new().unwrap(),
+            )
+            .unwrap();
+        let mut pending = Some(completion);
+        if !expire_first {
+            pending.take().unwrap().persist(&mut writer, 102).unwrap();
+        }
+
+        let node = binding.owner().node().as_str();
+        let terminal = TerminalState::Succeeded;
+        let mut expired = result("succeeded");
+        expired["truncated"] = true.into();
+        expired["exit_code"] = serde_json::Value::Null;
+        expired["result_available"] = false.into();
+        expired["reason"] = "result_expired".into();
+        writer
+            .reconcile_local(
+                &binding,
+                &reply(node, request, "result", None, expired),
+                103,
+            )
+            .unwrap();
+        if let Some(completion) = pending {
+            assert_eq!(
+                writer.recover_linux(request, 103).unwrap().receipt(),
+                Some(ResultObservation::Expired { state: terminal })
+            );
+            assert_eq!(
+                completion.persist(&mut writer, 104).unwrap(),
+                ResultObservation::Expired { state: terminal }
+            );
+        }
+        let mut late = result("succeeded");
+        late["stdout"] = "synthetic late output".into();
+        writer
+            .reconcile_local(&binding, &reply(node, request, "result", None, late), 104)
+            .unwrap();
+        drop(writer);
+
+        let mut writer = reopen(&path, limit);
+        let recovered = writer.recover_linux(request, 105).unwrap();
+        assert_eq!(
+            recovered.receipt(),
+            Some(ResultObservation::Expired { state: terminal })
+        );
+        let stored = writer.get(request).unwrap().unwrap();
+        assert_eq!(stored.worker_evidence(), WorkerEvidence::TerminalExpired);
+        assert_eq!(stored.legacy_exit_code(), Some(0));
+        assert!(matches!(
+            writer.reserve_and_claim(&binding, 106, 206).unwrap(),
+            ClaimOutcome::Prior(_)
+        ));
+        drop(writer);
+        // This uses a different event number and collides only on the
+        // partial exit index. The referenced event is otherwise valid.
+        if !expire_first {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.pragma_update(None, "foreign_keys", true).unwrap();
+            for recursive in [false, true] {
+                db.pragma_update(None, "recursive_triggers", recursive)
+                    .unwrap();
+                for sql in [
+                    "INSERT OR REPLACE INTO linux_process_evidence
+                     SELECT request_id,event_no,NULL,0,NULL,'deadline' FROM request_current WHERE request_id=?1",
+                    "INSERT INTO linux_process_evidence
+                     SELECT request_id,event_no,NULL,0,NULL,'deadline' FROM request_current WHERE request_id=?1
+                     ON CONFLICT DO UPDATE SET stop_request=excluded.stop_request",
+                ] {
+                    let rejected = db.execute(sql,[request.to_string()]).unwrap_err();
+                    assert!(rejected.to_string().contains("immutable ledger row"));
+                }
+            }
+            let events: Vec<(u32, Option<String>)> = db
+                .prepare("SELECT event_no,stop_request FROM linux_process_evidence WHERE request_id=?1 ORDER BY event_no")
+                .unwrap()
+                .query_map([request.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_,_>>()
+                .unwrap();
+            assert_eq!(events, vec![(3, None), (4, None)]);
+        }
+    }
+}
+
+#[test]
+fn expired_signal_evidence_attaches_without_reopening_or_appending_status() {
+    use super::worker_reconciliation::{reply, result};
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let limit = 16.try_into().unwrap();
+    let binding = fixture_binding(1, ORDINARY);
+    let request = id(&binding);
+    let terminal = TerminalState::Failed;
+    let mut writer = WriterSession::create_new(&path, limit).unwrap();
+    let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap() else {
+        panic!("missing claim");
+    };
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", r#"kill -TERM "$$""#]);
+    let completion = writer
+        .launch_linux(claim, &mut command, 101)
+        .unwrap()
+        .wait(
+            Instant::now() + Duration::from_secs(5),
+            &Cancel::new().unwrap(),
+        )
+        .unwrap();
+    let mut expired = result("failed");
+    expired["truncated"] = true.into();
+    expired["exit_code"] = serde_json::Value::Null;
+    expired["result_available"] = false.into();
+    expired["reason"] = "result_expired".into();
+    let snapshot = writer
+        .reconcile_local(
+            &binding,
+            &reply(
+                binding.owner().node().as_str(),
+                request,
+                "result",
+                None,
+                expired,
+            ),
+            102,
+        )
+        .unwrap();
+    drop(writer);
+
+    let mut writer = reopen(&path, limit);
+    assert!(matches!(
+        writer.recover_linux(request, 103).unwrap(),
+        LinuxRecovery::Expired { evidence: None, .. }
+    ));
+    assert_eq!(
+        completion.persist(&mut writer, 104).unwrap(),
+        ResultObservation::Expired { state: terminal }
+    );
+    assert_eq!(writer.get(request).unwrap(), Some(snapshot));
+    drop(writer);
+
+    let mut writer = reopen(&path, limit);
+    let recovery = writer.recover_linux(request, 105).unwrap();
+    assert_eq!(
+        recovery.receipt(),
+        Some(ResultObservation::Expired { state: terminal })
+    );
+    let LinuxRecovery::Expired {
+        evidence: Some(exit),
+        ..
+    } = recovery
+    else {
+        panic!("missing native evidence")
+    };
+    assert_eq!(exit.signal, Some(15));
+    assert_eq!(exit.code, None);
+    assert_eq!(exit.stop_requested, None);
+    assert!(matches!(
+        writer.reserve_and_claim(&binding, 106, 206).unwrap(),
+        ClaimOutcome::Prior(_)
+    ));
+}

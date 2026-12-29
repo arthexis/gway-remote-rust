@@ -337,10 +337,19 @@ before commit can leave no identity. If acknowledgement persistence fails
 after invocation, the consumed claim survives and protects against replay.
 The process outcome must be recovered through the runtime.
 
-## Local process identity (PR #31 preview)
+## Local process identity (integrated in #31)
 
 The serializable record contains request ID, PID, boot ID, start ticks,
 and PID namespace device and inode. Node-owned storage must bind it to
 the original request. A fresh pidfd can observe a matching live task.
 A missing or mismatched task leaves the outcome unresolved. The record
 holds no wait status, output or authorization and is not in schema 9.
+
+## Private Linux evidence (schema 10 preview, PR #32)
+
+The new table links identity and wait evidence to the corresponding event
+by composite foreign key. The public views keep the existing projection.
+The private record separates kernel exit code or signal from the local stop
+request. The insert trigger protects the composite event key and both partial
+unique indexes from conflict handling. Expired recovery may retain private
+wait evidence while returning an expired receipt.

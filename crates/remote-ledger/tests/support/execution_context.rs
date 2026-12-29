@@ -239,7 +239,7 @@ fn contextual_history_rejects_restored_worker_evidence_and_version_eight() {
         Ledger::open_existing(&path).err(),
         Some(LedgerError::InvalidSchema)
     );
-    db.execute_batch("PRAGMA user_version=9;").unwrap();
+    db.execute_batch("PRAGMA user_version=10;").unwrap();
     assert!(Ledger::open_existing(&path).is_ok());
     corrupt_fixture(
         &db,

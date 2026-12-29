@@ -21,10 +21,12 @@ fn repack(dir: &Scratch, page: u32) {
 
 #[test]
 fn original_pressure_case_closes_admission_before_the_first_lost_result() {
-    let dir = Scratch::new();
+    let dir = initial();
+    repack(&dir, 4096);
     let path = dir.ledger();
-    let caps = budget(72 * 1024, 76 * 1024);
-    let mut writer = WriterSession::create_bounded(&path, RECORDS, caps).unwrap();
+    let base = length(&path);
+    let caps = budget(base + 8192, base + 12288);
+    let mut writer = WriterSession::open_bounded(&path, RECORDS, caps).unwrap();
     let mut admitted = Vec::new();
     for n in 1..=37 {
         let req = fixture_binding(n, ORDINARY);
@@ -38,11 +40,8 @@ fn original_pressure_case_closes_admission_before_the_first_lost_result() {
         }
     }
     assert!(admitted.len() < 37);
-    // The original Linux fixture starts at 64 KiB. A larger fresh image
-    // can legitimately have too little room for even the first identity.
-    if length(&path) <= 64 * 1024 && page_size(&path) == 4096 {
-        assert_eq!(admitted.len(), 1);
-    }
+    // Preserve the original three-page margin relative to the fresh schema.
+    assert_eq!(admitted.len(), 1);
     drop(writer);
     let mut writer = WriterSession::open_bounded(&path, RECORDS, caps).unwrap();
     for req in &admitted {
