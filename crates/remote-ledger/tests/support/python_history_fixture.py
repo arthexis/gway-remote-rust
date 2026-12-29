@@ -57,7 +57,7 @@ def reserve(number):
     )
 
 
-if action in {"prepare", "baseline", "collision"}:
+if action in {"prepare", "baseline", "collision", "tampered"}:
     for number in range(1, 5):
         reserve(number)
     assert ledger.claim_dispatch("02" * 16)
@@ -80,6 +80,13 @@ if action in {"prepare", "baseline", "collision"}:
                        ("01" * 16, probe_id))
     if action != "baseline":
         lab_fences()
+    if action == "tampered":
+        with ledger.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DROP TRIGGER periodic_admission_closed")
+            db.execute("""CREATE TRIGGER periodic_admission_closed
+                BEFORE INSERT ON periodic_health_receipts WHEN 0
+                BEGIN SELECT RAISE(ABORT, 'periodic admission closed'); END""")
 elif action == "freeze":
     ledger.freeze_admission(fence)
 elif action == "reserve":

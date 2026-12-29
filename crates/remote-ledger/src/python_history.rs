@@ -70,20 +70,7 @@ impl FrozenPythonHistory {
         if !frozen {
             return Err(LedgerError::BindingMismatch);
         }
-        // The reviewed legacy freeze does not fence health-probe inserts or
-        // periodic pruning. Require both durable guards before reading.
-        require_trigger(
-            &source,
-            "health_probe_admission_closed",
-            "INSERT",
-            "health_probe_requests",
-        )?;
-        require_trigger(
-            &source,
-            "periodic_history_retention_closed",
-            "DELETE",
-            "periodic_health_receipts",
-        )?;
+        verify_admission_fences(&source)?;
         let owners = ownership_rows(
             &source,
             "SELECT request_id,principal,node FROM requests ORDER BY request_id LIMIT ?1",
@@ -174,30 +161,59 @@ impl FrozenPythonHistory {
     }
 }
 
-fn require_trigger(
-    db: &Connection,
-    name: &str,
-    operation: &str,
-    table: &str,
-) -> Result<(), LedgerError> {
-    let sql: String = db
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
-            [name, table],
-            |row| row.get(0),
-        )
-        .map_err(|_| LedgerError::InvalidSchema)?;
-    let expected = format!(
-        "CREATE TRIGGER {name} BEFORE {operation} ON {table}
-        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
-        BEGIN SELECT RAISE(ABORT, 'gateway health admission closed'); END"
-    );
-    if sql
-        .trim_end_matches(';')
-        .split_ascii_whitespace()
-        .ne(expected.split_ascii_whitespace())
-    {
-        return Err(LedgerError::InvalidSchema);
+fn verify_admission_fences(db: &Connection) -> Result<(), LedgerError> {
+    let gate = "EXISTS (SELECT 1 FROM request_admission_gate)";
+    let dispatch = format!("OLD.state='reserved' AND NEW.state='dispatching' AND {gate}");
+    for (name, operation, condition, message) in [
+        (
+            "request_admission_closed",
+            "INSERT ON requests",
+            gate,
+            "gateway admission closed",
+        ),
+        (
+            "request_dispatch_closed",
+            "UPDATE OF state ON requests",
+            dispatch.as_str(),
+            "gateway dispatch closed",
+        ),
+        (
+            "periodic_admission_closed",
+            "INSERT ON periodic_health_receipts",
+            gate,
+            "periodic admission closed",
+        ),
+        (
+            "health_probe_admission_closed",
+            "INSERT ON health_probe_requests",
+            gate,
+            "gateway health admission closed",
+        ),
+        (
+            "periodic_history_retention_closed",
+            "DELETE ON periodic_health_receipts",
+            gate,
+            "gateway health admission closed",
+        ),
+    ] {
+        let sql: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(|_| LedgerError::InvalidSchema)?;
+        let expected = format!(
+            "CREATE TRIGGER {name} BEFORE {operation}
+            WHEN {condition} BEGIN SELECT RAISE(ABORT, '{message}'); END"
+        );
+        if sql
+            .trim_end_matches(';')
+            .split_ascii_whitespace()
+            .ne(expected.split_ascii_whitespace())
+        {
+            return Err(LedgerError::InvalidSchema);
+        }
     }
     Ok(())
 }
@@ -233,10 +249,13 @@ fn read_health(
             .map_err(storage)?
             .parse()
             .map_err(|_| LedgerError::BindingMismatch)?;
-        let kind = match (
-            row.get::<_, Option<u64>>(2).map_err(storage)?,
-            row.get::<_, Option<String>>(3).map_err(storage)?,
-        ) {
+        let slot = row
+            .get::<_, Option<i64>>(2)
+            .map_err(storage)?
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| LedgerError::BindingMismatch)?;
+        let kind = match (slot, row.get::<_, Option<String>>(3).map_err(storage)?) {
             (Some(slot), None) if periodic_id_at(&node, slot, id) => PythonHealthKind::Periodic,
             (None, Some(principal)) if !is_periodic_id(&node, id) => PythonHealthKind::Probe(
                 principal

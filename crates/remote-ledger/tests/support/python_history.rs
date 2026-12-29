@@ -250,6 +250,14 @@ fn rejects_baseline_health_fence_gap_and_cross_namespace_collision() {
         Err(LedgerError::InvalidSchema)
     ));
 
+    let tampered = scratch.0.join("tampered.sqlite3");
+    python(&authority, &tampered, "tampered");
+    python(&authority, &tampered, "freeze");
+    assert!(matches!(
+        FrozenPythonHistory::open(&tampered, FENCE, LIMIT),
+        Err(LedgerError::InvalidSchema)
+    ));
+
     let conflicting = scratch.0.join("conflict.sqlite3");
     python(&authority, &conflicting, "collision");
     python(&authority, &conflicting, "freeze");
