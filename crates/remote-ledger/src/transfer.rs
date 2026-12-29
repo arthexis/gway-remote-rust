@@ -9,6 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod quota;
+
+pub use quota::{QuotaError, QuotaLimit, QuotaUsage, TransferQuotas, TransferReservation};
+
 pub const MAX_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_TRANSFER_LIFETIME: Duration = Duration::from_secs(300);
