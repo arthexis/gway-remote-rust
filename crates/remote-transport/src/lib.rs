@@ -217,4 +217,7 @@ pub use openssh::SshCancel;
 #[cfg(target_os = "linux")]
 mod receiver;
 #[cfg(target_os = "linux")]
-pub use receiver::{ExecutionReceiver, LegacyExecutionBackend, ReceiveError};
+pub use receiver::{
+    DurableExecutionBackend, DurableExecutionError, ExecutionReceiver, LegacyExecutionBackend,
+    ReceiveError,
+};

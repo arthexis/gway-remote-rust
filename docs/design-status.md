@@ -1,8 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #28
+# GWay Remote Rust — corte de diseño posterior a #29
 
-Base integrada en main `db5c84517252e50f2fb1b3d633f907ff83ddc406`.
-La rama de #28 registró 4/4 y 204 pruebas Linux antes de integrar.
-[CI 52459120122](https://github.com/arthexis/gway-remote-rust/actions/runs/52459120122).
+Base integrada en main `f34d3a68123adf3eb96b47e261a798b15baab1ea`.
+La rama de #29 registró 4/4 y 208 pruebas Linux antes de integrar.
+[CI 52460958492](https://github.com/arthexis/gway-remote-rust/actions/runs/52460958492).
 Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
@@ -135,7 +135,7 @@ y vínculo obtiene el estado previo. Si se pierde el acuse, el claim sigue
 consumido tras reiniciar. La evidencia de loopback cubre el emisor Rust y
 el protocolo Python con un ejecutor simulado. La PR #29 ensaya la combinación inversa con el receptor Rust y un backend simulado.
 
-## Receptor legacy Linux en revisión
+## Receptor legacy Linux integrado en #29
 
 La PR #29 valida una trama EOF en una sesión de comando forzado provista
 por el servicio. Antes de invocar al backend coteja UID, nodo, operación
@@ -143,6 +143,17 @@ y espacio reservado de IDs. Deriva del mensaje original el nodo, ID y
 perfil de la respuesta. Se verificaron once fixtures Python y nueve
 intercambios OpenSSH desde Python a Rust en loopback. La deduplicación
 durable y la cancelación del proceso pertenecen al backend pendiente.
+
+## Adaptador durable del receptor en revisión
+
+La PR #30 confirma vínculo, carga privada y claim en una transacción antes
+de llamar al ejecutor. Un fallo posterior conserva el claim y permite
+consultar con la identidad original. En loopback, quince llamadas Python
+a Rust con OpenSSH produjeron tres inicios simulados. La corrección conserva la expiración en
+el recibo al recibir salida tardía y
+guarda el código de salida como evidencia interna. Se comprobó tras reabrir
+para ordinario, v2 y v3. La recuperación de procesos reales sigue pendiente
+del runtime.
 
 ## Decisiones de diseño pendientes de implementación
 

@@ -322,9 +322,17 @@ records the durable claim. A later observation may add confirmation,
 documented rejection or uncertainty. Dispatch confirmation proves acceptance
 of the request. Terminal evidence comes from reconciliation.
 
-## Correlated outbound observations (PR #29 preview)
+## Correlated outbound observations (integrated in #29)
 
 The receiver derives node, request ID and profile from the decoded request.
 It validates the encoded observation using the gateway reply decoder before
 writing any bytes. Backend errors and incompatible observations yield no
 receipt. The receiver introduces no durable storage schema.
+
+## Node-side durable state (PR #30 preview)
+
+The existing schema stores immutable identity, command and events.
+Reservation and claim commit atomically before the local start. A fault
+before commit can leave no identity. If acknowledgement persistence fails
+after invocation, the consumed claim survives and protects against replay.
+The process outcome must be recovered through the runtime.

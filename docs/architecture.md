@@ -155,9 +155,17 @@ payload and prepares the bounded frame before taking the durable claim.
 Release the writer before sending. A repeated ID with the same binding
 returns the prior state once claimed. A different binding is a conflict.
 
-## Linux legacy execution receiver (PR #29 preview)
+## Linux legacy execution receiver (integrated in #29)
 
 The embedding service supplies a forced-command session, a managed node
 identity and a job backend. The receiver checks the effective UID, reads one
 bounded JSON request through EOF and dispatches typed submit, result or
 cancel operations. Only a validated correlated reply reaches stdout.
+
+## Durable receiver adapter (PR #30 preview)
+
+The receiver can commit the node-side binding, private command and one-way
+claim in a single transaction before invoking the local runtime. The
+installation supplies the writer lease and the stable principal namespace
+for the authenticated peer. The runtime owns actual process identity,
+signalling and output retention.
