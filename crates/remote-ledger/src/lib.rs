@@ -5,9 +5,9 @@
 
 use remote_auth::{AuthenticatedNodeCall, NodeClass, RequestKind, RequestOwner};
 use remote_protocol::{
-    ActiveState, CancelObservation, CommitSha, GatewayExecArgs, NodeObservation, NodeReply,
-    ProfileBinding, ProfileWireVersion, RequestId, ResultObservation, Sha256Digest, ShellCommand,
-    StartRejection, TerminalState,
+    ActiveState, CancelObservation, CommitSha, ExecutionContext, GatewayExecArgs, NodeObservation,
+    NodeReply, ProfileBinding, ProfileWireVersion, RequestId, ResultObservation, Sha256Digest,
+    ShellCommand, StartRejection, TerminalState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ mod writer;
 pub use writer::{RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterSession};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -39,6 +39,7 @@ pub enum LedgerError {
     Capacity,
     MissingPayload,
     ElevationUnsupported,
+    ExecutionContextUnsupported,
 }
 impl LedgerError {
     pub const fn code(self) -> &'static str {
@@ -55,6 +56,7 @@ impl LedgerError {
             Self::Capacity => "ledger_capacity",
             Self::MissingPayload => "missing_private_payload",
             Self::ElevationUnsupported => "unsupported_elevation",
+            Self::ExecutionContextUnsupported => "unsupported_execution_context",
         }
     }
 }
@@ -71,17 +73,25 @@ fn storage<T>(_: T) -> LedgerError {
 /// Full immutable payload carried privately. Deliberately neither Serialize
 /// nor derived Debug; ordinary records and status views never expose text.
 #[derive(Clone, PartialEq, Eq)]
-pub struct PrivateRequestPayload(String);
+pub struct PrivateRequestPayload {
+    text: String,
+    context: ExecutionContext,
+}
 impl PrivateRequestPayload {
     /// Call only at an authorized, explicit diagnostic/execution boundary.
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+    /// Exact private execution context. Do not expose env values through status/logging.
+    pub fn context(&self) -> &ExecutionContext {
+        &self.context
     }
 }
 impl fmt::Debug for PrivateRequestPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PrivateRequestPayload")
-            .field("bytes", &self.0.len())
+            .field("bytes", &self.text.len())
+            .field("has_context", &(!self.context.is_empty()))
             .finish_non_exhaustive()
     }
 }
@@ -95,6 +105,7 @@ pub struct RequestBinding {
     payload_digest: Sha256Digest,
     profile: Option<ProfileBinding>,
     become_requested: bool,
+    context_requested: bool,
     payload: Option<PrivateRequestPayload>,
 }
 impl PartialEq for RequestBinding {
@@ -103,6 +114,7 @@ impl PartialEq for RequestBinding {
             && self.payload_digest == other.payload_digest
             && self.profile == other.profile
             && self.become_requested == other.become_requested
+            && self.context_requested == other.context_requested
     }
 }
 impl Eq for RequestBinding {}
@@ -114,16 +126,17 @@ impl RequestBinding {
         payload_digest: Sha256Digest,
         profile: Option<ProfileBinding>,
     ) -> Result<Self, LedgerError> {
-        Self::from_stored_digest(owner, payload_digest, profile, false)
+        Self::from_stored_digest(owner, payload_digest, profile, false, false)
     }
     fn from_stored_digest(
         owner: RequestOwner,
         payload_digest: Sha256Digest,
         profile: Option<ProfileBinding>,
         become_requested: bool,
+        context_requested: bool,
     ) -> Result<Self, LedgerError> {
         if (owner.kind() == RequestKind::ProfiledExecution) != profile.is_some()
-            || (owner.kind() == RequestKind::Deployment && become_requested)
+            || (owner.kind() == RequestKind::Deployment && (become_requested || context_requested))
         {
             return Err(LedgerError::BindingMismatch);
         }
@@ -132,6 +145,7 @@ impl RequestBinding {
             payload_digest,
             profile,
             become_requested,
+            context_requested,
             payload: None,
         })
     }
@@ -150,14 +164,34 @@ impl RequestBinding {
         profile: Option<ProfileBinding>,
         become_requested: bool,
     ) -> Result<Self, LedgerError> {
+        Self::execution_with_context(
+            owner,
+            command,
+            profile,
+            become_requested,
+            &ExecutionContext::default(),
+        )
+    }
+
+    pub fn execution_with_context(
+        owner: RequestOwner,
+        command: &ShellCommand,
+        profile: Option<ProfileBinding>,
+        become_requested: bool,
+        context: &ExecutionContext,
+    ) -> Result<Self, LedgerError> {
         if !matches!(
             (owner.kind(), profile),
             (RequestKind::OrdinaryExecution, None) | (RequestKind::ProfiledExecution, Some(_))
         ) {
             return Err(LedgerError::BindingMismatch);
         }
-        let mut binding = Self::with_payload(owner, command.as_str(), profile, become_requested)?;
-        binding.payload = Some(PrivateRequestPayload(command.as_str().to_owned()));
+        let mut binding =
+            Self::with_payload(owner, command.as_str(), profile, become_requested, context)?;
+        binding.payload = Some(PrivateRequestPayload {
+            text: command.as_str().to_owned(),
+            context: context.clone(),
+        });
         Ok(binding)
     }
     /// Construct a serving submission from the current authenticated call,
@@ -174,13 +208,22 @@ impl RequestBinding {
         if args.become_requested() && call.route().class() != NodeClass::Managed {
             return Err(LedgerError::ElevationUnsupported);
         }
+        if !args.context().is_empty() && call.route().class() != NodeClass::Managed {
+            return Err(LedgerError::ExecutionContextUnsupported);
+        }
         if !args.budget().accepts_binding(profile) {
             return Err(LedgerError::BindingMismatch);
         }
         let owner = call
             .bind_new_request(args.request_id())
             .map_err(|_| LedgerError::BindingMismatch)?;
-        Self::execution_with_become(owner, args.command(), profile, args.become_requested())
+        Self::execution_with_context(
+            owner,
+            args.command(),
+            profile,
+            args.become_requested(),
+            args.context(),
+        )
     }
     /// Canonical provider deployment binding, not shell execution.
     pub fn deployment(
@@ -202,8 +245,12 @@ impl RequestBinding {
             "deployment:{}",
             serde_json::to_string(&[application, &revision.to_string()]).map_err(storage)?
         );
-        let mut binding = Self::with_payload(owner, &canonical, None, false)?;
-        binding.payload = Some(PrivateRequestPayload(canonical));
+        let mut binding =
+            Self::with_payload(owner, &canonical, None, false, &ExecutionContext::default())?;
+        binding.payload = Some(PrivateRequestPayload {
+            text: canonical,
+            context: ExecutionContext::default(),
+        });
         Ok(binding)
     }
     fn with_payload(
@@ -211,6 +258,7 @@ impl RequestBinding {
         text: &str,
         profile: Option<ProfileBinding>,
         become_requested: bool,
+        context: &ExecutionContext,
     ) -> Result<Self, LedgerError> {
         let mut tuple = vec![
             serde_json::json!(owner.node().as_str()),
@@ -233,9 +281,21 @@ impl RequestBinding {
         if become_requested {
             tuple.push(serde_json::json!(["gway-elevation-v1", true]));
         }
+        if !context.is_empty() {
+            tuple.push(serde_json::json!([
+                "gway-execution-context-v1",
+                context.canonical_value()
+            ]));
+        }
         let canonical = serde_json::to_vec(&tuple).map_err(storage)?;
         let digest = Sha256Digest::from_bytes(Sha256::digest(canonical).into());
-        Self::from_stored_digest(owner, digest, profile, become_requested)
+        Self::from_stored_digest(
+            owner,
+            digest,
+            profile,
+            become_requested,
+            !context.is_empty(),
+        )
     }
     pub fn owner(&self) -> &RequestOwner {
         &self.owner
@@ -249,12 +309,16 @@ impl RequestBinding {
     pub const fn become_requested(&self) -> bool {
         self.become_requested
     }
+    pub const fn context_requested(&self) -> bool {
+        self.context_requested
+    }
     fn without_payload(&self) -> Self {
         Self {
             owner: self.owner.clone(),
             payload_digest: self.payload_digest,
             profile: self.profile,
             become_requested: self.become_requested,
+            context_requested: self.context_requested,
             payload: None,
         }
     }
@@ -572,7 +636,7 @@ impl Ledger {
         let owner = &binding.owner;
         let profile_id = binding.storage_profile_id();
         tx.execute(
-            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 owner.request_id().to_string(),
                 owner.principal().to_string(),
@@ -583,13 +647,23 @@ impl Ledger {
                 now,
                 expires,
                 profile_id,
-                i64::from(binding.become_requested)
+                i64::from(binding.become_requested),
+                i64::from(binding.context_requested)
             ],
         )
         .map_err(storage)?;
+        let context_json = if payload.context.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&payload.context.canonical_value()).map_err(storage)?)
+        };
         tx.execute(
-            "INSERT INTO request_payloads VALUES (?1,?2)",
-            params![owner.request_id().to_string(), payload.as_str()],
+            "INSERT INTO request_payloads VALUES (?1,?2,?3)",
+            params![
+                owner.request_id().to_string(),
+                payload.as_str(),
+                context_json
+            ],
         )
         .map_err(storage)?;
         tx.execute(
@@ -642,6 +716,9 @@ impl Ledger {
         // submission may win a dispatch claim or silently use legacy wire.
         if snapshot.binding.become_requested {
             return Err(LedgerError::ElevationUnsupported);
+        }
+        if snapshot.binding.context_requested {
+            return Err(LedgerError::ExecutionContextUnsupported);
         }
         // Do not claim a mutation with absent or corrupted private payload.
         load_private_payload(&tx, &snapshot)?;
@@ -734,6 +811,9 @@ impl Ledger {
         // is not permission to claim this request ran with elevated rights.
         if binding.become_requested {
             return Err(LedgerError::ElevationUnsupported);
+        }
+        if binding.context_requested {
+            return Err(LedgerError::ExecutionContextUnsupported);
         }
         if !matches!(
             binding.owner.kind(),
@@ -887,13 +967,13 @@ fn kind_storage(kind: RequestKind) -> &'static str {
 }
 fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
     let row = db.query_row(
-        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested,become_requested,legacy_exit_code FROM request_current WHERE request_id=?1",
+        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested,become_requested,legacy_exit_code,context_requested FROM request_current WHERE request_id=?1",
         [id.to_string()], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
             row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
             row.get::<_, i64>(6)?, row.get::<_, i64>(7)?, row.get::<_, i64>(8)?,
             row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?, row.get::<_, Option<i64>>(11)?,
-            row.get::<_, String>(12)?, row.get::<_, i64>(13)?, row.get::<_,i64>(14)?, row.get::<_,Option<i32>>(15)?,
+            row.get::<_, String>(12)?, row.get::<_, i64>(13)?, row.get::<_,i64>(14)?, row.get::<_,Option<i32>>(15)?, row.get::<_,i64>(16)?,
         )),
     ).optional().map_err(|_| LedgerError::InvalidSchema)?;
     let Some((
@@ -913,6 +993,7 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         cancel_requested,
         become_requested,
         legacy_exit_code,
+        context_requested,
     )) = row
     else {
         return Ok(None);
@@ -974,9 +1055,14 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         1 => true,
         _ => return Err(LedgerError::InvalidSchema),
     };
-    // Schema 8 has no transport capable of attesting effective elevation.
+    let context_requested = match context_requested {
+        0 => false,
+        1 => true,
+        _ => return Err(LedgerError::InvalidSchema),
+    };
+    // Schema 9 has no transport capable of attesting effective elevation or execution context.
     // Even a restored/tampered ledger cannot convert intent into dispatch.
-    if become_requested
+    if (become_requested || context_requested)
         && !matches!(
             state,
             LedgerState::Reserved | LedgerState::ExpiredBeforeDispatch
@@ -984,8 +1070,14 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
     {
         return Err(LedgerError::InvalidSchema);
     }
-    let binding = RequestBinding::from_stored_digest(owner, digest, profile, become_requested)
-        .map_err(|_| LedgerError::InvalidSchema)?;
+    let binding = RequestBinding::from_stored_digest(
+        owner,
+        digest,
+        profile,
+        become_requested,
+        context_requested,
+    )
+    .map_err(|_| LedgerError::InvalidSchema)?;
     Ok(Some(RequestSnapshot {
         binding,
         state,
@@ -1001,16 +1093,30 @@ fn load_private_payload(
     db: &Connection,
     snapshot: &RequestSnapshot,
 ) -> Result<PrivateRequestPayload, LedgerError> {
-    let text = db
+    let (text, context_json) = db
         .query_row(
-            "SELECT payload FROM request_payloads WHERE request_id=?1",
+            "SELECT payload,context_json FROM request_payloads WHERE request_id=?1",
             [snapshot.binding.owner.request_id().to_string()],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()
         .map_err(|_| LedgerError::InvalidSchema)?
         .ok_or(LedgerError::MissingPayload)?;
     let original = &snapshot.binding;
+    let context = match context_json {
+        None if !original.context_requested => ExecutionContext::default(),
+        Some(raw) if original.context_requested => {
+            let ctx = ExecutionContext::decode_private(raw.as_bytes())
+                .map_err(|_| LedgerError::InvalidSchema)?;
+            if ctx.is_empty()
+                || serde_json::to_string(&ctx.canonical_value()).map_err(storage)? != raw
+            {
+                return Err(LedgerError::InvalidSchema);
+            }
+            ctx
+        }
+        _ => return Err(LedgerError::InvalidSchema),
+    };
     let computed = match original.owner.kind() {
         RequestKind::Deployment => {
             let body = text
@@ -1031,11 +1137,12 @@ fn load_private_payload(
         _ => {
             let command =
                 ShellCommand::new(text.clone()).map_err(|_| LedgerError::InvalidSchema)?;
-            RequestBinding::execution_with_become(
+            RequestBinding::execution_with_context(
                 original.owner.clone(),
                 &command,
                 original.profile,
                 original.become_requested,
+                &context,
             )
             .map_err(|_| LedgerError::InvalidSchema)?
         }
@@ -1043,7 +1150,7 @@ fn load_private_payload(
     if computed != *original {
         return Err(LedgerError::InvalidSchema);
     }
-    Ok(PrivateRequestPayload(text))
+    Ok(PrivateRequestPayload { text, context })
 }
 fn require_binding(
     snapshot: &RequestSnapshot,
