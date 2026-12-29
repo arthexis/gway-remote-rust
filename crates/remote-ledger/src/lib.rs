@@ -3,17 +3,17 @@
 //! never safe to resend solely because an acknowledgement is unavailable.
 #![forbid(unsafe_code)]
 
-use remote_auth::{RequestKind, RequestOwner};
+use remote_auth::{AuthenticatedNodeCall, RequestKind, RequestOwner};
 use remote_protocol::{
-    ProfileBinding, ProfileWireVersion, RequestId, Sha256Digest, ShellCommand, StartRejection,
-    TerminalState,
+    ActiveState, CancelObservation, NodeObservation, NodeReply, ProfileBinding, ProfileWireVersion,
+    RequestId, ResultObservation, Sha256Digest, ShellCommand, StartRejection, TerminalState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{fmt, fs, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerError {
@@ -176,10 +176,54 @@ impl LedgerState {
         })
     }
 }
+/// Durable evidence class, not a promise that output remains available.
+/// Result content stays with the node; only the observed evidence is stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WorkerEvidence {
+    None,
+    Queued,
+    Running,
+    TerminalStatus,
+    TerminalResult,
+    TerminalExpired,
+}
+impl WorkerEvidence {
+    fn as_storage(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::TerminalStatus => "terminal_status",
+            Self::TerminalResult => "terminal_result",
+            Self::TerminalExpired => "terminal_expired",
+        }
+    }
+    fn from_storage(value: &str) -> Result<Self, LedgerError> {
+        Ok(match value {
+            "none" => Self::None,
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "terminal_status" => Self::TerminalStatus,
+            "terminal_result" => Self::TerminalResult,
+            "terminal_expired" => Self::TerminalExpired,
+            _ => return Err(LedgerError::InvalidSchema),
+        })
+    }
+    fn consistent(self, state: LedgerState, cancel_requested: bool) -> bool {
+        match state {
+            LedgerState::Dispatched => self <= Self::Running,
+            LedgerState::Terminal(_) => self >= Self::TerminalStatus,
+            _ => self == Self::None && !cancel_requested,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestSnapshot {
     binding: RequestBinding,
     state: LedgerState,
+    worker_evidence: WorkerEvidence,
+    cancel_requested: bool,
     created_at: i64,
     expires_at: i64,
     updated_at: i64,
@@ -190,6 +234,12 @@ impl RequestSnapshot {
     }
     pub const fn state(&self) -> LedgerState {
         self.state
+    }
+    pub const fn worker_evidence(&self) -> WorkerEvidence {
+        self.worker_evidence
+    }
+    pub const fn cancel_requested(&self) -> bool {
+        self.cancel_requested
     }
     pub const fn created_at(&self) -> i64 {
         self.created_at
@@ -285,6 +335,9 @@ impl Ledger {
                 runtime_seconds INTEGER,
                 profile_version INTEGER,
                 memory_max_bytes INTEGER,
+                worker_evidence TEXT NOT NULL CHECK(worker_evidence IN ('none','queued','running',
+                    'terminal_status','terminal_result','terminal_expired')),
+                cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
                 CHECK(
                     (kind!='profiled' AND runtime_seconds IS NULL AND profile_version IS NULL AND memory_max_bytes IS NULL)
                     OR (kind='profiled' AND runtime_seconds IS NOT NULL AND runtime_seconds IN (300,900)
@@ -343,7 +396,7 @@ impl Ledger {
         let owner = &binding.owner;
         let (runtime, version, memory) = binding.storage_profile();
         tx.execute(
-            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,'reserved',?7,?8,?7,?9,?10,?11)",
+            "INSERT INTO requests VALUES (?1,?2,?3,?4,?5,?6,'reserved',?7,?8,?7,?9,?10,?11,'none',0)",
             params![
                 owner.request_id().to_string(),
                 owner.principal().to_string(),
@@ -362,6 +415,8 @@ impl Ledger {
         let snapshot = RequestSnapshot {
             binding: binding.clone(),
             state: LedgerState::Reserved,
+            worker_evidence: WorkerEvidence::None,
+            cancel_requested: false,
             created_at: now,
             expires_at: expires,
             updated_at: now,
@@ -422,6 +477,17 @@ impl Ledger {
         let mut snapshot =
             lookup(&tx, claim.binding.owner.request_id())?.ok_or(LedgerError::UnknownRequest)?;
         require_binding(&snapshot, &claim.binding)?;
+        if matches!(
+            snapshot.state,
+            LedgerState::Dispatched | LedgerState::Terminal(_)
+        ) {
+            // A result/cancel observation may win the race with a delayed
+            // dispatch acknowledgement or transport failure. Never demote it.
+            return match evidence {
+                DispatchEvidence::Confirmed | DispatchEvidence::Uncertain => Ok(snapshot),
+                DispatchEvidence::Rejected(_) => Err(LedgerError::InvalidTransition),
+            };
+        }
         if snapshot.state != LedgerState::Dispatching {
             return Err(LedgerError::InvalidTransition);
         }
@@ -448,6 +514,124 @@ impl Ledger {
         tx.commit().map_err(storage)?;
         Ok(snapshot)
     }
+
+    /// Reconcile a correlated node result or cancellation observation in one
+    /// transaction. The transport supplied the authenticated call and decoded
+    /// receipt; require the original owner, node key, ID and exact profile.
+    /// No transport retry or external effect is performed here.
+    pub fn reconcile_worker(
+        &mut self,
+        call: &AuthenticatedNodeCall,
+        request_id: RequestId,
+        reply: &NodeReply,
+        now: i64,
+    ) -> Result<RequestSnapshot, LedgerError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let mut snapshot = lookup(&tx, request_id)?.ok_or(LedgerError::UnknownRequest)?;
+        let binding = &snapshot.binding;
+        binding
+            .owner
+            .verify_followup(call, request_id)
+            .map_err(|_| LedgerError::BindingMismatch)?;
+        if !matches!(
+            binding.owner.kind(),
+            RequestKind::OrdinaryExecution | RequestKind::ProfiledExecution
+        ) || reply.identity().request_id() != request_id
+            || reply.identity().node() != binding.owner.node()
+            || reply.identity().profile() != binding.profile
+        {
+            return Err(LedgerError::BindingMismatch);
+        }
+        if !matches!(
+            snapshot.state,
+            LedgerState::Dispatching
+                | LedgerState::Uncertain
+                | LedgerState::Dispatched
+                | LedgerState::Terminal(_)
+        ) {
+            // A never-claimed or proven rejected request cannot have a
+            // legitimate worker receipt under this immutable binding.
+            return Err(LedgerError::InvalidTransition);
+        }
+        let (next_state, next_evidence, cancel) = match reply.observation() {
+            NodeObservation::Start(_) => return Err(LedgerError::InvalidTransition),
+            NodeObservation::Result(ResultObservation::Active {
+                state, progress, ..
+            }) => {
+                if matches!(snapshot.state, LedgerState::Terminal(_)) {
+                    return Err(LedgerError::InvalidTransition);
+                }
+                let observed = match state {
+                    ActiveState::Queued => WorkerEvidence::Queued,
+                    ActiveState::Running => WorkerEvidence::Running,
+                };
+                (
+                    LedgerState::Dispatched,
+                    snapshot.worker_evidence.max(observed),
+                    snapshot.cancel_requested || progress.is_some_and(|p| p.cancel_requested),
+                )
+            }
+            NodeObservation::Cancel(CancelObservation::Requested) => {
+                if matches!(snapshot.state, LedgerState::Terminal(_)) {
+                    // A delayed cancel acknowledgement must not reopen a job.
+                    return Ok(snapshot);
+                }
+                (LedgerState::Dispatched, snapshot.worker_evidence, true)
+            }
+            NodeObservation::Result(ResultObservation::Terminal { state, .. }) => {
+                terminal_observation(&snapshot, *state, WorkerEvidence::TerminalResult)?
+            }
+            NodeObservation::Result(ResultObservation::Expired { state }) => {
+                terminal_observation(&snapshot, *state, WorkerEvidence::TerminalExpired)?
+            }
+            NodeObservation::Cancel(CancelObservation::Terminal(state)) => {
+                terminal_observation(&snapshot, *state, WorkerEvidence::TerminalStatus)?
+            }
+        };
+        if next_state == snapshot.state
+            && next_evidence == snapshot.worker_evidence
+            && cancel == snapshot.cancel_requested
+        {
+            return Ok(snapshot);
+        }
+        let stamp = snapshot.updated_at.max(now);
+        let changed = tx.execute(
+            "UPDATE requests SET state=?1,worker_evidence=?2,cancel_requested=?3,updated_at=?4 WHERE request_id=?5 AND state=?6",
+            params![next_state.as_storage(), next_evidence.as_storage(), i64::from(cancel), stamp,
+                request_id.to_string(), snapshot.state.as_storage()],
+        ).map_err(storage)?;
+        if changed != 1 {
+            return Err(LedgerError::InvalidTransition);
+        }
+        snapshot.state = next_state;
+        snapshot.worker_evidence = next_evidence;
+        snapshot.cancel_requested = cancel;
+        snapshot.updated_at = stamp;
+        tx.commit().map_err(storage)?;
+        Ok(snapshot)
+    }
+}
+
+fn terminal_observation(
+    snapshot: &RequestSnapshot,
+    state: TerminalState,
+    evidence: WorkerEvidence,
+) -> Result<(LedgerState, WorkerEvidence, bool), LedgerError> {
+    if let LedgerState::Terminal(prior) = snapshot.state
+        && prior != state
+    {
+        return Err(LedgerError::InvalidTransition);
+    }
+    // An expired tombstone cannot be reopened by an out-of-order earlier
+    // result; a cancel-only status can acquire more informative evidence.
+    Ok((
+        LedgerState::Terminal(state),
+        snapshot.worker_evidence.max(evidence),
+        snapshot.cancel_requested,
+    ))
 }
 
 // Validate the actual table contract instead of trusting header markers.
@@ -482,6 +666,8 @@ fn validate_schema(db: &Connection) -> Result<RequestId, LedgerError> {
             ("runtime_seconds", "INTEGER", 0, 0),
             ("profile_version", "INTEGER", 0, 0),
             ("memory_max_bytes", "INTEGER", 0, 0),
+            ("worker_evidence", "TEXT", 1, 0),
+            ("cancel_requested", "INTEGER", 1, 0),
         ],
     )?;
     validate_table(
@@ -570,12 +756,13 @@ fn kind_storage(kind: RequestKind) -> &'static str {
 }
 fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, LedgerError> {
     let row = db.query_row(
-        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes FROM requests WHERE request_id=?1",
+        "SELECT principal,node,host_key,kind,payload_digest,state,created_at,expires_at,updated_at,runtime_seconds,profile_version,memory_max_bytes,worker_evidence,cancel_requested FROM requests WHERE request_id=?1",
         [id.to_string()], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
             row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
             row.get::<_, i64>(6)?, row.get::<_, i64>(7)?, row.get::<_, i64>(8)?,
             row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?, row.get::<_, Option<i64>>(11)?,
+            row.get::<_, String>(12)?, row.get::<_, i64>(13)?,
         )),
     ).optional().map_err(storage)?;
     let Some((
@@ -591,6 +778,8 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
         runtime,
         version,
         memory,
+        worker_evidence,
+        cancel_requested,
     )) = row
     else {
         return Ok(None);
@@ -614,6 +803,15 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
     );
     let digest = digest.parse().map_err(|_| LedgerError::InvalidSchema)?;
     let state = LedgerState::from_storage(&state)?;
+    let worker_evidence = WorkerEvidence::from_storage(&worker_evidence)?;
+    let cancel_requested = match cancel_requested {
+        0 => false,
+        1 => true,
+        _ => return Err(LedgerError::InvalidSchema),
+    };
+    if !worker_evidence.consistent(state, cancel_requested) {
+        return Err(LedgerError::InvalidSchema);
+    }
     let profile = match (runtime, version, memory) {
         (None, None, None) => None,
         (Some(runtime), Some(version), memory) => Some(
@@ -634,6 +832,8 @@ fn lookup(db: &Connection, id: RequestId) -> Result<Option<RequestSnapshot>, Led
     Ok(Some(RequestSnapshot {
         binding,
         state,
+        worker_evidence,
+        cancel_requested,
         created_at: created,
         expires_at: expires,
         updated_at: updated,
