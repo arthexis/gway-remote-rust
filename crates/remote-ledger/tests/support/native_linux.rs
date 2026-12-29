@@ -243,11 +243,19 @@ fn native_evidence_links_dispatch_and_exit_and_stays_out_of_views() {
             ("worker".into(), "succeeded".into(), false, Some(0))
         ]
     );
-    for sql in [
-        "UPDATE linux_process_evidence SET exit_code=8 WHERE identity_json IS NULL",
-        "DELETE FROM linux_process_evidence",
-    ] {
-        assert!(connection.execute(sql, []).is_err(), "{sql}");
+    for recursive in [false, true] {
+        connection
+            .pragma_update(None, "recursive_triggers", recursive)
+            .unwrap();
+        for sql in [
+            "INSERT OR REPLACE INTO linux_process_evidence SELECT request_id,event_no,'{}',NULL,NULL,NULL FROM linux_process_evidence WHERE identity_json IS NOT NULL",
+            "INSERT OR REPLACE INTO linux_process_evidence SELECT request_id,event_no,NULL,exit_code,signal,'deadline' FROM linux_process_evidence WHERE identity_json IS NULL",
+            "INSERT INTO linux_process_evidence SELECT request_id,event_no,'{}',NULL,NULL,NULL FROM linux_process_evidence WHERE identity_json IS NOT NULL ON CONFLICT(request_id,event_no) DO UPDATE SET identity_json=excluded.identity_json",
+            "UPDATE linux_process_evidence SET exit_code=8 WHERE identity_json IS NULL",
+            "DELETE FROM linux_process_evidence",
+        ] {
+            assert!(connection.execute(sql, []).is_err(), "{sql}");
+        }
     }
     for view in ["request_current", "request_history"] {
         assert!(
@@ -288,4 +296,94 @@ fn legacy_schema_requires_explicit_migration_and_open_keeps_bytes() {
         Err(LedgerError::InvalidSchema)
     ));
     assert!(std::fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn recovered_linux_receipt_does_not_reopen_expired_output() {
+    use super::worker_reconciliation::{reply, result};
+    use remote_ledger::WorkerEvidence;
+
+    for expire_first in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let limit = 16.try_into().unwrap();
+        let binding = fixture_binding(1, ORDINARY);
+        let request = id(&binding);
+        let mut writer = WriterSession::create_new(&path, limit).unwrap();
+        let ClaimOutcome::Claimed(claim) = writer.reserve_and_claim(&binding, 100, 200).unwrap()
+        else {
+            panic!("missing claim");
+        };
+        let completion = writer
+            .launch_linux(claim, &mut Command::new("/bin/true"), 101)
+            .unwrap()
+            .wait(
+                Instant::now() + Duration::from_secs(5),
+                &Cancel::new().unwrap(),
+            )
+            .unwrap();
+        let mut pending = Some(completion);
+        if !expire_first {
+            pending.take().unwrap().persist(&mut writer, 102).unwrap();
+        }
+
+        let node = binding.owner().node().as_str();
+        let terminal = TerminalState::Succeeded;
+        let mut expired = result("succeeded");
+        expired["truncated"] = true.into();
+        expired["exit_code"] = serde_json::Value::Null;
+        expired["result_available"] = false.into();
+        expired["reason"] = "result_expired".into();
+        writer
+            .reconcile_local(
+                &binding,
+                &reply(node, request, "result", None, expired),
+                103,
+            )
+            .unwrap();
+        if let Some(completion) = pending {
+            assert_eq!(
+                writer.recover_linux(request, 103).unwrap().receipt(),
+                Some(ResultObservation::Expired { state: terminal })
+            );
+            assert_eq!(
+                completion.persist(&mut writer, 104).unwrap(),
+                ResultObservation::Expired { state: terminal }
+            );
+        }
+        let mut late = result("succeeded");
+        late["stdout"] = "synthetic late output".into();
+        writer
+            .reconcile_local(&binding, &reply(node, request, "result", None, late), 104)
+            .unwrap();
+        drop(writer);
+
+        let mut writer = reopen(&path, limit);
+        let recovered = writer.recover_linux(request, 105).unwrap();
+        assert_eq!(
+            recovered.receipt(),
+            Some(ResultObservation::Expired { state: terminal })
+        );
+        let stored = writer.get(request).unwrap().unwrap();
+        assert_eq!(stored.worker_evidence(), WorkerEvidence::TerminalExpired);
+        assert_eq!(stored.legacy_exit_code(), Some(0));
+        assert!(matches!(
+            writer.reserve_and_claim(&binding, 106, 206).unwrap(),
+            ClaimOutcome::Prior(_)
+        ));
+        drop(writer);
+        // This uses a different event number and collides only on the
+        // partial exit index. The referenced event is otherwise valid.
+        if !expire_first {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;")
+                .unwrap();
+            let rejected=db.execute(
+                "INSERT OR REPLACE INTO linux_process_evidence
+                 SELECT request_id,event_no,NULL,0,NULL,'deadline' FROM request_current WHERE request_id=?1",
+                [request.to_string()],
+            ).unwrap_err();
+            assert!(rejected.to_string().contains("immutable ledger row"));
+        }
+    }
 }

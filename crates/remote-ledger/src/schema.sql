@@ -211,6 +211,13 @@ CREATE TABLE linux_process_evidence (
 CREATE UNIQUE INDEX linux_identity_once ON linux_process_evidence(request_id) WHERE identity_json IS NOT NULL;
 CREATE UNIQUE INDEX linux_exit_once ON linux_process_evidence(request_id) WHERE identity_json IS NULL;
 CREATE TRIGGER linux_evidence_insert BEFORE INSERT ON linux_process_evidence BEGIN
+    -- REPLACE can delete the conflicting row without running the delete
+    -- trigger. Check the primary key and both partial unique indexes first.
+    SELECT CASE WHEN EXISTS(
+      SELECT 1 FROM linux_process_evidence
+        WHERE request_id=NEW.request_id AND (
+          event_no=NEW.event_no OR (identity_json IS NULL)=(NEW.identity_json IS NULL)))
+      THEN RAISE(ABORT,'immutable ledger row') END;
     SELECT CASE WHEN NEW.identity_json IS NOT NULL AND NOT EXISTS(
       SELECT 1 FROM request_events WHERE request_id=NEW.request_id AND event_no=NEW.event_no
         AND origin='dispatch' AND state='dispatched')
@@ -218,7 +225,8 @@ CREATE TRIGGER linux_evidence_insert BEFORE INSERT ON linux_process_evidence BEG
     SELECT CASE WHEN NEW.identity_json IS NULL AND (
       NOT EXISTS(SELECT 1 FROM linux_process_evidence WHERE request_id=NEW.request_id AND identity_json IS NOT NULL AND event_no<NEW.event_no)
       OR NOT EXISTS(SELECT 1 FROM request_events WHERE request_id=NEW.request_id AND event_no=NEW.event_no
-        AND origin='worker' AND worker_evidence='terminal_result' AND legacy_exit_code IS NEW.exit_code))
+        AND origin='worker' AND worker_evidence IN ('terminal_result','terminal_expired')
+        AND legacy_exit_code IS NEW.exit_code))
       THEN RAISE(ABORT,'invalid exit event') END;
 END;
 CREATE TRIGGER linux_evidence_no_update BEFORE UPDATE ON linux_process_evidence BEGIN SELECT RAISE(ABORT,'immutable ledger row'); END;

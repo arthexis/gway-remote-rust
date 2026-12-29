@@ -31,6 +31,10 @@ pub struct CompletedLinuxExecution {
 pub enum LinuxRecovery {
     Active(ProcessHandle),
     Exited(ObservedExit),
+    Expired {
+        state: TerminalState,
+        evidence: Option<ObservedExit>,
+    },
     Uncertain,
 }
 
@@ -39,6 +43,7 @@ impl LinuxRecovery {
     pub fn receipt(&self) -> Option<ResultObservation> {
         match self {
             Self::Exited(exit) => Some(exit_receipt(*exit)),
+            Self::Expired { state, .. } => Some(ResultObservation::Expired { state: *state }),
             _ => None,
         }
     }
@@ -97,12 +102,23 @@ impl WriterSession {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let mut row = lookup(&tx, id)?.ok_or(LedgerError::UnknownRequest)?;
-        if let Some(exit) = stored_exit(&tx, id)? {
-            if row.state != LedgerState::Terminal(exit_state(exit))
-                || row.legacy_exit_code != exit.code
-            {
-                return Err(LedgerError::InvalidSchema.into());
-            }
+        let exit = stored_exit(&tx, id)?;
+        if let Some(exit) = exit
+            && (row.state != LedgerState::Terminal(exit_state(exit))
+                || row.legacy_exit_code != exit.code)
+        {
+            return Err(LedgerError::InvalidSchema.into());
+        }
+        if row.worker_evidence == WorkerEvidence::TerminalExpired
+            && let LedgerState::Terminal(state) = row.state
+            && (exit.is_some() || stored_identity(&tx, id)?.is_some())
+        {
+            return Ok(LinuxRecovery::Expired {
+                state,
+                evidence: exit,
+            });
+        }
+        if let Some(exit) = exit {
             return Ok(LinuxRecovery::Exited(exit));
         }
         if !matches!(
@@ -165,26 +181,40 @@ impl CompletedLinuxExecution {
             .map_err(storage)?;
         let mut row = bound_row(&tx, writer.ledger.identity, &self.claim)?;
         let id = self.claim.binding.owner.request_id();
-        if !matches!(row.state, LedgerState::Dispatched | LedgerState::Uncertain)
-            || stored_identity(&tx, id)? != Some(self.identity)
-        {
+        let state = exit_state(self.exit);
+        let expired = row.worker_evidence == WorkerEvidence::TerminalExpired;
+        let expected_state = if expired {
+            row.state == LedgerState::Terminal(state)
+                && (row.legacy_exit_code.is_none() || row.legacy_exit_code == self.exit.code)
+        } else {
+            matches!(row.state, LedgerState::Dispatched | LedgerState::Uncertain)
+        };
+        if !expected_state || stored_identity(&tx, id)? != Some(self.identity) {
             return Err(LedgerError::InvalidTransition.into());
         }
-        let state = exit_state(self.exit);
         let cancel_requested =
             row.cancel_requested || self.exit.stop_requested == Some(StopRequest::Cancellation);
-        append_event(
-            &tx,
-            &mut row,
-            EventObservation {
-                state: LedgerState::Terminal(state),
-                worker_evidence: WorkerEvidence::TerminalResult,
-                cancel_requested,
-                legacy_exit_code: self.exit.code,
-                origin: EventOrigin::Worker,
-            },
-            now,
-        )?;
+        if !expired
+            || row.legacy_exit_code != self.exit.code
+            || row.cancel_requested != cancel_requested
+        {
+            append_event(
+                &tx,
+                &mut row,
+                EventObservation {
+                    state: LedgerState::Terminal(state),
+                    worker_evidence: if expired {
+                        WorkerEvidence::TerminalExpired
+                    } else {
+                        WorkerEvidence::TerminalResult
+                    },
+                    cancel_requested,
+                    legacy_exit_code: self.exit.code,
+                    origin: EventOrigin::Worker,
+                },
+                now,
+            )?;
+        }
         let stop = self.exit.stop_requested.map(|request| match request {
             StopRequest::Cancellation => "cancel",
             StopRequest::Deadline => "deadline",
@@ -196,7 +226,11 @@ impl CompletedLinuxExecution {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        Ok(exit_receipt(self.exit))
+        Ok(if expired {
+            ResultObservation::Expired { state }
+        } else {
+            exit_receipt(self.exit)
+        })
     }
 }
 

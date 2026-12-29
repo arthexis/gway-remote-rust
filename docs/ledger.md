@@ -468,3 +468,9 @@ Native recovery can return an available terminal receipt with a prior exit
 code after the ledger reaches TerminalExpired. Derive receipt availability
 from committed worker evidence and preserve the internal native wait facts.
 The current empty output does not change the expiry contract.
+
+The process evidence rejects conflicts on both its event key and its
+one-identity and one-exit indexes before SQLite applies conflict handling.
+A later correlated wait observation may retain the actual code after
+result expiry. Recovery still emits the expired receipt, with the code
+kept only as internal evidence.
