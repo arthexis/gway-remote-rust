@@ -3,7 +3,9 @@ use remote_ledger::{
     ClaimOutcome, DispatchClaim, DispatchEvidence, Ledger, LedgerError, LedgerState,
     RequestBinding, RequestSnapshot, ReserveOutcome,
 };
-use remote_protocol::{RequestId, StartRejection};
+use remote_protocol::{
+    ExecutionProfile, ProfileBinding, ProfileWireVersion, RequestId, ShellCommand, StartRejection,
+};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,7 +72,7 @@ fn binding(
     kind: RequestKind,
     digest: &str,
 ) -> RequestBinding {
-    RequestBinding::new(
+    RequestBinding::from_trusted_digest(
         RequestOwner::from_trusted_ledger(
             format!("{id:032x}").parse().unwrap(),
             format!("{principal:024x}").parse().unwrap(),
@@ -79,7 +81,12 @@ fn binding(
             kind,
         ),
         digest.parse().unwrap(),
+        (kind == PROFILED).then_some(ProfileBinding::new(
+            ExecutionProfile::Standard,
+            ProfileWireVersion::RuntimeOnly,
+        )),
     )
+    .unwrap()
 }
 
 fn id(binding: &RequestBinding) -> RequestId {
@@ -596,4 +603,222 @@ fn opening_a_valid_ledger_reads_without_acquiring_a_write_lock_or_modifying_the_
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     assert_eq!(opened.get(id(&binding)).unwrap(), Some(expected));
     writer.execute_batch("ROLLBACK;").unwrap();
+}
+
+#[test]
+fn python_execution_digests_and_profiles_survive_reopen() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let corpus = include_str!("fixtures/legacy_execution_digests.jsonl");
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let mut cases = Vec::new();
+    let mut digests = std::collections::HashSet::new();
+
+    for (index, line) in (1..).zip(corpus.lines()) {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let name = case["name"].as_str().unwrap();
+        let version = case["profile_version"].as_u64();
+        let profile = version.map(|version| {
+            let profile = ProfileBinding::from_wire(
+                case["runtime_seconds"].as_u64().unwrap(),
+                version,
+                case["memory_max_bytes"].as_u64(),
+            )
+            .unwrap();
+            assert_eq!(
+                profile.profile().wire_name(),
+                case["profile"].as_str().unwrap()
+            );
+            profile
+        });
+        let owner = RequestOwner::from_trusted_ledger(
+            format!("{index:032x}").parse().unwrap(),
+            case["principal"].as_str().unwrap().parse().unwrap(),
+            case["node"].as_str().unwrap().parse().unwrap(),
+            case["host_key"].as_str().unwrap().parse().unwrap(),
+            if profile.is_some() {
+                PROFILED
+            } else {
+                ORDINARY
+            },
+        );
+        let command = ShellCommand::new(case["command"].as_str().unwrap().into()).unwrap();
+        let binding = RequestBinding::execution(owner, &command, profile).unwrap();
+        let digest = binding.payload_digest().to_string();
+        assert_eq!(digest, case["digest"].as_str().unwrap(), "{name}");
+        assert!(
+            digests.insert(digest),
+            "unexpected duplicate digest for {name}"
+        );
+        assert!(!format!("{binding:?}").contains("fixture-digest-6b329c"));
+
+        let snapshot = reserve(&mut ledger, &binding);
+        cases.push((
+            binding,
+            snapshot,
+            profile,
+            version,
+            case["memory_max_bytes"].as_i64(),
+        ));
+    }
+    drop(ledger);
+
+    let bytes = fs::read(&path).unwrap();
+    let marker = b"fixture-digest-6b329c";
+    assert!(!bytes.windows(marker.len()).any(|window| window == marker));
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    let observer = probe(&path);
+    for (binding, snapshot, profile, version, memory) in cases {
+        let read_back = reopened.get(id(&binding)).unwrap().unwrap();
+        assert_eq!(read_back.binding(), &binding);
+        assert_eq!(read_back.binding().profile(), profile);
+        assert_eq!(read_back, snapshot);
+        let stored: (Option<i64>, Option<i64>, Option<i64>) = observer
+            .query_row(
+                "SELECT runtime_seconds,profile_version,memory_max_bytes FROM requests WHERE request_id=?1",
+                [id(&binding).to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored,
+            (
+                profile.map(|p| i64::from(p.runtime_seconds())),
+                version.map(|v| v as i64),
+                memory
+            ),
+        );
+        assert_eq!(
+            reopened.reserve(&binding, 160, 600).unwrap(),
+            ReserveOutcome::Prior(snapshot)
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn binding_requires_the_right_family_for_profiles_and_only_execution_accepts_shell_payloads() {
+    let command = ShellCommand::new("opaque synthetic input".into()).unwrap();
+    let profile = ProfileBinding::new(ExecutionProfile::Standard, ProfileWireVersion::RuntimeOnly);
+    for (kind, given) in [
+        (PROFILED, None),
+        (ORDINARY, Some(profile)),
+        (DEPLOYMENT, Some(profile)),
+    ] {
+        let trusted = fixture_binding(1, kind);
+        assert_eq!(
+            RequestBinding::from_trusted_digest(
+                trusted.owner().clone(),
+                trusted.payload_digest(),
+                given
+            ),
+            Err(LedgerError::BindingMismatch),
+        );
+        assert_eq!(
+            RequestBinding::execution(trusted.owner().clone(), &command, given),
+            Err(LedgerError::BindingMismatch),
+        );
+    }
+    let deployment = fixture_binding(1, DEPLOYMENT);
+    assert_eq!(
+        RequestBinding::execution(deployment.owner().clone(), &command, None),
+        Err(LedgerError::BindingMismatch),
+    );
+}
+
+#[test]
+fn a_changed_profile_or_budget_conflicts_even_when_trusted_digest_is_unchanged() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let original = fixture_binding(1, PROFILED);
+    let mut ledger = Ledger::create_new(&path).unwrap();
+    let snapshot = reserve(&mut ledger, &original);
+    drop(ledger);
+
+    let mut reopened = Ledger::open_existing(&path).unwrap();
+    for profile in [
+        ProfileBinding::new(ExecutionProfile::Extended, ProfileWireVersion::RuntimeOnly),
+        ProfileBinding::new(
+            ExecutionProfile::Standard,
+            ProfileWireVersion::RuntimeAndMemory,
+        ),
+    ] {
+        let changed = RequestBinding::from_trusted_digest(
+            original.owner().clone(),
+            original.payload_digest(),
+            Some(profile),
+        )
+        .unwrap();
+        assert_eq!(
+            reopened.reserve(&changed, 160, 600),
+            Err(LedgerError::BindingMismatch)
+        );
+        assert!(matches!(
+            reopened.claim(&changed, 160),
+            Err(LedgerError::BindingMismatch)
+        ));
+    }
+    assert_eq!(reopened.get(id(&original)).unwrap(), Some(snapshot));
+}
+
+#[test]
+fn malformed_stored_profiles_fail_closed() {
+    let cases = [
+        (PROFILED, "runtime_seconds=NULL"),
+        (PROFILED, "runtime_seconds=NULL,profile_version=NULL"),
+        (PROFILED, "profile_version=1"),
+        (PROFILED, "profile_version=3"),
+        (PROFILED, "profile_version=3,memory_max_bytes=-1"),
+        (PROFILED, "profile_version=3,memory_max_bytes=1073741824"),
+        (PROFILED, "memory_max_bytes=134217728"),
+        (ORDINARY, "runtime_seconds=300,profile_version=2"),
+        (DEPLOYMENT, "runtime_seconds=300,profile_version=2"),
+    ];
+    for (kind, assignment) in cases {
+        let scratch = Scratch::new();
+        let path = scratch.ledger();
+        let binding = fixture_binding(1, kind);
+        let mut ledger = Ledger::create_new(&path).unwrap();
+        reserve(&mut ledger, &binding);
+        drop(ledger);
+
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints=ON; UPDATE requests SET {assignment};"
+            ))
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut reopened = Ledger::open_existing(&path).unwrap();
+        assert_eq!(
+            reopened.get(id(&binding)),
+            Err(LedgerError::InvalidSchema),
+            "{assignment}"
+        );
+        assert!(
+            matches!(
+                reopened.claim(&binding, 150),
+                Err(LedgerError::InvalidSchema)
+            ),
+            "{assignment}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn version_one_is_not_opened_or_migrated() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    drop(Ledger::create_new(&path).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=1;")
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        Ledger::open_existing(&path).err(),
+        Some(LedgerError::InvalidSchema)
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
 }
