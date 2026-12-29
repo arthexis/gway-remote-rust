@@ -1,9 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #23
+# GWay Remote Rust — corte de diseño posterior a #24
 
-Base integrada en main: `635a64cca2ce0ee2e77c0ed5a4a15a06b92838ce`.
-[PR #23](https://github.com/arthexis/gway-remote-rust/pull/23) y
-[CI del commit integrado 52450091983](https://github.com/arthexis/gway-remote-rust/actions/runs/52450091983):
-4/4 en verde y 181 pruebas Linux. Baseline Python:
+Base integrada en main: `488b0c108ea773fe54c58afa2b58b1d12f2660f1`.
+[CI de la rama de #24 antes de integrar](https://github.com/arthexis/gway-remote-rust/actions/runs/52451610047):
+4/4 en verde y 185 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -89,7 +88,7 @@ ensayar el [margen de seguimiento](ledger.md) con el máximo previsto de
 trabajos activos. La reversión del servicio con recibos posteriores sigue
 pendiente.
 
-## Margen de eventos en revisión
+## Margen de eventos integrado en #24
 
 La [PR #24](https://github.com/arthexis/gway-remote-rust/pull/24), implementación
 `eaed262b60b1cb6651017cd41aad4dadfec30bb9`, estima dentro de la transacción
@@ -98,6 +97,15 @@ código de salida tardío tras vencer el resultado. En la prueba de 72/76 KiB
 la admisión se cierra a tiempo para guardar el resultado. La estimación no
 reserva bloques físicos. Ante un fallo de escritura se debe verificar el
 estado durable y reconciliar sin repetir el despacho.
+
+## Seguimiento legacy en revisión
+
+La [PR #25](https://github.com/arthexis/gway-remote-rust/pull/25), implementación
+`ed29159f58e3bb1958f9d10f9ef8c1dbed8de4ff`, introduce consultas de
+resultado y cancelación con un canal confiable. Comprueba identidad, límites
+y correlación. Una respuesta ambigua conserva el estado durable. La prueba
+sintética no acredita un canal OpenSSH real. Quedan pendientes el adaptador,
+el envío inicial y las combinaciones de componentes Python y Rust.
 
 ## Decisiones de diseño pendientes de implementación
 

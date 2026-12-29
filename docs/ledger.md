@@ -336,7 +336,7 @@ under controlled maintenance and reconcile without replaying a claimed
 operation. Free space is sampled at creation and new admission. Other writers
 on the same volume can consume it before commit.
 
-### Accounting for pending events (PR #24 preview)
+### Accounting for pending events (integrated in #24)
 
 After the provisional inserts, subtract the current page count from the
 hard ceiling. Allow two pages for tree splits and count the remaining bytes
@@ -356,3 +356,16 @@ claims and cancellation with 512 through 8192 byte pages and mixed payloads.
 Fragmentation, deeper splits, journal space and concurrent volume use can
 still cause failures. The allowance is an admission estimate. Never infer
 a terminal outcome or permission to resend from a storage error.
+
+## In-flight legacy follow-ups (PR #25 preview)
+
+Capture the ledger identity, binding and original timestamps. On return,
+recheck them against the writer and reconcile against its latest state.
+A response from a different store or contradicted by proven rejection
+cannot be released. Pending cancellation is distinct from a terminal result.
+A late acknowledgement cannot reopen a completed job. Consumers must use
+the returned snapshot for current state even when the wire reply is older.
+
+An ambiguous exchange leaves the previous durable observation intact. A
+lost response cannot authorize another claim. After restart, reconcile the
+original identity through the current authenticated route.
