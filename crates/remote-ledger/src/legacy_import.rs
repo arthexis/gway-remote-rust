@@ -78,6 +78,18 @@ impl std::error::Error for LegacyProjectionError {}
 /// Exact old ledger time format, representable as signed epoch microseconds.
 /// Never round deadlines or reinterpret a timezone-less date as UTC.
 fn micros(value: &str) -> Result<i64, LegacyProjectionError> {
+    // The parser may truncate fractions after nine digits. Inspect the
+    // original fractional token before parsing so a nonzero digit beyond
+    // microsecond precision cannot disappear (including after nanoseconds).
+    if let Some((_, fraction)) = value.split_once('.')
+        && fraction
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .skip(6)
+            .any(|digit| digit != b'0')
+    {
+        return Err(LegacyProjectionError::InvalidTimestamp);
+    }
     let epoch = OffsetDateTime::parse(value, &Rfc3339)
         .map_err(|_| LegacyProjectionError::InvalidTimestamp)?
         .unix_timestamp_nanos();
