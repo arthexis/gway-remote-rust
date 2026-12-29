@@ -472,7 +472,9 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
         CredentialId, CredentialRecord, CredentialScope, CredentialSnapshot, RequestKind,
         RequestOwner,
     };
-    use remote_ledger::{LedgerState, RequestBinding, WriterSession};
+    use remote_ledger::{
+        HistoricalPythonOwner, LedgerState, PythonOwnership, RequestBinding, WriterSession,
+    };
     use remote_protocol::{
         LegacyCursor, NodeObservation, RequestId, ResultObservation, ShellCommand, TerminalState,
     };
@@ -603,7 +605,17 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
     .unwrap();
     let record_limit = NonZeroU32::new(8).unwrap();
     let directory_path = directory.join("client-ledger");
-    let mut writer = WriterSession::create_gateway(&directory_path, record_limit, &[]).unwrap();
+    let historical = RequestId::generate().unwrap();
+    let mut writer = WriterSession::create_gateway(
+        &directory_path,
+        record_limit,
+        &[HistoricalPythonOwner {
+            request_id: historical,
+            principal: principal.id(),
+            node: node.clone(),
+        }],
+    )
+    .unwrap();
     writer.reserve(&binding, now(), now() + 60).unwrap();
     let ready = PendingSubmit::new(binding)
         .unwrap()
@@ -655,6 +667,23 @@ fn real_pilot_client_submits_and_reconciles_over_dedicated_port() {
     use remote_transport::watchtower::{ExecutionRoutes, RouteError, Submission};
 
     let mut routes = ExecutionRoutes::with_pilot(node.clone());
+    let historical_args = GatewayExecArgs::decode(
+        &serde_json::to_vec(&serde_json::json!({
+            "node": node.as_str(),
+            "request_id": historical.to_string(),
+            "command": "exit 0",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let Submission::PythonPrior(prior) = routes
+        .submit(&source, principal, &mut writer, historical_args, now())
+        .unwrap()
+    else {
+        panic!("a historical Python ID must stay with its original authority");
+    };
+    assert_eq!(prior.ownership(), PythonOwnership::Historical);
+
     let gateway_id = RequestId::generate().unwrap();
     let args = GatewayExecArgs::decode(
         serde_json::to_vec(&serde_json::json!({
