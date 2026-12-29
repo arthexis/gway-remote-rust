@@ -3,7 +3,7 @@
 See [design status](design-status.md) for the integrated baseline, preview
 limits, and pending runtime decisions.
 
-Status: schema 9 integrated in #19 and unshipped. PR #21 integrated offline staging. PR #22 previews external evidence.
+Status: schema 9 integrated in #19 and unshipped. PR #21 integrated offline staging. integrated in #22s external evidence.
 This file will be updated in the same PR as each physical schema change. The
 DDL in the ledger crate, its schema version, and conformance tests are
 authoritative. Proposed entities are marked as such.
@@ -271,7 +271,7 @@ distinct from that allocation. Auto is a selector. Validate bounded values
 against versioned policy rules instead of seeding every possible pair.
 Verify correlated receipts and recover the same choice after restart.
 
-## External verification marker (PR #22 preview)
+## External verification marker (integrated in #22)
 
 The private file `.remote-ledger-legacy-v1` is a compact JSON array with
 one trailing LF. In order it carries the tag `gway-legacy-stage-v1`, schema
@@ -281,3 +281,13 @@ The two image hashes include every byte, including unused pages. Changes to
 backup metadata can invalidate the marker even with identical request JSONL.
 Keep its SHA-256 independently. This artifact adds no schema rows or worker
 receipts and cannot recover the private payload on its own.
+
+## Active writer limits (PR #23 preview)
+
+Schema 9 keeps no per-request quota or durable policy row. The main file
+length includes free SQLite pages. Compare it to page count times page size
+on bounded reopen and before new admission. Check logical pages again inside
+the transaction after inserting the request, private payload and first event.
+A rollback removes the entire attempted insertion, including overflow pages.
+The hard page limit also applies to later evidence. Preserve the last durable
+observation on write failure and reconcile against the same request identity.

@@ -1,9 +1,9 @@
-# GWay Remote Rust — corte de diseño posterior a #21
+# GWay Remote Rust — corte de diseño posterior a #22
 
-Base integrada en main: `88b6dfc0f232f5f6d322d813395df18f5a971f9e`.
-[PR #21](https://github.com/arthexis/gway-remote-rust/pull/21) y
-[CI del commit integrado 52440990797](https://github.com/arthexis/gway-remote-rust/actions/runs/52440990797):
-4/4 en verde y 166 pruebas Linux. Baseline Python:
+Base integrada en main: `b4d86ce6cf172b46973c8a78d422fde8a8305c06`.
+[PR #22](https://github.com/arthexis/gway-remote-rust/pull/22) y
+[CI del commit integrado 52442984651](https://github.com/arthexis/gway-remote-rust/actions/runs/52442984651):
+4/4 en verde y 175 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -70,7 +70,7 @@ El [procedimiento](migration.md) exige una fuente protegida estable y un
 destino nuevo. Quedan pendientes la instalación, la reconciliación integral,
 los límites físicos del servicio y la reversión que conserve recibos nuevos.
 
-## Comprobante offline en revisión
+## Comprobante offline integrado en #22
 
 La [PR #22](https://github.com/arthexis/gway-remote-rust/pull/22) coteja la
 copia original retenida y el destino confirmado con el manifiesto de confianza
@@ -78,6 +78,16 @@ previo. Exige exclusión del escritor y rechaza eventos posteriores. La
 publicación atómica requiere enlaces físicos locales. En Windows queda
 pendiente la barrera externa de persistencia del directorio. La evidencia
 caduca al perder el control exclusivo de los archivos.
+
+## Admisión del escritor en revisión
+
+La [PR #23](https://github.com/arthexis/gway-remote-rust/pull/23) introduce
+límites por sesión para el archivo principal y una muestra de espacio libre
+antes de aceptar un ID nuevo. Una página adicional puede resultar insuficiente
+para completar las transiciones pendientes. Antes de instalar, dimensionar y
+ensayar el [margen de seguimiento](ledger.md) con el máximo previsto de
+trabajos activos. La reversión del servicio con recibos posteriores sigue
+pendiente.
 
 ## Decisiones de diseño pendientes de implementación
 
