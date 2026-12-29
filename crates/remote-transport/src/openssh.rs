@@ -14,6 +14,10 @@ impl OpenSshPlan {
         principal: AuthorizedPrincipal,
     ) -> Result<Self, AuthError> {
         let target = source.ssh_target(route, principal)?;
+        Ok(Self::from_target(route, &target))
+    }
+
+    fn from_target(route: &NodeRoute, target: &remote_auth::LegacySshTarget) -> Self {
         let endpoint = route.endpoint();
         let mut args: Vec<String> = ["-F", "/dev/null", "-T"]
             .into_iter()
@@ -50,7 +54,7 @@ impl OpenSshPlan {
             endpoint.address().to_string(),
             "gway-exec-protocol-v1".into(),
         ]);
-        Ok(Self(args))
+        Self(args)
     }
 
     /// Pass as separate arguments to the trusted OpenSSH executable with
@@ -59,3 +63,8 @@ impl OpenSshPlan {
         &self.0
     }
 }
+
+#[cfg(target_os = "linux")]
+mod channel;
+#[cfg(target_os = "linux")]
+pub use channel::SshCancel;

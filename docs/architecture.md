@@ -130,10 +130,19 @@ and strict reply correlation. Once writing begins, an exchange failure
 means uncertainty. Only reconciliation can release the validated response.
 See [adapter duties](authority.md) and [race handling](ledger.md).
 
-## Unix OpenSSH preflight (PR #26 preview)
+## Unix OpenSSH preflight (integrated in #26)
 
 Prepare one fixed forced-command argument vector from the protected
 enrollment and the current principal. Keep account, identity and host file
 paths private. Do not log arguments or turn them into a shell command.
 Preflight stops before process creation and yields no authenticated call.
 See [material requirements](authority.md) and [activation gates](migration.md).
+
+## Linux OpenSSH channel (PR #27 preview)
+
+The Linux adapter opens one fixed OpenSSH subprocess for a claimed result
+or cancel exchange. It supplies the verified public pins through a sealed
+memfd and the private identity through its retained descriptor. The adapter
+uses nonblocking pipes, pidfd and eventfd with the exchange deadline.
+Readiness waits share that deadline. Synchronous filesystem reads, authority
+callbacks, process creation and teardown can take longer.

@@ -1,8 +1,8 @@
-# GWay Remote Rust — corte de diseño posterior a #25
+# GWay Remote Rust — corte de diseño posterior a #26
 
-Base integrada en main: `ebcea874b8763636cb39b95465d0f23237164cd0`.
-[CI de la rama de #25 antes de integrar](https://github.com/arthexis/gway-remote-rust/actions/runs/52453469808):
-4/4 en verde y 191 pruebas Linux. Baseline Python:
+Base integrada en main: `9c31c4584327ec4dbe476a78361869bc6f25f626`.
+[CI de la rama de #26 antes de integrar](https://github.com/arthexis/gway-remote-rust/actions/runs/52455260662):
+4/4 en verde y 198 pruebas Linux. Baseline Python:
 `0731157f7281f8be82d7766f3c5ebc1bc39cd50f`.
 
 ## Integrado en el repositorio
@@ -107,7 +107,7 @@ y correlación. Una respuesta ambigua conserva el estado durable. La prueba
 sintética no acredita un canal OpenSSH real. Quedan pendientes el adaptador,
 el envío inicial y las combinaciones de componentes Python y Rust.
 
-## Preparación local de OpenSSH en revisión
+## Preparación local de OpenSSH integrada en #26
 
 La [PR #26](https://github.com/arthexis/gway-remote-rust/pull/26), implementación
 `d986bb5a060763c2ee2573790bdac40540b117f4`, vuelve a resolver la ruta Unix,
@@ -115,6 +115,16 @@ valida los archivos y prepara argumentos separados para el comando fijo.
 El plan contiene rutas sensibles. La instalación debe permanecer protegida
 y estable hasta que OpenSSH abra los archivos. Quedan pendientes el proceso,
 la autenticación del par y la comprobación de autoridad en el canal real.
+
+## Canal Linux OpenSSH en revisión
+
+La PR #27 añade un proceso OpenSSH para consultar resultados y solicitar
+cancelación sobre claims existentes. Conserva descriptores de los materiales,
+comprueba el diagnóstico local de autenticación y verifica la autoridad
+vigente antes de escribir. Usa el mismo plazo para las esperas de E/S y
+recoge el proceso al abortar. Tras empezar el envío, un fallo deja la
+observación incierta y el claim consumido. La compatibilidad del diagnóstico
+se verificó con OpenSSH 10.0p2 en loopback y queda por validar con otros builds.
 
 ## Decisiones de diseño pendientes de implementación
 

@@ -13,3 +13,6 @@ workspace = true
 remote-auth = { path = "../remote-auth" }
 remote-ledger = { path = "../remote-ledger" }
 remote-protocol = { path = "../remote-protocol" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process", "event","pipe"] }

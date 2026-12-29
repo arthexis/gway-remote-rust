@@ -179,7 +179,7 @@ blocking operations, drain bounded stderr separately, enforce clean exit
 and reap resources on abort. In-memory conformance tests cannot validate
 OpenSSH, key material, OS deadlines or subprocess cleanup.
 
-## Unix SSH material (PR #26 preview)
+## Unix SSH material (integrated in #26)
 
 Re-resolve the execution route and compare the principal, intent, endpoint
 and class. Read the selected pin again and match endpoint and class. Take
@@ -199,3 +199,16 @@ replacement. Protect the entire installation tree, including ancestors,
 through the client's separate opens. Discard plans on configuration change.
 A future adapter must authenticate the actual peer and recheck authority
 on that channel before sending any request.
+
+## Proof on the live connection (PR #27 preview)
+
+Require strict host key checking and the positive public-key login diagnostic
+from the local OpenSSH process on its dedicated bounded log pipe. The parser
+expects the OpenSSH 10.0p2 format, including executable, PID, address and port.
+A format mismatch fails closed. Remote stdout carries the receipt. Remote
+stderr is discarded.
+
+Recheck current authority, the selected route, the identity inode and ctime,
+the verified hosts bytes and the complete plan after login and before writing.
+Use a dedicated account, accessible procfs and protected installation inputs.
+Rotate key files atomically.

@@ -116,9 +116,13 @@ impl PendingFollowup {
         if frame.len() > REQUEST_LIMIT {
             return Err(ExchangeError::Unsupported);
         }
-        let call = channel
-            .authenticate(deadline)
-            .map_err(|_| ExchangeError::Peer)?;
+        let call = channel.authenticate(deadline).map_err(|_| {
+            if Instant::now() >= deadline {
+                ExchangeError::DeadlineBeforeSend
+            } else {
+                ExchangeError::Peer
+            }
+        })?;
         self.prior
             .binding()
             .owner()
@@ -192,3 +196,6 @@ impl ReceivedFollowup {
 mod openssh;
 #[cfg(unix)]
 pub use openssh::OpenSshPlan;
+
+#[cfg(target_os = "linux")]
+pub use openssh::SshCancel;

@@ -9,6 +9,8 @@ const MATERIAL_LIMIT: usize = 131_072;
 /// Deliberately no Debug or serialization. Keep the installation tree and
 /// selected files protected and stationary through OpenSSH's separate opens.
 pub struct LegacySshTarget {
+    key: fs::File,
+    verified_hosts: Vec<u8>,
     user: String,
     hosts: String,
     identity: String,
@@ -16,6 +18,13 @@ pub struct LegacySshTarget {
 }
 
 impl LegacySshTarget {
+    /// Keep the selected inode open through OpenSSH authentication.
+    pub fn identity_descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self.key)
+    }
+    pub fn verified_hosts(&self) -> &[u8] {
+        &self.verified_hosts
+    }
     pub fn user(&self) -> &str {
         &self.user
     }
@@ -69,10 +78,12 @@ impl LegacyEnrollmentSource {
             return Err(AuthError::InvalidEndpoint);
         }
         // OpenSSH alone reads the private key. Only its metadata is checked here.
-        drop(key);
+
         let bytes = read_bounded(file, MATERIAL_LIMIT)?;
         let algorithms = check_pin(&bytes, &endpoint)?;
         Ok(LegacySshTarget {
+            key,
+            verified_hosts: bytes,
             user,
             hosts,
             identity,
