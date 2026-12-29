@@ -183,3 +183,37 @@ migration and rollback validation remain pending.
 | R8 transfer and artifacts | The pilot already has a packaged artifact with reviewed identity. Generic node transfer still needs a content-size and offset contract, owner-bound handles, verified digests, atomic publish and TTL. Start with an isolated download/upload round trip that tests partial transfer, restart, tampered digest and expired access. |
 | R9 federation | Keep provider discovery outside Remote execution. Add a synthetic provider dynamically to the existing discovery path, prove its tools appear and disappear without rebuilding the gateway, and exercise identity rejection and bounded discovery time. |
 | R10 deployment | The isolated pilot packaging and official installation path are evidence for lifecycle work. Provider-owned deployment compatibility remains a separate gate, including reversible handoff and preserved receipts. |
+
+
+### Canary profile admission
+
+The broker defaults to profiles off. The proposed canary configuration has
+`enable_profiles=true`, `retain_output=true` and
+`profile_policy="canary_v2_standard"`. The existing schema-13, delegated
+memory/pids, headroom and separate service subgroup prerequisites still apply.
+This policy admits only the exact v2 Standard binding (128 MiB and 300 s)
+with the runtime's 32-task ceiling. It records a capacity/admission refusal
+for a fresh v2 Extended or v3 binding. An already recorded request keeps
+its original owner, wire binding and receipt across changes of policy.
+A refused ID stays refused. Use a fresh ID for a newly authorized operation.
+
+The all-profile test fixture explicitly selects `laboratory_v2_v3`. That
+setting is for disposable tests, outside the physical canary procedure.
+An old experimental configuration with `enable_profiles=true` but no
+policy fails at startup. Legacy configurations with profiles off still
+open as before and do not require the new field. Neither v2 nor v3 wire
+syntax changes. No selection rule converts a v3 request into v2.
+
+The hosted SSH tests exercise the policy change using the same schema-13
+ledger. They read a previously admitted v3 receipt, reject fresh v2 Extended
+and v3 bindings without creating a cgroup, and verify the v2 Standard
+memory and task controls, persisted deadline and cancellation receipt. The
+physical procedure still requires the persistent recovery hold, validation
+of the effective systemd unit and approved post-reboot controller and
+headroom checks.
+
+Rollback preserves the schema-13 ledger separately. Revert the protected
+configuration to the baseline with profiles off and no policy field, and
+restore the previously verified legacy ledger and service only after the
+independent persistent-hold procedure. Keep both sets of request IDs and
+receipts. No previously admitted request is sent again to recover a result.

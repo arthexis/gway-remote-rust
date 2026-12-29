@@ -219,5 +219,5 @@ mod receiver;
 #[cfg(target_os = "linux")]
 pub use receiver::{
     DurableExecutionBackend, DurableExecutionError, ExecutionReceiver, LegacyExecutionBackend,
-    LinuxCanaryBackend, ReceiveError, relay_broker,
+    LinuxCanaryBackend, LinuxProfilePolicy, ReceiveError, relay_broker,
 };

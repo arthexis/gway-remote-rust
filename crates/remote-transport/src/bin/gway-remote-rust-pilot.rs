@@ -6,7 +6,9 @@ mod linux {
     use remote_ledger::{WriterByteBudget, WriterSession};
     use remote_protocol::{LEGACY_RUNTIME_SECONDS, LegacyOperation};
     use remote_runtime::linux::CgroupRoot;
-    use remote_transport::{ExecutionReceiver, LinuxCanaryBackend, relay_broker};
+    use remote_transport::{
+        ExecutionReceiver, LinuxCanaryBackend, LinuxProfilePolicy, relay_broker,
+    };
     use rustix::{
         event::{PollFd, PollFlags, Timespec, poll},
         fs::chown,
@@ -46,6 +48,7 @@ mod linux {
         retain_output: bool,
         #[serde(default)]
         enable_profiles: bool,
+        profile_policy: Option<LinuxProfilePolicy>,
     }
 
     #[derive(Debug)]
@@ -95,6 +98,7 @@ mod linux {
         let config: Config = serde_json::from_slice(&raw)?;
         if config.ssh_uid == config.workload_uid
             || config.ssh_gid == config.workload_gid
+            || config.enable_profiles != config.profile_policy.is_some()
             || (config.enable_profiles && !config.retain_output)
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -156,9 +160,9 @@ mod linux {
             shell.args(["-c", command.as_str()]);
             Some((shell, Duration::from_secs(u64::from(seconds))))
         };
-        let mut backend = if config.enable_profiles {
+        let mut backend = if let Some(policy) = config.profile_policy {
             LinuxCanaryBackend::new_contained_profiled(
-                writer, endpoint, principal, root, account, prepare,
+                writer, endpoint, principal, root, account, prepare, policy,
             )
         } else if config.retain_output {
             LinuxCanaryBackend::new_contained_retaining_output(

@@ -6,8 +6,9 @@ use remote_ledger::{
     LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot, RequestBinding, WorkerEvidence, WriterSession,
 };
 use remote_protocol::{
-    ActiveState, CancelObservation, LEGACY_RUNTIME_SECONDS, LegacyCursor, OutputChunk,
-    ProfileBinding, ResultObservation, ShellCommand, StartObservation, StartRejection,
+    ActiveState, CancelObservation, ExecutionProfile, LEGACY_RUNTIME_SECONDS, LegacyCursor,
+    OutputChunk, ProfileBinding, ProfileWireVersion, ResultObservation, ShellCommand,
+    StartObservation, StartRejection,
 };
 use remote_runtime::linux::{Cancel, CgroupRoot};
 use std::{
@@ -16,6 +17,30 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// Protected installation policy for first profile admission. Historical
+/// assignments are always handled through the original ledger binding.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinuxProfilePolicy {
+    CanaryV2Standard,
+    LaboratoryV2V3,
+}
+
+impl LinuxProfilePolicy {
+    fn admits(self, binding: ProfileBinding) -> bool {
+        match self {
+            Self::CanaryV2Standard => {
+                binding
+                    == ProfileBinding::new(
+                        ExecutionProfile::Standard,
+                        ProfileWireVersion::RuntimeOnly,
+                    )
+            }
+            Self::LaboratoryV2V3 => true,
+        }
+    }
+}
 
 struct Active {
     id: RequestId,
@@ -73,7 +98,7 @@ pub struct LinuxCanaryBackend<F> {
     endpoint: PinnedEndpoint,
     principal: PrincipalId,
     mode: Mode,
-    allow_profiles: bool,
+    profile_policy: Option<LinuxProfilePolicy>,
     prepare: F,
 }
 
@@ -97,7 +122,7 @@ where
             endpoint,
             principal,
             mode: Mode::Direct,
-            allow_profiles: false,
+            profile_policy: None,
             prepare,
         }
     }
@@ -136,6 +161,7 @@ where
         root: CgroupRoot,
         account: (u32, u32),
         prepare: F,
+        policy: LinuxProfilePolicy,
     ) -> Result<Self, DurableExecutionError> {
         if !writer.supports_linux_resources() {
             return Err(DurableExecutionError::Ledger(LedgerError::InvalidSchema));
@@ -145,7 +171,7 @@ where
         let mut backend = Self::new_contained_retaining_output(
             writer, endpoint, principal, root, account, prepare,
         )?;
-        backend.allow_profiles = true;
+        backend.profile_policy = Some(policy);
         Ok(backend)
     }
 
@@ -286,7 +312,10 @@ where
         let maximum = Duration::from_secs(u64::from(
             profile.map_or(LEGACY_RUNTIME_SECONDS, ProfileBinding::runtime_seconds),
         ));
-        let eligible = profile.is_none() || self.allow_profiles;
+        let eligible = profile.is_none_or(|binding| {
+            self.profile_policy
+                .is_some_and(|policy| policy.admits(binding))
+        });
         let occupied = state.active.is_some()
             || (eligible
                 && match &self.mode {

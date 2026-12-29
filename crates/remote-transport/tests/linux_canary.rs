@@ -1010,6 +1010,40 @@ fn delegated_tree_profile_receiver_persists_timeout_for_both_wire_versions() {
     use std::num::NonZeroU64;
 
     let Some(root) = tree_fixture() else { return };
+    let refused = Fixture::new();
+    let writer = WriterSession::create_bounded_profiled(
+        &refused.path(),
+        16.try_into().unwrap(),
+        WriterByteBudget {
+            admission_bytes: 8 * 1024 * 1024,
+            database_bytes: 16 * 1024 * 1024,
+            spare_bytes: NonZeroU64::new(16 * 1024 * 1024).unwrap(),
+        },
+    )
+    .unwrap();
+    let mut canary = LinuxCanaryBackend::new_contained_profiled(
+        writer,
+        refused.endpoint.clone(),
+        "000000000000000000000001".parse().unwrap(),
+        CgroupRoot::open(&root).unwrap(),
+        (65534, 65534),
+        |_: &LegacyRequest| panic!("a refused profile must not prepare the command"),
+        remote_transport::LinuxProfilePolicy::CanaryV2Standard,
+    )
+    .unwrap();
+    let request = refused.frame(LegacyOperation::SubmitProfile {
+        command: ShellCommand::new("exit 91".into()).unwrap(),
+        binding: ProfileBinding::from_wire(900, 2, None).unwrap(),
+    });
+    for _ in 0..2 {
+        assert_eq!(
+            refused.roundtrip(&mut canary, &request),
+            NodeObservation::Start(StartObservation::Rejected(
+                StartRejection::CapacityOrAdmission
+            ))
+        );
+    }
+    drop(canary);
     for profile in [
         ProfileBinding::from_wire(300, 2, None).unwrap(),
         ProfileBinding::from_wire(300, 3, Some(536_870_912)).unwrap(),
@@ -1032,6 +1066,7 @@ fn delegated_tree_profile_receiver_persists_timeout_for_both_wire_versions() {
             CgroupRoot::open(&root).unwrap(),
             (65534, 65534),
             |_: &LegacyRequest| Some((Command::new("/bin/false"), Duration::from_millis(750))),
+            remote_transport::LinuxProfilePolicy::LaboratoryV2V3,
         )
         .unwrap();
         let submit = fixture.frame(LegacyOperation::SubmitProfile {

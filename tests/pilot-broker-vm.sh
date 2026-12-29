@@ -274,7 +274,7 @@ def profile_parent(memory):
 subprocess.run(["systemctl", "stop", unit], check=True)
 ledger_path.rename(ledger_path.with_name("legacy-fixture.sqlite"))
 settings = json.loads(broker_config.read_text())
-settings.update(retain_output=True, enable_profiles=True)
+settings.update(retain_output=True, enable_profiles=True, profile_policy="laboratory_v2_v3")
 broker_config.write_text(json.dumps(settings))
 profile_parent("256M")
 standard3 = dict(profile_version=3, runtime_seconds=300, memory_max_bytes=536870912)
@@ -423,6 +423,50 @@ if real_seconds:
 
     deadline_before_rollback = deadline_receipt(ledger_path)
     print(f"real profile deadline: v{binding['profile_version']} {seconds}s, elapsed={elapsed:.2f}s", flush=True)
+
+# Narrow admission without changing ownership of already recorded receipts.
+subprocess.run(["systemctl", "stop", unit], check=True)
+settings["profile_policy"] = "canary_v2_standard"
+broker_config.write_text(json.dumps(settings))
+profile_parent("2G")
+v2_standard = dict(profile_version=2, runtime_seconds=300)
+v2_extended = dict(profile_version=2, runtime_seconds=900)
+v3_extended = dict(profile_version=3, runtime_seconds=900, memory_max_bytes=1073741824)
+canary_denials = (
+    ("ba" * 16, "extended", v2_extended),
+    ("be" * 16, "standard", standard3),
+    ("bc" * 16, "extended", v3_extended),
+)
+for identifier, name, binding in canary_denials:
+    for _ in range(2):
+        refusal = call("submit_profile", identifier, profile=name, command="exit 91", **binding)
+        assert (refusal["status"], refusal["reason"]) == ("rejected", "capacity_or_admission"), refusal
+    assert not Path(f"/sys/fs/cgroup/system.slice/{unit}.service/gway-{identifier}").exists()
+
+old_v3 = poll_profile("9" * 32, standard3, "failed")
+assert old_v3["profile_version"] == 3 and old_v3["runtime_seconds"] == 300
+identifier = "bd" * 16
+assert call("submit_profile", identifier, profile="standard",
+            command="printf canary-v2; exec /bin/sleep 20", **v2_standard)["status"] == "accepted"
+group = Path(f"/sys/fs/cgroup/system.slice/{unit}.service/gway-{identifier}")
+def canary_started():
+    for pid in (group / "cgroup.procs").read_text().splitlines():
+        try:
+            if (Path("/proc") / pid / "comm").read_text().strip() == "sleep":
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+wait_for(canary_started)
+assert (group / "memory.max").read_text().strip() == "134217728"
+assert (group / "pids.max").read_text().strip() == "32"
+assert call("cancel_profile", identifier, **v2_standard)["status"] == "cancel_requested"
+terminal = poll_profile(identifier, v2_standard, "cancelled")
+assert terminal["stdout"] == "canary-v2" and terminal["exit_code"] is None
+with sqlite3.connect(ledger_path.as_uri() + "?mode=ro", uri=True) as db:
+    assert db.execute("SELECT expires_at-created_at FROM request_current WHERE request_id=?",
+                      (identifier,)).fetchone() == (300 * 1_000_000,)
+print("canary allowlist: v2 Standard 128 MiB/300s/32 tasks, other profiles refused, prior receipts preserved")
 
 # Restore the original fixture before the existing Rust-client compatibility check.
 subprocess.run(["systemctl", "stop", unit], check=True)
