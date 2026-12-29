@@ -10,6 +10,8 @@ use std::{
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 mod classifier;
+#[cfg(target_os = "linux")]
+pub mod runner;
 
 const IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 const ROWS: u32 = 100_000;

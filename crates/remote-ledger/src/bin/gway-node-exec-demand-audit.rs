@@ -1,31 +1,60 @@
 use remote_ledger::demand_audit::legacy_snapshot_report;
+#[cfg(target_os = "linux")]
+use remote_ledger::demand_audit::runner::run_offline_job;
 use std::{env, path::Path, process::ExitCode};
 use time::{Date, format_description};
 
-fn run() -> Option<serde_json::Value> {
+fn utc_date(value: &std::ffi::OsStr) -> Option<Date> {
+    let format = format_description::parse_borrowed::<2>("[year]-[month]-[day]").ok()?;
+    Date::parse(value.to_str()?, &format).ok()
+}
+
+fn run() -> Option<()> {
     let mut args = env::args_os().skip(1);
-    let (snapshot, start, end) = (args.next()?, args.next()?, args.next()?);
+    let first = args.next()?;
+    #[cfg(target_os = "linux")]
+    if first == "--custody" {
+        let (manifest, snapshot, output, start, end) = (
+            args.next()?,
+            args.next()?,
+            args.next()?,
+            args.next()?,
+            args.next()?,
+        );
+        if args.next().is_some() {
+            return None;
+        }
+        return run_offline_job(
+            Path::new(&manifest),
+            Path::new(&snapshot),
+            Path::new(&output),
+            utc_date(&start)?,
+            utc_date(&end)?,
+        )
+        .ok();
+    }
+    let (start, end) = (args.next()?, args.next()?);
     if args.next().is_some() {
         return None;
     }
-    let format = format_description::parse_borrowed::<2>("[year]-[month]-[day]").ok()?;
-    let start = Date::parse(start.to_str()?, &format).ok()?;
-    let end = Date::parse(end.to_str()?, &format).ok()?;
-    legacy_snapshot_report(Path::new(&snapshot), start, end).ok()
+    let aggregate =
+        legacy_snapshot_report(Path::new(&first), utc_date(&start)?, utc_date(&end)?).ok()?;
+    println!("{aggregate}");
+    Some(())
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Some(aggregate) => {
-            println!("{aggregate}");
-            ExitCode::SUCCESS
-        }
-        None => {
-            eprintln!(
-                "Usage: gway-node-exec-demand-audit ABSOLUTE_PRIVATE_SNAPSHOT START_UTC END_UTC_EXCLUSIVE"
-            );
-            eprintln!("Audit unavailable; no aggregate emitted.");
-            ExitCode::FAILURE
-        }
+    if run().is_some() {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "Usage: gway-node-exec-demand-audit ABSOLUTE_PRIVATE_SNAPSHOT START_UTC END_UTC_EXCLUSIVE"
+        );
+        #[cfg(target_os = "linux")]
+        eprintln!(
+            "   or: gway-node-exec-demand-audit --custody MANIFEST SNAPSHOT PRIVATE_OUTPUT_DIR START_UTC END_UTC_EXCLUSIVE"
+        );
+        eprintln!("Audit unavailable; no aggregate emitted to stdout.");
+        ExitCode::FAILURE
     }
 }
