@@ -96,3 +96,6 @@ fn reserved_probe(node: &NodeId, id: RequestId) -> bool {
     ));
     bytes[6..] == hash[..10]
 }
+
+mod durable;
+pub use durable::{DurableExecutionBackend, DurableExecutionError};

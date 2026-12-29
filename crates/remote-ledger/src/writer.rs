@@ -121,6 +121,28 @@ impl WriterSession {
         self.ledger.reserve(binding, now, expires)
     }
 
+    /// Node-side acceptance. Commit a new binding and its one-way claim
+    /// together. An existing ID can only return its prior state.
+    pub fn reserve_and_claim(
+        &mut self,
+        binding: &RequestBinding,
+        now: i64,
+        expires: i64,
+    ) -> Result<ClaimOutcome, LedgerError> {
+        self.ledger.reserve_and_claim(binding, now, expires)
+    }
+
+    /// Record evidence from the trusted local runtime after the receiver
+    /// has checked its installed identity. Never use for gateway RPCs.
+    pub fn reconcile_local(
+        &mut self,
+        binding: &RequestBinding,
+        reply: &NodeReply,
+        now: i64,
+    ) -> Result<RequestSnapshot, LedgerError> {
+        self.ledger.reconcile_local(binding, reply, now)
+    }
+
     pub fn claim(
         &mut self,
         binding: &RequestBinding,

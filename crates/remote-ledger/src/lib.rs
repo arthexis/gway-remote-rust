@@ -630,13 +630,45 @@ impl Ledger {
         now: i64,
         expires: i64,
     ) -> Result<ReserveOutcome, LedgerError> {
+        self.reserve_inner(binding, now, expires, false)
+            .map(|(outcome, _)| outcome)
+    }
+
+    fn reserve_and_claim(
+        &mut self,
+        binding: &RequestBinding,
+        now: i64,
+        expires: i64,
+    ) -> Result<ClaimOutcome, LedgerError> {
+        if binding.become_requested
+            || binding.context_requested
+            || binding.owner.kind() == RequestKind::Deployment
+        {
+            return Err(LedgerError::InvalidTransition);
+        }
+        let (outcome, claim) = self.reserve_inner(binding, now, expires, true)?;
+        match outcome {
+            ReserveOutcome::Prior(row) => Ok(ClaimOutcome::Prior(row)),
+            ReserveOutcome::Inserted(_) => Ok(ClaimOutcome::Claimed(
+                claim.ok_or(LedgerError::InvalidTransition)?,
+            )),
+        }
+    }
+
+    fn reserve_inner(
+        &mut self,
+        binding: &RequestBinding,
+        now: i64,
+        expires: i64,
+        claim_new: bool,
+    ) -> Result<(ReserveOutcome, Option<DispatchClaim>), LedgerError> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         if let Some(prior) = lookup(&tx, binding.owner.request_id())? {
             require_binding(&prior, binding)?;
-            return Ok(ReserveOutcome::Prior(prior));
+            return Ok((ReserveOutcome::Prior(prior), None));
         }
         if expires <= now {
             return Err(LedgerError::InvalidDeadline);
@@ -664,12 +696,7 @@ impl Ledger {
             params![owner.request_id().to_string(), now],
         )
         .map_err(storage)?;
-        // Include overflow pages, index splits and the initial event. A
-        // failed check rolls back all three inserts in this transaction.
-        if let Some(budget) = self.byte_budget {
-            budget.check_pages(&tx, new_count.ok_or(LedgerError::InvalidSchema)?)?;
-        }
-        let snapshot = RequestSnapshot {
+        let mut snapshot = RequestSnapshot {
             binding: binding.without_payload(),
             state: LedgerState::Reserved,
             worker_evidence: WorkerEvidence::None,
@@ -679,8 +706,22 @@ impl Ledger {
             expires_at: expires,
             updated_at: now,
         };
+        let claim = if claim_new {
+            transition(&tx, &mut snapshot, LedgerState::Dispatching, now)?;
+            Some(DispatchClaim {
+                ledger_id: self.identity,
+                binding: binding.without_payload(),
+            })
+        } else {
+            None
+        };
+        // Include overflow pages, index splits and all initial events.
+        // A failed capacity check rolls back the entire reservation.
+        if let Some(budget) = self.byte_budget {
+            budget.check_pages(&tx, new_count.ok_or(LedgerError::InvalidSchema)?)?;
+        }
         tx.commit().map_err(storage)?;
-        Ok(ReserveOutcome::Inserted(snapshot))
+        Ok((ReserveOutcome::Inserted(snapshot), claim))
     }
 
     /// Commit the one-way claim before attempting a mutation. Concurrent
@@ -795,16 +836,43 @@ impl Ledger {
         reply: &NodeReply,
         now: i64,
     ) -> Result<RequestSnapshot, LedgerError> {
+        self.reconcile_observation(request_id, reply, now, |binding| {
+            binding
+                .owner
+                .verify_followup(call, request_id)
+                .map_err(|_| LedgerError::BindingMismatch)
+        })
+    }
+
+    fn reconcile_local(
+        &mut self,
+        binding: &RequestBinding,
+        reply: &NodeReply,
+        now: i64,
+    ) -> Result<RequestSnapshot, LedgerError> {
+        self.reconcile_observation(binding.owner.request_id(), reply, now, |prior| {
+            if prior == binding {
+                Ok(())
+            } else {
+                Err(LedgerError::BindingMismatch)
+            }
+        })
+    }
+
+    fn reconcile_observation(
+        &mut self,
+        request_id: RequestId,
+        reply: &NodeReply,
+        now: i64,
+        verify: impl FnOnce(&RequestBinding) -> Result<(), LedgerError>,
+    ) -> Result<RequestSnapshot, LedgerError> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let mut snapshot = lookup(&tx, request_id)?.ok_or(LedgerError::UnknownRequest)?;
         let binding = &snapshot.binding;
-        binding
-            .owner
-            .verify_followup(call, request_id)
-            .map_err(|_| LedgerError::BindingMismatch)?;
+        verify(binding)?;
         // Legacy NodeReply lacks effective elevation evidence. Its arrival
         // is not permission to claim this request ran with elevated rights.
         if binding.become_requested {

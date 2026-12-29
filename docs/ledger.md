@@ -393,3 +393,26 @@ command and profile atomically. Return prior evidence for duplicates, reject
 changed bindings and correlate result and cancel with the same stored
 identity. Cancellation intent and terminal cancellation remain distinct.
 The receiver tests substitute a backend and establish only the wire contract.
+
+## Durable managed-node receiver
+
+The node uses its own protected installation ledger and the existing
+schema and writer lease. The trusted forced-command integration supplies a
+stable local principal namespace and the enrolled endpoint. The request
+contributes its execution ID, command and profile.
+
+For a new submit, commit the immutable binding, private payload,
+reservation and dispatch claim in one SQLite transaction before invoking
+the local runtime. An exact duplicate returns the retained start evidence
+when available. A changed binding is refused. A crash after claim or an
+ambiguous runtime acknowledgement preserves the consumed claim across
+restart. The receiver reports an error when start evidence is uncertain.
+The gateway can reconcile by ID without resending the command.
+
+Result and cancel check the original endpoint, ID, profile and local
+principal before inspecting the local runtime. Correlated observations
+use the existing append-only reconciliation logic. A cancellation
+acknowledgement leaves the execution active until terminal evidence is
+available. The runtime still owns process identity, idempotent signalling,
+output retention and recovery of real processes. Synthetic tests exercise
+the receiver library and durable store.
