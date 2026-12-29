@@ -1,0 +1,10 @@
+[Unit]
+Description=GWay Remote Rust isolated pilot listener
+After=network.target gway-remote-rust-pilot.service
+Requires=gway-remote-rust-pilot.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/sbin/sshd -t -f /etc/gway-remote-rust-pilot/sshd_config
+ExecStart=/usr/sbin/sshd -D -f /etc/gway-remote-rust-pilot/sshd_config
+KillMode=control-group

@@ -57,3 +57,34 @@ pilot. If deploying with a dedicated Rust client, the existing
 Watchtower transport need not carry pilot traffic. Using Watchtower as
 the Rust pilot client requires support for the separate enrolled
 endpoint and port in its owner-controlled transport as a prerequisite.
+
+## Quality deployment recipe
+
+The official quality registration playbook accepts the merged ARM64 archive
+and its independently reviewed archive SHA-256. It stages the bytes and a
+root-owned plan beside the fixed root copy of `quality-deploy`. It verifies
+the copied runner against the reviewed runner SHA-256 before publication.
+The existing registry still controls admission. Its checkout revision must
+also be the commit recorded inside the archive.
+
+Prepare the dedicated accounts, broker configuration, SSH host key,
+authorized test gateway key, and the rendered dedicated listener
+configuration through the existing owner route. The installer requires
+the exact listener template with a private IPv4 address and a separate
+unoccupied port. The installed program accepts no caller-selected paths.
+It uses the existing owner sudo authority and adds no sudo rule.
+
+The transaction is for first activation or an already rolled-back pilot.
+It refuses occupied pilot files, service names, or an unresolved
+transaction. The runner verifies archive bytes, ARM architecture and exact
+commit, then starts only the two pilot units. A root-owned activation
+record binds the installed bytes, service invocations and listener to the
+commit. The independent quality observer checks that evidence before
+reporting health. Stop on a missing or mismatched observation.
+
+Rollback closes the dedicated listener, checks that request groups have
+drained, stops only the Rust broker, and removes the files recorded by the
+transaction. It retains the private ledger and the staged artifacts.
+Activation failure takes the same rollback path. An interrupted activation
+leaves a journal for explicit reconciliation. The current Python listener
+and package pointer are outside this transaction.

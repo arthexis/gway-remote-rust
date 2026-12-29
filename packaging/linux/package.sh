@@ -14,7 +14,9 @@ export CFLAGS="-ffile-prefix-map=$PWD=/src -ffile-prefix-map=$target=/build"
 cargo build --locked --release -p remote-transport --bin gway-remote-rust-pilot
 arch=$(uname -m)
 install -Dm0755 "$target/release/gway-remote-rust-pilot" "$stage/usr/libexec/gway-remote-rust-pilot"
-install -Dm0644 packaging/linux/gway-remote-rust-pilot.service "$stage/usr/lib/systemd/system/gway-remote-rust-pilot.service"
+for unit in gway-remote-rust-pilot gway-remote-rust-pilot-ssh; do
+    install -Dm0644 "packaging/linux/$unit.service" "$stage/usr/lib/systemd/system/$unit.service"
+done
 for name in broker.json.example sshd_config.example; do
     install -Dm0644 "packaging/linux/$name" "$stage/usr/share/gway-remote-rust-pilot/$name"
 done
