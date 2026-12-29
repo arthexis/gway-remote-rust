@@ -124,6 +124,12 @@ jobs:
             bash tests/pilot-broker-vm.sh "$installed/libexec/gway-remote-rust-pilot" \
               "$installed/lib/systemd/system/gway-remote-rust-pilot.service" \
               "$installed/share/gway-remote-rust-pilot/sshd_config.example"
+      - name: Verify the official quality installer and rollback on ARM64
+        if: matrix.target == 'linux-arm64'
+        shell: bash
+        run: |
+          sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            bash tests/pilot-quality-vm.sh "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" "$(git rev-parse HEAD)"
       - name: Upload verified ARM64 pilot package
         if: matrix.target == 'linux-arm64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -1,0 +1,361 @@
+#!/usr/bin/python3 -I
+"""The reviewed, 004-only quality deployment of the separate Rust pilot."""
+import base64
+import ctypes
+import fcntl
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+APP = "gway-remote-rust-pilot"
+NODE = "gway-004"
+ORIGIN = "https://github.com/arthexis/gway-remote-rust.git"
+INSTALLER = Path("/usr/libexec") / f"{APP}-quality"
+PIN = Path("/etc/gway-mcp-providers/gway_remote_rust.deployment")
+CONTROL = Path("/var/lib") / f"{APP}-quality"
+CONFIG = Path("/etc") / APP
+EVIDENCE = CONFIG / "active.json"
+BROKER = f"{APP}.service"
+LISTENER = f"{APP}-ssh.service"
+FILES = {
+    f"usr/libexec/{APP}": (Path(f"/usr/libexec/{APP}"), 0o755),
+    f"usr/lib/systemd/system/{BROKER}": (Path("/etc/systemd/system") / BROKER, 0o644),
+    f"usr/lib/systemd/system/{LISTENER}": (Path("/etc/systemd/system") / LISTENER, 0o644),
+}
+SHA = re.compile(r"[0-9a-f]{40}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+MAX_PACKAGE = 16 * 1024 * 1024
+TRUSTED_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+
+
+class PreconditionError(ValueError):
+    pass
+
+
+def require(condition, stage):
+    if not condition:
+        raise PreconditionError(stage)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def trusted(path, owner=0, directory=False):
+    info = path.lstat()
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not (expected_type(info.st_mode) and info.st_uid in {0, owner}
+            and not info.st_mode & 0o022 and (directory or info.st_nlink == 1)):
+        if owner == 0:
+            raise PreconditionError(f"unprotected system path {path}")
+        raise PreconditionError("unprotected owner checkout")
+
+
+def checked_read(path, limit, owner=0):
+    for parent in reversed(path.parents):
+        trusted(parent, owner, directory=True)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid in {0, owner}
+                and not info.st_mode & 0o022 and info.st_nlink == 1
+                and info.st_size <= limit, "unprotected input")
+        data = stream.read(limit + 1)
+    require(len(data) <= limit, "oversized input")
+    return data
+
+
+def command(*args, cwd=None, timeout=20):
+    return subprocess.check_output(args, cwd=cwd, env=TRUSTED_ENV, timeout=timeout,
+                                   stderr=subprocess.DEVNULL, text=True).strip()
+
+
+def preview():
+    owner = os.geteuid()
+    require(owner != 0 and pwd.getpwuid(owner).pw_name == "arthe", "wrong quality owner")
+    runner = Path(__file__).absolute()
+    checkout = runner.parent
+    home = Path(pwd.getpwuid(owner).pw_dir)
+    revision = checkout.name
+    require(SHA.fullmatch(revision) and checkout ==
+            home / ".local/share/gway-remote-rust/checkouts" / revision, "wrong checkout")
+    require(checked_read(runner, 65536, owner)
+            and os.access(runner, os.X_OK) and checkout.resolve() == checkout, "wrong runner")
+    git = lambda *args: command("/usr/bin/git", *args, cwd=checkout)
+    require(git("rev-parse", "--verify", "HEAD") == revision
+            and git("config", "--get-all", "remote.origin.url") == ORIGIN
+            and not git("status", "--porcelain", "--untracked-files=all")
+            and git("ls-files", "--error-unmatch", "quality-deploy") == "quality-deploy",
+            "unverified checkout")
+    return {"schema": 1, "checkout": str(checkout), "runner": str(runner), "revision": revision}
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def rename_no_replace(source, destination):
+    # Both names are in the same protected directory. Publish in one operation
+    # so even SIGKILL cannot leave a second hard link to a trusted file.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    if rename(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(destination), rename_noreplace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def atomic_file(path, data, mode, *, replace=False):
+    trusted(path.parent, directory=True)
+    fd, name = tempfile.mkstemp(prefix=".quality-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if replace:
+            os.replace(name, path)
+        else:
+            rename_no_replace(name, path)
+        sync_dir(path.parent)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def atomic_json(path, document, mode, *, replace=False):
+    atomic_file(path, (json.dumps(document, sort_keys=True) + "\n").encode(),
+                mode, replace=replace)
+
+
+def stage_plan():
+    plan = json.loads(checked_read(CONTROL / "plan.json", 4096))
+    pin = json.loads(checked_read(PIN, 4096))
+    require(type(plan) is dict and set(plan) == {"revision", "sha256"} and
+            all(type(plan[k]) is str for k in plan) and SHA.fullmatch(plan["revision"])
+            and DIGEST.fullmatch(plan["sha256"]), "invalid artifact plan")
+    path = f"/home/arthe/.local/share/gway-remote-rust/checkouts/{plan['revision']}"
+    require(type(pin) is dict and set(pin) == {"deployment", "sha256"}
+            and pin["deployment"] == {"schema": 1, "checkout": path,
+                                      "runner": path + "/quality-deploy", "revision": plan["revision"]}
+            and pin["sha256"] == digest(checked_read(INSTALLER, 65536)), "runner pin mismatch")
+    archive = checked_read(CONTROL / "package.tar.gz", MAX_PACKAGE)
+    require(digest(archive) == plan["sha256"], "artifact digest mismatch")
+    return plan, archive
+
+
+def unpack(archive, revision):
+    prefix = f"usr/share/{APP}/"
+    expected = set(FILES) | {prefix + key for key in
+                             ("commit", "glibc-symbols", "broker.json.example", "sshd_config.example", "pilot.md")}
+    directories = {str(parent) for key in expected for parent in Path(key).parents} - {"."}
+    files = {}
+    seen = set()
+    unpacked_bytes = 0
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
+        for info in bundle:
+            require(info.name not in seen, "duplicate archive member")
+            seen.add(info.name)
+            if info.isdir():
+                require(info.name in directories, "archive directory outside pilot")
+                continue
+            require(info.isfile() and info.name in expected
+                    and 0 <= info.size <= MAX_PACKAGE - unpacked_bytes, "unsafe archive member")
+            stream = bundle.extractfile(info)
+            require(stream is not None, "missing archive member")
+            files[info.name] = stream.read()
+            unpacked_bytes += len(files[info.name])
+    require(set(files) == expected and files[prefix + "commit"] == (revision + "\n").encode(),
+            "artifact revision mismatch")
+    binary = files[f"usr/libexec/{APP}"]
+    require(binary[:6] == b"\x7fELF\x02\x01" and binary[18:20] == b"\xb7\x00",
+            "artifact must contain an AArch64 ELF")
+    return files
+
+
+def ssh_config(template):
+    raw = checked_read(CONFIG / "sshd_config", 4096)
+    lines = raw.decode().splitlines()
+    ports = [line.removeprefix("Port ") for line in lines if line.startswith("Port ")]
+    addresses = [line.removeprefix("ListenAddress ") for line in lines
+                 if line.startswith("ListenAddress ")]
+    require(len(ports) == len(addresses) == 1 and ports[0].isascii() and ports[0].isdigit()
+            and 1024 <= int(ports[0]) <= 65535
+            and ipaddress.IPv4Address(addresses[0]) in ipaddress.IPv4Network("10.0.0.0/8"),
+            "pilot listener must have a separate private address and nondefault port")
+    require(raw == template.replace(b"@PILOT_PORT@", ports[0].encode())
+            .replace(b"@PILOT_LISTEN_ADDRESS@", addresses[0].encode()), "unexpected SSH policy")
+    command("/usr/sbin/sshd", "-t", "-f", str(CONFIG / "sshd_config"))
+    return addresses[0], int(ports[0])
+
+
+def listener_host_key(address):
+    key_path = CONFIG / "ssh_host_ed25519_key"
+    trusted(key_path)
+    key_type, public_key = command("/usr/bin/ssh-keygen", "-y", "-f", str(key_path)).split()[:2]
+    broker = json.loads(checked_read(CONFIG / "broker.json", 4096))
+    require(key_type == "ssh-ed25519" and broker.get("address") == address
+            and digest(base64.b64decode(public_key, validate=True)) == broker.get("host_key_sha256"),
+            "pilot listener does not match the enrolled host key")
+    return public_key
+
+
+def listener_ready(endpoint):
+    try:
+        with socket.create_connection(endpoint, timeout=0.25) as peer:
+            return peer.makefile("rb").readline(256).startswith(b"SSH-2.0-")
+    except OSError:
+        return False
+
+
+def systemctl(*args):
+    return command("/usr/bin/systemctl", *args)
+
+
+def unit_state(unit, *, ready=True):
+    fields = dict(line.split("=", 1) for line in systemctl(
+        "show", "--property=Id,LoadState,ActiveState,SubState,MainPID,InvocationID", unit
+    ).splitlines())
+    require(fields.get("Id") == unit, "systemd unit mismatch")
+    if not ready:
+        return fields
+    require(fields.get("LoadState") == "loaded" and fields.get("ActiveState") == "active"
+            and fields.get("SubState") == "running"
+            and re.fullmatch(r"[1-9][0-9]*", fields.get("MainPID", ""))
+            and re.fullmatch(r"[0-9a-f]{32}", fields.get("InvocationID", "")), "pilot unit not ready")
+    return {"pid": int(fields["MainPID"]), "invocation": fields["InvocationID"]}
+
+
+def remove_owned(path, expected):
+    if os.path.lexists(path):
+        require(digest(checked_read(path, MAX_PACKAGE)) == expected, "pilot file changed")
+        path.unlink()
+        sync_dir(path.parent)
+
+
+def rollback(journal):
+    record = json.loads(checked_read(journal, 8192))
+    require(set(record) == {"revision", "files"} and SHA.fullmatch(record["revision"])
+            and set(record["files"]) == set(FILES)
+            and all(DIGEST.fullmatch(value) for value in record["files"].values()), "invalid rollback journal")
+    for name, (path, _) in FILES.items():
+        if os.path.lexists(path):
+            require(digest(checked_read(path, MAX_PACKAGE)) == record["files"][name], "pilot file changed")
+    if unit_state(LISTENER, ready=False).get("LoadState") == "loaded":
+        systemctl("stop", LISTENER)
+    group = Path("/sys/fs/cgroup/system.slice") / BROKER
+    for request in group.glob("gway-*"):
+        require("populated 0" in (request / "cgroup.events").read_text().splitlines(),
+                "pilot work must drain before rollback")
+    if unit_state(BROKER, ready=False).get("LoadState") == "loaded":
+        systemctl("stop", BROKER)
+    if EVIDENCE.exists():
+        active = json.loads(checked_read(EVIDENCE, 8192))
+        require(active.get("revision") == record["revision"], "pilot evidence changed")
+        EVIDENCE.unlink()
+        sync_dir(EVIDENCE.parent)
+    for name, (path, _) in FILES.items():
+        remove_owned(path, record["files"][name])
+    systemctl("daemon-reload")
+    journal.unlink()
+    sync_dir(journal.parent)
+
+
+def activate(journal):
+    require(platform.machine() == "aarch64", "pilot requires AArch64")
+    require(not os.path.lexists(journal), "reconcile or roll back prior pilot activation")
+    require(not os.path.lexists(EVIDENCE), "unexpected active pilot evidence")
+    require(all(not os.path.lexists(path) for path, _ in FILES.values()), "pilot paths are occupied")
+    require(all(unit_state(unit, ready=False).get("LoadState") == "not-found"
+                for unit in (BROKER, LISTENER)), "pilot service names are occupied")
+    plan, archive = stage_plan()
+    files = unpack(archive, plan["revision"])
+    listener = ssh_config(files[f"usr/share/{APP}/sshd_config.example"])
+    with socket.socket() as probe:
+        probe.settimeout(0.25)
+        require(probe.connect_ex(listener) != 0, "pilot listener address is occupied")
+    require(all(os.path.lexists(CONFIG / name) for name in
+                ("broker.json", "authorized_keys", "ssh_host_ed25519_key")), "pilot identity is not staged")
+    # Reject unsafe ancestors before writing the transaction. A successful
+    # installation must also admit the same safety checks during rollback.
+    for path in [EVIDENCE, *(entry[0] for entry in FILES.values())]:
+        for parent in reversed(path.parents):
+            trusted(parent, directory=True)
+    hashes = {name: digest(files[name]) for name in FILES}
+    atomic_json(journal, {"revision": plan["revision"], "files": hashes}, 0o600)
+    try:
+        for name, (path, mode) in FILES.items():
+            atomic_file(path, files[name], mode)
+        systemctl("daemon-reload")
+        systemctl("start", BROKER)
+        for attempt in range(100):
+            if (Path("/run") / APP / "requests.sock").is_socket():
+                break
+            if attempt == 99:
+                raise ValueError("broker socket unavailable")
+            time.sleep(0.05)
+        systemctl("start", LISTENER)
+        for attempt in range(20):
+            if listener_ready(listener):
+                break
+            if attempt == 19:
+                raise PreconditionError("pilot SSH listener unavailable")
+            time.sleep(0.1)
+        units = {unit: unit_state(unit) for unit in (BROKER, LISTENER)}
+        host_key = listener_host_key(listener[0])
+        require(units == {unit: unit_state(unit) for unit in (BROKER, LISTENER)},
+                "pilot service invocation changed")
+        atomic_json(EVIDENCE, {"revision": plan["revision"], "files": hashes, "units": units,
+                               "listener": {"address": listener[0], "port": listener[1],
+                                            "host_key": host_key}}, 0o644)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        rollback(journal)
+        raise
+
+
+def main(args):
+    require(socket.gethostname() == NODE, "wrong pilot target")
+    if args == ["--preview"]:
+        print(json.dumps(preview(), sort_keys=True))
+    elif not args:
+        preview()
+        command("/usr/bin/sudo", "-n", str(INSTALLER), "--activate", timeout=90)
+    else:
+        require(os.geteuid() == 0 and Path(__file__) == INSTALLER and
+                args in (["--activate"], ["--rollback"]), "unsupported quality operation")
+        trusted(CONTROL, directory=True)
+        with os.fdopen(os.open(CONTROL / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            journal = CONTROL / "transaction.json"
+            if args == ["--activate"]:
+                activate(journal)
+            else:
+                rollback(journal)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, TypeError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
+        # Only fixed local validation reasons. Never copy OS/config errors.
+        detail = str(error) if isinstance(error, PreconditionError) else type(error).__name__
+        print(f"Rust pilot quality deployment stopped ({detail})", file=sys.stderr)
+        raise SystemExit(1) from None
