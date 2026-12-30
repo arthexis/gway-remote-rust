@@ -44,10 +44,12 @@ fn denied() -> io::Error {
 
 fn protected_file(path: &Path) -> io::Result<File> {
     let declared = fs::symlink_metadata(path)?;
+    if !declared.is_file() {
+        return Err(denied());
+    }
     let file = File::open(path)?;
     let opened = file.metadata()?;
-    if !declared.is_file()
-        || !opened.is_file()
+    if !opened.is_file()
         || opened.uid() != 0
         || opened.mode() & 0o027 != 0
         || opened.nlink() != 1

@@ -9,7 +9,7 @@ mod linux {
     use super::authority;
     use remote_auth::PinnedEndpoint;
     use remote_ledger::{WriterByteBudget, WriterSession};
-    use remote_protocol::{LEGACY_RUNTIME_SECONDS, LegacyOperation};
+    use remote_protocol::{LEGACY_MAX_REQUEST_BYTES, LEGACY_RUNTIME_SECONDS, LegacyOperation};
     use remote_runtime::linux::CgroupRoot;
     use remote_transport::{
         ExecutionReceiver, LinuxCanaryBackend, LinuxProfilePolicy, relay_broker,
@@ -232,21 +232,33 @@ mod linux {
         }
     }
 
+    fn guarded_relay() -> Result<(), Stage> {
+        // An idle SSH session must not hold up revocation before it has
+        // delivered a bounded request to the relay.
+        let mut frame = Vec::new();
+        io::stdin()
+            .lock()
+            .take(LEGACY_MAX_REQUEST_BYTES as u64 + 1)
+            .read_to_end(&mut frame)
+            .map_err(|_| Stage::Socket)?;
+        if frame.is_empty() || frame.len() > LEGACY_MAX_REQUEST_BYTES {
+            return Err(Stage::Arguments);
+        }
+        let _lease = authority::relay_lease().map_err(|_| Stage::Authority)?;
+        relay_broker(
+            Path::new(GUARDED_SOCKET),
+            frame.as_slice(),
+            io::stdout().lock(),
+        )
+        .map_err(|_| Stage::Socket)
+    }
+
     pub fn main() -> std::process::ExitCode {
         use std::process::ExitCode;
         let result = match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
             [mode] if mode == "broker" => broker(false),
             [mode] if mode == "broker-guarded" => broker(true),
-            [mode] if mode == "relay-guarded" => authority::relay_lease()
-                .map_err(|_| Stage::Authority)
-                .and_then(|_lease| {
-                    relay_broker(
-                        Path::new(GUARDED_SOCKET),
-                        io::stdin().lock(),
-                        io::stdout().lock(),
-                    )
-                    .map_err(|_| Stage::Socket)
-                }),
+            [mode] if mode == "relay-guarded" => guarded_relay(),
             [mode] if mode == "relay" => {
                 relay_broker(Path::new(SOCKET), io::stdin().lock(), io::stdout().lock())
                     .map_err(|_| Stage::Socket)
