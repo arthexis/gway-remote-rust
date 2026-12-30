@@ -149,7 +149,6 @@ until_file "$runtime/requests.sock"
 touch "$authority/admit"
 if result_frame | ssh_frame old 2>"$work/old-key.stderr"; then exit 1; fi
 grep -qi 'permission denied' "$work/old-key.stderr"
-reject runuser -u "$retired" -- "$binary" relay </dev/null
 
 # Invalidate restart eligibility before sending the only synthetic submit.
 # A durable dirty checkpoint is never accepted as a restart permit.
@@ -165,6 +164,18 @@ for _ in {1..80}; do
   sleep .05
 done
 [[ $(jq -r .status <<< "$receipt") == succeeded ]]
+
+# Provide the retired UID with socket DAC access for this check only. Use
+# the same valid result frame as the enrolled SSH positive control so
+# empty input or a malformed frame cannot explain the denial.
+runuser -u "$retired" -g "$ssh_user" -- test -w "$runtime/requests.sock"
+if result_frame | runuser -u "$retired" -g "$ssh_user" -- "$binary" relay > "$work/retired-peer"; then
+  printf '%s\n' 'broker admitted a retired UID with socket-group access' >&2
+  exit 1
+fi
+[[ ! -s $work/retired-peer ]]
+result_frame | ssh_frame new | jq -e '.status == "succeeded"'
+printf '%s\n' 'broker refused a valid receipt request from the retired UID with socket DAC access'
 
 # Revocation is blocked while the real SSH forced relay has an active
 # reply session, even after the Rust relay emitted its result.
@@ -187,6 +198,10 @@ if result_frame | ssh_frame new; then exit 1; fi
 systemctl stop "$app-ssh.service" "$app.service"
 reject systemctl start "$app.service"
 seal
+mv "$authority/private/checkpoint" "$authority/private/held"
+reject systemctl start "$app.service"
+mv "$authority/private/held" "$authority/private/checkpoint"
+printf '%s\n' 'broker startup remained closed with no checkpoint record'
 cp "$ledger" "$work/latest.db"
 cp "$work/older.db" "$ledger"
 reject systemctl start "$app.service"
