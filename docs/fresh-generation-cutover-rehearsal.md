@@ -47,3 +47,61 @@ authorized. Check its durable receipt before declaring success.
 If the rehearsal or site checks fail, retire the new gate, drain or
 reconcile its worker, remove only its owned resources and preserve both
 histories. Restore neither legacy admission nor an older writer image.
+
+## Review of the hosted rehearsal
+
+The hosted run 52644153926 exercised OpenSSH with a pinned host key, the
+new SSH account and its forced probe. It denied the retired account and
+key at the new listener and denied the retired UID at the Unix socket.
+The socket was a root-owned socat probe guarded by filesystem permissions.
+It did not check broker peer credentials or attempt ingress from an
+untrusted process that held the fresh relay UID. Denial at the replacement
+listener does not prove that the old installed listener was stopped or
+that all old keys and unit restart paths were revoked.
+
+The synthetic receipt comparison checks the known rows. The route census,
+including the zero-count lane, is seeded in the fixture and is not an
+independent completeness check. The held receipt callback writes a local
+file. It does not perform the service's authenticated SSH response handoff.
+An observed legacy baseline does not authorize historical execution, and
+an incomplete census keeps the legacy serving gate closed.
+
+The shell controller exercises a real lock, SQLite claim and an inert
+process under the fresh UID. Its controlled exit after marking the
+checkpoint dirty does not exercise broker crash recovery or power-loss
+durability. The old worker stop demonstrates disappearance of processes
+under a disposable UID. The real site must account for all workers,
+descendants and pending permits. The independent custodian UID in this VM
+does not establish continuity against rollback of both stores together.
+
+## Next integration acceptance
+
+1. Use the real broker and forced SSH relay in a disposable systemd
+   deployment. Pin distinct relay, broker and execution UIDs, socket
+   ownership and peer-credential policy, host and client keys, and
+   mandatory generation-bound framing. Keep all old routes disabled,
+   including startup and rollback paths. Test old keys on both listeners,
+   an unrelated UID with access to the socket directory, direct ingress
+   and old or rewrapped references. Keep the legacy image outside the
+   new broker and worker mounts.
+2. Have the existing owner authority authenticate the exact activation
+   record, complete retired-route evidence and latest clean checkpoint.
+   The continuity record must live outside the ledger's rollback domain.
+   Start closed and verify the checkpoint under the actual writer lease.
+   Durably mark it unusable before any mutation, including claims and
+   reconciliation. Publish a new checkpoint only after drain and verified
+   handoff. The actual broker must enforce this gate. A successful systemd
+   pre-start check alone cannot bind a later writer reopen.
+3. Hold the authority fence through the real receipt response and the
+   claim-to-process-release transition. Inject revocation, process death
+   and a reboot before claim, after claim and before release, and before
+   publishing a clean checkpoint. Check that stale images, lost authority
+   and reused generations leave startup closed. Verify rollback retires
+   the replacement, preserves both histories and keeps old admission
+   closed. Keep archive lookup inert unless separately authorized and
+   supported by independent receipt evidence.
+4. Before any physical cutover, record the exact site route inventory,
+   closed unit and socket evidence, archive identity and cutoff, worker
+   drain, capacities, authority continuity, artifacts, keys and rollback
+   evidence. Obtain authorization for that exact site plan. The laboratory
+   run establishes no site readiness.
