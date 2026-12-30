@@ -1,0 +1,115 @@
+# Distributed tracing and diagnostic retention (proposal)
+
+Tracking: [#69](https://github.com/arthexis/gway-remote-rust/issues/69).
+Status: architecture proposal; not implemented, no fleet intervention.
+
+## Separation of responsibilities
+
+The durable ledger proves lifecycle and execution evidence under the existing
+authority contract; traces are diagnostic observations, not authorization,
+execution receipts or a substitute for reconciliation. Telemetry can fail,
+expire or restart without changing a request or its result.
+
+```mermaid
+flowchart LR
+    Chat --> WT[Watchtower ingress/router]
+    WT --> Node[Remote node]
+    Node --> Provider[MCP provider]
+    Provider --> API[Downstream API]
+    WT -. OTLP .-> T[Central trace receiver]
+    Node -. OTLP .-> T
+    Provider -. OTLP .-> T
+    T --> S[Bounded diagnostic store]
+    S --> Q[Authenticated query / UI]
+    WT --> L[Durable ledger]
+    Node --> NL[Local durable ledger]
+```
+
+The collector may run on a separate server. ABB is the initial hosting
+candidate, not a required node or hardcoded identity. Keep the OCPP collector
+unchanged and separate from the telemetry service. Verify routing, TLS,
+authentication, capacity and firewall policy on each permitted sender. No new
+public ingest port or cross-node forwarding by assumption. An unreachable
+receiver must not impede real work.
+
+## Trace contract
+
+- Start a trace at the first instrumented ingress; extract valid W3C
+  `traceparent` / `tracestate` where supported. Carry the same trace ID and
+  parent span in explicitly negotiated transport metadata over HTTP,
+  authenticated SSH/node adapters, MCP and stdio; never put them in tool
+  arguments. Do not change old wire contracts or retry uncertain mutations.
+- Each observed hop creates spans for ingress, routing, transport, provider
+  invocation and observed downstream calls. Use service/operation, opaque
+  request correlation, span/parent IDs, timestamps/duration, status, and
+  bounded typed error origin. Distinguish rejection, timeout, transport
+  uncertainty and downstream HTTP status. Capture an external request ID
+  only when safe; do not pretend to instrument external systems internally.
+- Missing or legacy hops yield incomplete observations; a trace or incoming
+  identifier does not prove authority. Never export command payloads,
+  credentials, tokens, authorization headers, raw errors/stderr/stdout or
+  private tool arguments. Use a fixed allowlist, bounded size and cardinality;
+  scrub at source and receiver. Correlate request ID across stores logically,
+  never as a cross-database foreign key.
+- Use batched asynchronous export with bounded memory and time; surface
+  drops and gaps. No per-success node disk writes. Tail sampling can retain
+  failed traces preferentially and sample successes, within explicit memory
+  and waiting-time bounds; late or dropped spans are marked incomplete.
+  Head sampling alone cannot guarantee failed-trace retention.
+
+## Backend and lifetime
+
+Evaluate Jaeger v2 all-in-one with embedded Badger as the preferred initial
+candidate vs a separate SQLite diagnostic store. Jaeger already accepts OTLP
+directly and offers query APIs, UI and MCP. It is an independent executable,
+not a required Rust or Python library. A separate OpenTelemetry Collector is
+optional if stronger processing/sampling is needed; confirm the pinned
+distribution supports the required processor configuration before selecting.
+Badger supports one instance and modest volumes. Pure in-memory storage is
+for lab checks and transient buffering, not reliable retention across restart.
+Retained errors should expire on a defined short TTL; bound disk use and
+measure compaction. Purging or losing telemetry never erases ledger evidence.
+Do not add a second durable operational ledger merely for observations.
+
+Use native checksum-verified Linux amd64 and arm64 Jaeger release binaries
+(no Go compiler or Docker expected). Confirm actual linkage and kernel/OS
+compatibility on isolated Ubuntu 24.04 amd64 and Bookworm arm64. Python SDK
+currently supports 3.10+; verify the actual interpreter/SDK lock in each
+provider. Rust builds the OTel SDK with the existing application. Pin versions
+and verify the full chain, including a legacy hop.
+
+## Deployment and security
+
+Use configurable, stable endpoint aliases and resource policies; no
+hardcoded ABB or other node-specific branches (#68). OTLP HTTP traces use
+`/v1/traces` (usual port 4318); gRPC uses its service (usual port 4317).
+Bind to protected connectivity and use TLS/authentication; constrain ingest
+to enrolled senders, apply separate query authorization and expose only
+sanitized diagnostics. Deploy ingestion independently of the control plane.
+Do not install anything on ABB or Watchtower before isolated benchmark,
+reviewed migration/rollback per #66 and explicit operational approval.
+
+## Acceptance
+
+1. Synthetic multi-hop trace with downstream 403: identify exact observed
+   failure origin without conflating it with gateway authorization.
+2. Verify compatible old transport, missing context and unresponsive
+   telemetry system: request and receipt stay identical; no replay.
+3. Demonstrate no sensitive fields, bounded queues/retention/cardinality
+   and explicit incomplete traces or dropped samples.
+4. Compare idle/load CPU, RSS, storage growth, expiry/compaction, restart
+   and query latency on both target architectures. Validate protected routes
+   separately before choosing a host/backend; measure OCPP impact if ABB
+   is eventually approved. No production deployment in this design phase.
+
+## References
+
+- [OpenTelemetry trace model](https://opentelemetry.io/docs/specs/otel/trace/data-model/)
+- [W3C Trace Context](https://www.w3.org/TR/trace-context/)
+- [OTLP exporter configuration](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)
+- [Sampling](https://opentelemetry.io/docs/concepts/sampling/)
+- [Jaeger deployment](https://www.jaegertracing.io/docs/2.23/deployment/)
+- [Jaeger APIs](https://www.jaegertracing.io/docs/2.23/architecture/apis/)
+- [Jaeger security](https://www.jaegertracing.io/docs/2.23/deployment/security/)
+- [Release binaries](https://github.com/jaegertracing/jaeger/releases/)
+- [Python SDK support](https://opentelemetry.io/docs/languages/python/)
