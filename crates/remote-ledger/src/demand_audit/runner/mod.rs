@@ -16,6 +16,9 @@ use std::{
 };
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+mod approval;
+pub use approval::run_approved_offline_job;
+
 const MANIFEST_BYTES: u64 = 4096;
 const REPORT_BYTES: u64 = 128 * 1024;
 const SCHEMA: &str = "legacy_python_requests_v1";
@@ -25,6 +28,7 @@ const PENDING: &str = ".report.pending";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerError {
     Custody,
+    Authorization,
     Manifest,
     Window,
     Snapshot,
@@ -110,7 +114,7 @@ fn trusted_metadata(metadata: &fs::Metadata, directory: bool) -> bool {
         }
 }
 
-fn custody_manifest(path: &Path) -> Result<Manifest, RunnerError> {
+fn read_custody_file(path: &Path, limit: u64) -> Result<Vec<u8>, RunnerError> {
     if !path.is_absolute() || path.canonicalize().map_err(|_| RunnerError::Custody)? != path {
         return Err(RunnerError::Custody);
     }
@@ -134,7 +138,11 @@ fn custody_manifest(path: &Path) -> Result<Manifest, RunnerError> {
     {
         return Err(RunnerError::Custody);
     }
-    Manifest::parse(&bounded_read(file, MANIFEST_BYTES).map_err(|_| RunnerError::Manifest)?)
+    bounded_read(file, limit).map_err(|_| RunnerError::Custody)
+}
+
+fn custody_manifest(path: &Path) -> Result<Manifest, RunnerError> {
+    Manifest::parse(&read_custody_file(path, MANIFEST_BYTES)?)
 }
 
 fn validate_snapshot(path: &Path, manifest: &Manifest) -> Result<(), RunnerError> {
@@ -310,6 +318,19 @@ fn execute(
     start: Date,
     end: Date,
 ) -> Result<(), RunnerError> {
+    execute_with_approval(manifest, snapshot, destination, start, end, None, || Ok(()))
+}
+
+fn execute_with_approval(
+    manifest: &Manifest,
+    snapshot: &Path,
+    destination: &Path,
+    start: Date,
+    end: Date,
+    provenance: Option<&approval::JobProvenance>,
+    check_approval: impl Fn() -> Result<(), RunnerError>,
+) -> Result<(), RunnerError> {
+    check_approval()?;
     if !(1..=62).contains(&(end - start).whole_days())
         || end.midnight().assume_utc() > manifest.cutoff
     {
@@ -334,14 +355,18 @@ fn execute(
         .cutoff
         .format(&Rfc3339)
         .map_err(|_| RunnerError::Manifest)?;
-    let mut bytes = serde_json::to_vec(&json!({
+    let mut report = json!({
         "schema": 1,
         "source_schema": SCHEMA,
         "backup_ref": manifest.backup_ref,
         "verified_cutoff_utc": cutoff,
         "audit": aggregate,
-    }))
-    .map_err(|_| RunnerError::Audit)?;
+    });
+    if let Some(provenance) = provenance {
+        report["approved_job"] = provenance.report_fields();
+    }
+    let mut bytes = serde_json::to_vec(&report).map_err(|_| RunnerError::Audit)?;
+    check_approval()?;
     bytes.push(b'\n');
     publish(destination, &folder, &bytes)
 }
