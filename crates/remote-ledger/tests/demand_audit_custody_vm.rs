@@ -25,10 +25,16 @@ const PRIVATE: &str = "synthetic-private-argument";
 struct Lab {
     root: PathBuf,
     mounted: bool,
+    artifact_mounted: bool,
 }
 
 impl Drop for Lab {
     fn drop(&mut self) {
+        if self.artifact_mounted {
+            let _ = Command::new("umount")
+                .arg(self.root.join("artifact"))
+                .status();
+        }
         if self.mounted {
             let _ = Command::new("umount").arg(self.root.join("input")).status();
         }
@@ -114,7 +120,11 @@ fn failed(output: Output) {
     );
     assert!(output.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&output.stderr).contains(PRIVATE));
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("/run/gw-audit-vm-"));
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("/run/gw-audit-vm-"),
+        "the fixture launcher failed before the application's redacted response: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn snapshot(live: &Path, image: &Path) {
@@ -217,6 +227,7 @@ fn demand_audit_custody_vm_positive_and_negative() {
     let mut lab = Lab {
         root: root.clone(),
         mounted: false,
+        artifact_mounted: false,
     };
     let vault = root.join("vault");
     let backing = vault.join("sealed");
@@ -283,9 +294,25 @@ fn demand_audit_custody_vm_positive_and_negative() {
             .success()
     );
 
-    let binary = root.join("approved-auditor");
+    let artifact_dir = root.join("artifact");
+    directory(&artifact_dir, 0o755);
+    let binary = artifact_dir.join("approved-auditor");
     fs::copy(env!("CARGO_BIN_EXE_gway-node-exec-approved-audit"), &binary).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o555)).unwrap();
+    // /run can itself be noexec. Only the isolated, root-owned artifact
+    // mount is executable. The snapshot mount remains noexec and read-only.
+    checked(
+        Command::new("mount")
+            .arg("--bind")
+            .arg(&artifact_dir)
+            .arg(&artifact_dir),
+    );
+    lab.artifact_mounted = true;
+    checked(
+        Command::new("mount")
+            .args(["-o", "remount,bind,ro,nosuid,nodev,exec"])
+            .arg(&artifact_dir),
+    );
     let artifact = digest(&fs::read(&binary).unwrap());
     let manifest = root.join("manifest.json");
     let manifest_bytes = serde_json::to_vec(&json!({
@@ -416,6 +443,7 @@ fn demand_audit_custody_wal_snapshot() {
     let _lab = Lab {
         root: root.clone(),
         mounted: false,
+        artifact_mounted: false,
     };
     snapshot(&root.join("live.sqlite"), &root.join("backup.sqlite"));
 }
