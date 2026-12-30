@@ -15,7 +15,7 @@ custodian=gway-rust-fixture-custodian
 retired=gway-rust-fixture-retired
 binary=/usr/libexec/gway-remote-rust-pilot
 ledger=$state/ledger.sqlite
-endpoint=127.0.0.1
+endpoint=10.254.98.9
 port=40263
 request=21212121212121212121212121212121
 ssh_job=
@@ -27,6 +27,7 @@ cleanup() {
   touch "$authority/signal/release" 2>/dev/null || true
   if [[ -n $ssh_job ]]; then kill "$ssh_job" 2>/dev/null || true; wait "$ssh_job" || true; fi
   systemctl stop "$app-ssh.service" "$app.service" || true
+  ip address del "$endpoint/32" dev lo 2>/dev/null || true
   rm -rf -- "$work" "$authority"
   return "$rc"
 }
@@ -47,6 +48,7 @@ until_file() {
 test ! -e "$config"
 test ! -e "$state"
 test ! -e "$authority"
+ip address add "$endpoint/32" dev lo
 mkdir -m 0755 "$config"
 mkdir -m 0755 "$authority"
 mkdir -m 0755 /run/sshd 2>/dev/null || test -d /run/sshd
@@ -69,9 +71,9 @@ printf '[%s]:%s %s\n' "$endpoint" "$port" "$(cut -d' ' -f1,2 "$config/ssh_host_e
 sed -e "s/@PILOT_PORT@/$port/g" -e "s/@PILOT_LISTEN_ADDRESS@/$endpoint/g" \
     -e "s@^ForceCommand .*@ForceCommand /usr/local/libexec/gway-fixture-relay@" \
     "/usr/share/$app/sshd_config.example" > "$config/sshd_config"
-jq -n --arg host "$fingerprint" --argjson su "$(id -u "$ssh_user")" \
+jq -n --arg host "$fingerprint" --arg address "$endpoint" --argjson su "$(id -u "$ssh_user")" \
   --argjson sg "$(id -g "$ssh_user")" --argjson wu "$(id -u "$worker")" --argjson wg "$(id -g "$worker")" \
-  '{node:"gway-004",address:"127.0.0.1",host_key_sha256:$host,principal:"111111111111111111111111",
+  '{node:"gway-004",address:$address,host_key_sha256:$host,principal:"111111111111111111111111",
     ssh_uid:$su,ssh_gid:$sg,workload_uid:$wu,workload_gid:$wg}' > "$config/broker.json"
 chmod 0600 "$config/broker.json"
 
