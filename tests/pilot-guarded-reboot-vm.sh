@@ -68,7 +68,8 @@ for boot in 1 2; do
         -display none -serial "file:$log" -monitor none -no-reboot \
         -kernel "$kernel" -initrd "$initrd" \
         -append 'root=/dev/vda rw console=ttyS0 systemd.show_status=1 net.ifnames=0' \
-        -drive "file=$scratch/guest.img,if=virtio,format=raw" || { tail -160 "$log"; exit 1; }
+        -drive "file=$scratch/guest.img,if=virtio,format=raw" \
+        -drive "file=$scratch/authority.img,if=virtio,format=raw" || { tail -160 "$log"; exit 1; }
     if test "$boot" -eq 1; then
         grep -F 'GWAY_GUARDED_FIRST_BOOT_OK' "$log" || { tail -160 "$log"; exit 1; }
     fi
