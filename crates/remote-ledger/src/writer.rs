@@ -1,7 +1,7 @@
 //! Installation-level writer lifecycle. This is a process ownership lock,
 //! not an operator approval, device reservation, or wrapper for sudo.
 use super::*;
-use std::{ffi::OsStr, fs::TryLockError, num::NonZeroU32};
+use std::{ffi::OsStr, fs::TryLockError, io::Read, num::NonZeroU32};
 
 const LOCK_NAME: &str = ".remote-ledger-writer.lock";
 const MAX_RECOVERY_PAGE: u32 = 256;
@@ -14,7 +14,61 @@ pub struct WriterSession {
     _lease: fs::File,
 }
 
+/// Exact quiescent image retained by an independent continuity authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriterContinuity {
+    pub ledger_id: RequestId,
+    pub image_sha256: Sha256Digest,
+}
+
 impl WriterSession {
+    /// Open under the exclusive writer lease and compare against the latest
+    /// independently retained checkpoint. The caller must fail closed if
+    /// freshness cannot be verified or a prior writer may have advanced.
+    pub fn open_bounded_with_continuity(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+        expected: WriterContinuity,
+    ) -> Result<Self, LedgerError> {
+        let writer = Self::open_bounded(path, record_limit, budget)?;
+        if writer.continuity_checkpoint()? != expected {
+            return Err(LedgerError::BindingMismatch);
+        }
+        Ok(writer)
+    }
+
+    /// Capture a clean image while holding this writer's installation lease.
+    /// Publish it to the continuity authority only after draining writes.
+    /// The authority must mark the checkpoint unusable before any subsequent
+    /// mutation can run, including accepting another claim.
+    pub fn continuity_checkpoint(&self) -> Result<WriterContinuity, LedgerError> {
+        let budget = self.ledger.byte_budget.ok_or(LedgerError::Capacity)?;
+        let path = Path::new(self.ledger.db.path().ok_or(LedgerError::Storage)?);
+        let bytes = offline::check_image(path, budget.database_bytes)?;
+        offline::check_size(&self.ledger.db, bytes)?;
+        let file = fs::File::open(path).map_err(storage)?;
+        let mut source = file.take(bytes.checked_add(1).ok_or(LedgerError::Capacity)?);
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 16 * 1024];
+        let mut total = 0;
+        loop {
+            let count = source.read(&mut buffer).map_err(storage)?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+            total += count as u64;
+        }
+        if total != bytes || offline::check_image(path, budget.database_bytes)? != bytes {
+            return Err(LedgerError::Storage);
+        }
+        Ok(WriterContinuity {
+            ledger_id: self.ledger_id(),
+            image_sha256: Sha256Digest::from_bytes(hash.finalize().into()),
+        })
+    }
+
     /// Record-only compatibility entry point for preview callers.
     pub fn create_new(path: &Path, record_limit: NonZeroU32) -> Result<Self, LedgerError> {
         Self::start(path, record_limit, None, true, false)

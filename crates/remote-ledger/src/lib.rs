@@ -24,6 +24,7 @@ mod offline;
 pub mod transfer;
 pub use offline::{
     LegacyLimits, LegacyMaintenance, LegacyManifest, export_legacy_requests, stage_legacy_requests,
+    verify_offline_installation_identity,
 };
 mod schema;
 mod writer;
@@ -32,7 +33,8 @@ pub use writer::{
     CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot,
 };
 pub use writer::{
-    RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterByteBudget, WriterSession,
+    RecoveryDisposition, RecoveryEntry, RecoveryPage, WriterByteBudget, WriterContinuity,
+    WriterSession,
 };
 
 const APPLICATION_ID: i64 = 0x4757_524c; // GWRL

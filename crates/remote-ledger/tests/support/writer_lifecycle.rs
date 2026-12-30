@@ -558,3 +558,40 @@ fn recovery_rejects_an_unknown_state_on_the_page_after_a_cursor() {
     );
     assert_eq!(fs::read(&path).unwrap(), original);
 }
+
+#[test]
+fn writer_continuity_refuses_restored_preclaim_image_with_same_identity() {
+    let scratch = Scratch::new();
+    let path = scratch.ledger();
+    let budget = remote_ledger::WriterByteBudget {
+        admission_bytes: 512 * 1024,
+        database_bytes: 1024 * 1024,
+        spare_bytes: std::num::NonZeroU64::new(1024 * 1024).unwrap(),
+    };
+    let request = fixture_binding(1, ORDINARY);
+    let mut writer = WriterSession::create_bounded(&path, limit(3), budget).unwrap();
+    writer.reserve(&request, 100, 200).unwrap();
+    let older = writer.continuity_checkpoint().unwrap();
+    let older_image = fs::read(&path).unwrap();
+    let _claim = claim(&mut writer, &request);
+    let latest = writer.continuity_checkpoint().unwrap();
+    let latest_image = fs::read(&path).unwrap();
+    assert_eq!(older.ledger_id, latest.ledger_id);
+    assert_ne!(older.image_sha256, latest.image_sha256);
+    drop(writer);
+
+    fs::write(&path, &older_image).unwrap();
+    assert_eq!(
+        WriterSession::open_bounded_with_continuity(&path, limit(3), budget, latest).err(),
+        Some(LedgerError::BindingMismatch)
+    );
+    assert_eq!(fs::read(&path).unwrap(), older_image);
+
+    fs::write(&path, latest_image).unwrap();
+    let mut reopened =
+        WriterSession::open_bounded_with_continuity(&path, limit(3), budget, latest).unwrap();
+    assert!(matches!(
+        reopened.claim(&request, 120).unwrap(),
+        ClaimOutcome::Prior(_)
+    ));
+}
