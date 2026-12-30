@@ -117,3 +117,75 @@ fn demand_audit_approval_refuses_writable_source_mount() {
         Err(RunnerError::Custody)
     );
 }
+
+#[test]
+fn demand_audit_approval_expires_or_is_revoked_during_scan_and_at_commit() {
+    use super::super::tests::{Temp, snapshot};
+
+    for stop in [ApprovalPhase::ScanPage, ApprovalPhase::Publish] {
+        for revoke in [false, true] {
+            let input = Temp::new();
+            let output = Temp::new();
+            let (source, mut manifest) = snapshot(&input.0);
+            {
+                let mut db = rusqlite::Connection::open(&source).unwrap();
+                let tx = db.transaction().unwrap();
+                tx.execute_batch(
+                    "WITH RECURSIVE n(i) AS
+                    (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300)
+                    INSERT INTO requests SELECT '2026-12-28T20:00:00Z',
+                        'succeeded', 'git status && gh status' FROM n;",
+                )
+                .unwrap();
+                tx.commit().unwrap();
+            }
+            let before = fs::read(&source).unwrap();
+            manifest.bytes = before.len() as u64;
+            manifest.digest = Sha256Digest::from_bytes(Sha256::digest(&before).into());
+            let (fields, _) = fixture();
+            let raw = serde_json::to_vec(&fields).unwrap();
+            let grant = Grant::parse(&raw).unwrap();
+            let pages = std::cell::Cell::new(0);
+            let result = execute_with_approval(
+                &manifest,
+                &source,
+                &output.0,
+                grant.start,
+                grant.end,
+                Some(&grant.provenance),
+                |phase| {
+                    if phase == ApprovalPhase::ScanPage {
+                        pages.set(pages.get() + 1);
+                    }
+                    let stop_now =
+                        phase == stop && (phase == ApprovalPhase::Publish || pages.get() == 2);
+                    let now = if stop_now && !revoke {
+                        grant.expires
+                    } else {
+                        grant.not_before
+                    };
+                    let current = if stop_now && revoke {
+                        &[][..]
+                    } else {
+                        raw.as_slice()
+                    };
+                    grant.authorize_current(grant.uid, now, &raw, current)
+                },
+            );
+            assert_eq!(
+                result,
+                Err(RunnerError::Authorization),
+                "{stop:?}, revoke={revoke}"
+            );
+            assert_eq!(fs::read(&source).unwrap(), before);
+            assert!(!output.0.join(RESULT).exists());
+            if stop == ApprovalPhase::ScanPage {
+                assert_eq!(pages.get(), 2);
+                assert!(!output.0.join(PENDING).exists());
+            } else {
+                assert!(pages.get() >= 3);
+                assert!(output.0.join(PENDING).is_file());
+            }
+        }
+    }
+}

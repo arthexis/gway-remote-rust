@@ -105,6 +105,20 @@ impl Grant {
         Ok(())
     }
 
+    fn authorize_current(
+        &self,
+        uid: u32,
+        now: OffsetDateTime,
+        original: &[u8],
+        current: &[u8],
+    ) -> Result<(), RunnerError> {
+        self.authorize(uid, now)?;
+        if current != original {
+            return Err(RunnerError::Authorization);
+        }
+        Ok(())
+    }
+
     fn verify_artifact(&self, actual: Sha256Digest) -> Result<(), RunnerError> {
         if self.provenance.artifact_sha256 != actual {
             return Err(RunnerError::Authorization);
@@ -166,11 +180,8 @@ pub fn run_approved_offline_job(grant_path: &Path) -> Result<(), RunnerError> {
     let grant = Grant::parse(&raw)?;
     let uid = geteuid().as_raw();
     let check_approval = || {
-        grant.authorize(uid, OffsetDateTime::now_utc())?;
-        if read_custody_file(grant_path, GRANT_BYTES)? != raw {
-            return Err(RunnerError::Authorization);
-        }
-        Ok(())
+        let current = read_custody_file(grant_path, GRANT_BYTES)?;
+        grant.authorize_current(uid, OffsetDateTime::now_utc(), &raw, &current)
     };
     check_approval()?;
     grant.verify_artifact(executable_sha256()?)?;
@@ -182,7 +193,7 @@ pub fn run_approved_offline_job(grant_path: &Path) -> Result<(), RunnerError> {
         grant.start,
         grant.end,
         Some(&grant.provenance),
-        || {
+        |_| {
             check_approval()?;
             require_read_only_mount(&grant.snapshot)
         },

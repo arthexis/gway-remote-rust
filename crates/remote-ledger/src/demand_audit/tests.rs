@@ -214,15 +214,21 @@ fn audit_keyset_boundary_includes_extreme_rowids_and_fails_on_caps() {
     }
     let (start, end) = dates();
     let now = Instant::now();
-    let counts = scan(&db, start, end, now + Duration::from_secs(1), 5, 2).unwrap();
+    let counts = scan(&db, start, end, now + Duration::from_secs(1), 5, 2, &|| {
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(counts.scanned, 5);
     assert_eq!(counts.in_window, 5);
     assert_eq!(
-        scan(&db, start, end, now + Duration::from_secs(1), 4, 2).err(),
+        scan(&db, start, end, now + Duration::from_secs(1), 4, 2, &|| Ok(
+            ()
+        ))
+        .err(),
         Some(LedgerError::Capacity)
     );
     assert_eq!(
-        scan(&db, start, end, now, 5, 2).err(),
+        scan(&db, start, end, now, 5, 2, &|| Ok(())).err(),
         Some(LedgerError::Capacity)
     );
 }
@@ -319,10 +325,10 @@ fn audit_pages_observe_one_snapshot_despite_a_concurrent_commit() {
         .unwrap();
     let (start, end) = dates();
     let until = Instant::now() + Duration::from_secs(1);
-    let snapshot = scan(&tx, start, end, until, 5, 1).unwrap();
+    let snapshot = scan(&tx, start, end, until, 5, 1, &|| Ok(())).unwrap();
     assert_eq!(snapshot.syntax.get("single"), Some(&3));
     tx.rollback().unwrap();
-    let new = scan(&reader, start, end, until, 5, 1).unwrap();
+    let new = scan(&reader, start, end, until, 5, 1, &|| Ok(())).unwrap();
     assert_eq!(new.syntax.get("and_chain"), Some(&4));
 }
 

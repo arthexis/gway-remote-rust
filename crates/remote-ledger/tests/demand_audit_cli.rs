@@ -54,3 +54,27 @@ fn demand_audit_cli_approved_job_refuses_untrusted_grant_and_path_overrides() {
         assert!(!error.contains("private-override"));
     }
 }
+
+#[test]
+fn demand_audit_dedicated_artifact_refuses_all_non_job_modes() {
+    let artifact = env!("CARGO_BIN_EXE_gway-node-exec-approved-audit");
+    for args in [
+        vec!["private-snapshot", "2026-12-01", "2026-12-29"],
+        vec![
+            "--custody",
+            "private-manifest",
+            "private-snapshot",
+            "private-output",
+        ],
+        vec![
+            "--approved-job",
+            "untrusted-grant",
+            "private-extra-argument",
+        ],
+    ] {
+        let output = Command::new(artifact).args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-"));
+    }
+}

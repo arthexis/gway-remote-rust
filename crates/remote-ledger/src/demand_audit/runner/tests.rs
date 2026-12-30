@@ -7,10 +7,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-struct Temp(std::path::PathBuf);
+pub(super) struct Temp(pub(super) std::path::PathBuf);
 
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -32,7 +32,7 @@ impl Drop for Temp {
     }
 }
 
-fn snapshot(dir: &Path) -> (std::path::PathBuf, Manifest) {
+pub(super) fn snapshot(dir: &Path) -> (std::path::PathBuf, Manifest) {
     let source = dir.join("legacy.sqlite");
     let db = rusqlite::Connection::open(&source).unwrap();
     fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
@@ -253,31 +253,9 @@ fn demand_audit_runner_rejects_renamed_destination_before_publish() {
     fs::rename(&destination, &relocated).unwrap();
     private();
     assert_eq!(
-        publish(&destination, &opened, b"{}"),
+        publish(&destination, &opened, b"{}", || Ok(())),
         Err(RunnerError::Destination)
     );
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&relocated).unwrap().count(), 0);
-}
-
-#[test]
-fn demand_audit_runner_blocks_publication_after_approval_expires() {
-    let input = Temp::new();
-    let output = Temp::new();
-    let (source, manifest) = snapshot(&input.0);
-    let before = fs::read(&source).unwrap();
-    let (start, end) = interval();
-    let checks = std::cell::Cell::new(0);
-    let result = execute_with_approval(&manifest, &source, &output.0, start, end, None, || {
-        checks.set(checks.get() + 1);
-        if checks.get() == 1 {
-            Ok(())
-        } else {
-            Err(RunnerError::Authorization)
-        }
-    });
-    assert_eq!(result, Err(RunnerError::Authorization));
-    assert_eq!(checks.get(), 2);
-    assert_eq!(fs::read(&source).unwrap(), before);
-    assert_eq!(fs::read_dir(&output.0).unwrap().count(), 0);
 }

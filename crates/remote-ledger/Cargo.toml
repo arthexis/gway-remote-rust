@@ -12,9 +12,19 @@ workspace = true
 [features]
 demand-audit = ["dep:rustix", "dep:tree-sitter", "dep:tree-sitter-bash", "rusqlite/hooks", "time/formatting"]
 
+demand-audit-vm = ["demand-audit", "rusqlite/backup"]
+
 [[bin]]
 name = "gway-node-exec-demand-audit"
 required-features = ["demand-audit"]
+
+[[bin]]
+name = "gway-node-exec-approved-audit"
+required-features = ["demand-audit"]
+
+[[test]]
+name = "demand_audit_custody_vm"
+required-features = ["demand-audit-vm"]
 
 [[test]]
 name = "demand_audit_cli"
