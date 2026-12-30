@@ -57,6 +57,27 @@ receiver must not impede real work.
   and waiting-time bounds; late or dropped spans are marked incomplete.
   Head sampling alone cannot guarantee failed-trace retention.
 
+## Error sampling acceptance
+
+Jaeger 2.23 supports its native tail-sampling processor; begin with that
+pipeline before adding a separate Collector solely for sampling. Keep the
+standard HTTP span status semantics: server-side 4xx may leave span status
+unset and a JSON-RPC/MCP domain failure may be transported with HTTP 200.
+Use bounded typed operation outcome attributes when selecting failed traces.
+Include synthetic gateway-only 403, upstream 403 / MCP error with HTTP 200
+and a failure from late reconciliation beyond the decision window. The
+late activity may use a new trace linked to the earlier trace and correlated
+by request ID; missing/evicted original trace must not alter the ledger.
+Validate drops and incomplete traces under the configured bounds. Do not
+require one in-flight trace for the lifetime of a long job.
+
+The independent MCP-only Jaeger setup should explicitly disable the embedded
+assistant integration (`agent_url: ""`) to avoid an additional dependency.
+
+Sources: [Jaeger tail sampling](https://www.jaegertracing.io/docs/2.23/architecture/sampling/#tail-based-sampling),
+[HTTP span status](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status),
+[Jaeger MCP](https://www.jaegertracing.io/docs/2.23/ai/mcp-server/).
+
 ## Backend and lifetime
 
 Evaluate Jaeger v2 all-in-one with embedded Badger as the preferred initial
