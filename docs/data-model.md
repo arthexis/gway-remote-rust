@@ -33,6 +33,17 @@ authoritative. Proposed entities are marked as such.
   authority and transport. FKs within this owned database strengthen
   consistency without introducing copied permissions.
 
+## Diagnostic telemetry (proposal #69)
+
+Trace retention is separate from this durable ledger. A diagnostic store may
+retain `trace_id`, span and parent identifiers, opaque request correlation,
+observed operation/status/duration and redacted error origin until expiry.
+The identifier is a logical correlation only; no cross-store FK, receipt,
+permission or durable state is derived from telemetry. Backend selection
+(Jaeger/Badger vs independent SQLite) is pending isolated measurements;
+see [observability](observability.md). No physical ledger schema change is
+proposed for this design.
+
 ## Physical model (schema 9 integrated)
 
 - `ledger_identity(singleton PK, id, writer_path)`: one per file. Serving
