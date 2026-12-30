@@ -29,6 +29,8 @@ jobs:
         run: python3 -B tests/pilot-legacy-baseline-model.py
       - name: Verify fenced receipt recovery across startup
         run: python3 -B tests/pilot-legacy-restart-model.py
+      - name: Verify receipt reads with a durable offline fence
+        run: python3 -B tests/pilot-legacy-durable-receipts.py
       - name: Verify synthetic contract corpus
         run: sha256sum -c contracts/corpus.sha256
       - name: Checkout pinned public legacy oracle
