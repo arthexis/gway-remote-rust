@@ -89,6 +89,47 @@ sanitized diagnostics. Deploy ingestion independently of the control plane.
 Do not install anything on ABB or Watchtower before isolated benchmark,
 reviewed migration/rollback per #66 and explicit operational approval.
 
+## Declarative telemetry enrollment (proposal)
+
+Jaeger normally derives service names from incoming spans; a service
+name is not a credential or an admission allowlist. Treat telemetry
+ingest as a protected, independent service. The deployment configuration
+declares the installation/enrollment ID, registered provider ID, allowed
+service namespace, destination, and approved telemetry policy. Derive
+these from protected node/provider records (#67/#68), not a name-specific
+playbook or arbitrary caller labels.
+
+Ansible owns the initial exporter setup and subsequent idempotent
+updates: provision references to the trust roots and narrowly scoped
+sender credentials through the approved enrollment path, configure OTLP
+and bounded export policy, verify authenticated connectivity, and remove
+or revoke the registration on decommission. A provider deployment can
+declare its instrumentation and register alongside its catalog; do not
+place tokens or private keys in manifests or logs. Rotate/revoke sender
+identity independently of query credentials and honor the existing node
+authority; this does not add per-tool grants.
+
+Proposed baseline is a protected OTLP receiver using mTLS plus an explicit
+authorized sender/namespace inventory. The central configuration is generated
+from enrollment data, not manually edited per provider. Evaluate whether
+Jaeger's native receiver can enforce the required identity binding; if not,
+apply the check at an authenticated ingress/collector in front of Jaeger.
+Do not mistake a trusted CA, an IP allowlist, or a client-declared
+`service.name` for provider authorization. Reject unenrolled/revoked
+senders, or mismatched namespace, before accepting telemetry. In an agent
+aggregation design, the node can authenticate export on behalf of providers
+only if local provenance is verified; otherwise record node-level origin
+rather than claim individual provider identity.
+
+Keep ingestion distinct from independent read-only MCP query. Use stable
+endpoint aliases, configurable approved network routes, strict allowlisted
+attributes, and no public unauthenticated listener. A telemetry enrollment
+failure disables/degrades observability without granting additional
+execution permissions or breaking the control plane. Validate new,
+replayed, spoofed and revoked sender identities and an idempotent deployment
+in isolation. No production certificate issuance, route or firewall change
+is authorized by this design.
+
 ## Independent diagnostic access
 
 Prefer Jaeger's native query MCP as a separate, authenticated read-only
