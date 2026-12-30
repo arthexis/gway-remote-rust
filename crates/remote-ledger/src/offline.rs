@@ -1,7 +1,9 @@
 //! Offline request corpus only. Input is a protected, standalone SQLite
 //! backup supplied by the operator, never a serving gateway connection.
 use super::*;
+mod installation;
 mod maintenance;
+pub use installation::verify_offline_installation_identity;
 pub use maintenance::LegacyMaintenance;
 use rusqlite::{Row, limits::Limit};
 
