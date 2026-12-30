@@ -7,10 +7,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-struct Temp(std::path::PathBuf);
+pub(super) struct Temp(pub(super) std::path::PathBuf);
 
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -32,7 +32,7 @@ impl Drop for Temp {
     }
 }
 
-fn snapshot(dir: &Path) -> (std::path::PathBuf, Manifest) {
+pub(super) fn snapshot(dir: &Path) -> (std::path::PathBuf, Manifest) {
     let source = dir.join("legacy.sqlite");
     let db = rusqlite::Connection::open(&source).unwrap();
     fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
@@ -253,7 +253,7 @@ fn demand_audit_runner_rejects_renamed_destination_before_publish() {
     fs::rename(&destination, &relocated).unwrap();
     private();
     assert_eq!(
-        publish(&destination, &opened, b"{}"),
+        publish(&destination, &opened, b"{}", || Ok(())),
         Err(RunnerError::Destination)
     );
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
