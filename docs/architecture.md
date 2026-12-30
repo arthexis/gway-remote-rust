@@ -41,6 +41,14 @@ CI do not reserve a node. Externally visible error shapes distinguish rejected
 before dispatch from uncertain outcome. Rollback software does not roll back
 external effects.
 
+## Distributed observability (proposal #69)
+
+Instrument control-plane boundaries with OpenTelemetry and propagate context
+independently of authorization. Export bounded diagnostic spans asynchronously
+to a configurable central backend; its loss cannot affect execution, and
+traces are never receipts. See [observability](observability.md) for the
+proposed transport, retention and host evaluation.
+
 ## Providers
 
 Installers own their manifests, release revision, executable and metadata.
