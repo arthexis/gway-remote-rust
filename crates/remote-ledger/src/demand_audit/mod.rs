@@ -136,12 +136,14 @@ fn scan(
     expires: Instant,
     max_rows: u32,
     page: u32,
+    check_scope: &impl Fn() -> Result<(), LedgerError>,
 ) -> Result<Counts, LedgerError> {
     let mut next = Some(i64::MIN);
     let mut counts = Counts::default();
     let mut parser = classifier::parser();
     let mut query = db.prepare(READ_PAGE).map_err(storage)?;
     while let Some(from) = next.take() {
+        check_scope()?;
         let bound = page.min(max_rows - counts.scanned + 1);
         let mut rows = query
             .query(params![MAX_COMMAND_BYTES, from, bound])
@@ -217,6 +219,15 @@ fn check_projection(db: &Connection) -> Result<(), LedgerError> {
 /// keep it in offline custody throughout the call. The result contains only
 /// fixed labels and counters, with dates describing the requested UTC window.
 pub fn legacy_snapshot_report(path: &Path, start: Date, end: Date) -> Result<Value, LedgerError> {
+    legacy_snapshot_report_scoped(path, start, end, &|| Ok(()))
+}
+
+fn legacy_snapshot_report_scoped(
+    path: &Path,
+    start: Date,
+    end: Date,
+    check_scope: &impl Fn() -> Result<(), LedgerError>,
+) -> Result<Value, LedgerError> {
     if !(1..=62).contains(&(end - start).whole_days()) {
         return Err(LedgerError::InvalidDeadline);
     }
@@ -247,7 +258,7 @@ pub fn legacy_snapshot_report(path: &Path, start: Date, end: Date) -> Result<Val
     let tx = db.transaction().map_err(storage)?;
     offline::check_size(&tx, size)?;
     check_projection(&tx)?;
-    let counts = scan(&tx, start, end, expires, ROWS, PAGE)?;
+    let counts = scan(&tx, start, end, expires, ROWS, PAGE, check_scope)?;
     tx.rollback().map_err(storage)?;
     Ok(counts.output(start, end))
 }

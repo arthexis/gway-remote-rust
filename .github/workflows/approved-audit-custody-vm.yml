@@ -1,0 +1,46 @@
+name: Disposable Rust audit custody VM
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/approved-audit-custody-vm.yml'
+      - 'crates/remote-ledger/Cargo.toml'
+      - 'crates/remote-ledger/src/bin/gway-node-exec-approved-audit.rs'
+      - 'crates/remote-ledger/src/demand_audit/**'
+      - 'crates/remote-ledger/tests/demand_audit_custody_vm.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  custody:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Test the approval deadlines at the scan and publication boundaries
+        run: cargo test --locked -p remote-ledger --features demand-audit --lib demand_audit
+      - name: Compile the approved artifact and isolated Rust fixture
+        run: |
+          set -euo pipefail
+          cargo test --locked -p remote-ledger --features demand-audit-vm --test demand_audit_custody_vm \
+            --no-run --message-format=json > "$RUNNER_TEMP/audit-custody-build.jsonl"
+          jq -r 'select(.reason == "compiler-artifact" and .target.name == "demand_audit_custody_vm") | .executable // empty' \
+            "$RUNNER_TEMP/audit-custody-build.jsonl" > "$RUNNER_TEMP/audit-custody-fixture"
+          test "$(wc -l < "$RUNNER_TEMP/audit-custody-fixture")" -eq 1
+          test -x "$(cat "$RUNNER_TEMP/audit-custody-fixture")"
+      - name: Run the disposable custodian and unprivileged audit job
+        env:
+          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$REVIEWED_HEAD"
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted GITHUB_SHA="$REVIEWED_HEAD" \
+            unshare --mount --net --propagation private \
+            "$(cat "$RUNNER_TEMP/audit-custody-fixture")" \
+            --ignored --exact demand_audit_custody_vm_positive_and_negative --nocapture

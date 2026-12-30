@@ -12,9 +12,19 @@ workspace = true
 [features]
 demand-audit = ["dep:rustix", "dep:tree-sitter", "dep:tree-sitter-bash", "rusqlite/hooks", "time/formatting"]
 
+demand-audit-vm = ["demand-audit", "rusqlite/backup"]
+
 [[bin]]
 name = "gway-node-exec-demand-audit"
 required-features = ["demand-audit"]
+
+[[bin]]
+name = "gway-node-exec-approved-audit"
+required-features = ["demand-audit"]
+
+[[test]]
+name = "demand_audit_custody_vm"
+required-features = ["demand-audit-vm"]
 
 [[test]]
 name = "demand_audit_cli"
@@ -33,4 +43,4 @@ fs2 = { version = "0.4.3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 remote-runtime = { path = "../remote-runtime" }
-rustix = { version = "1", features = ["fs"], optional = true }
+rustix = { version = "1", features = ["fs", "process"], optional = true }

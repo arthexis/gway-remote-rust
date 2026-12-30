@@ -1,5 +1,5 @@
 //! Linux-only offline adapter for an authenticated custody handoff.
-use super::{IMAGE_BYTES, LedgerError, legacy_snapshot_report, offline};
+use super::{IMAGE_BYTES, LedgerError, legacy_snapshot_report_scoped, offline};
 use fs2::FileExt;
 use remote_protocol::Sha256Digest;
 use rustix::{
@@ -16,6 +16,9 @@ use std::{
 };
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+mod approval;
+pub use approval::run_approved_offline_job;
+
 const MANIFEST_BYTES: u64 = 4096;
 const REPORT_BYTES: u64 = 128 * 1024;
 const SCHEMA: &str = "legacy_python_requests_v1";
@@ -25,6 +28,7 @@ const PENDING: &str = ".report.pending";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerError {
     Custody,
+    Authorization,
     Manifest,
     Window,
     Snapshot,
@@ -110,7 +114,7 @@ fn trusted_metadata(metadata: &fs::Metadata, directory: bool) -> bool {
         }
 }
 
-fn custody_manifest(path: &Path) -> Result<Manifest, RunnerError> {
+fn read_custody_file(path: &Path, limit: u64) -> Result<Vec<u8>, RunnerError> {
     if !path.is_absolute() || path.canonicalize().map_err(|_| RunnerError::Custody)? != path {
         return Err(RunnerError::Custody);
     }
@@ -134,7 +138,11 @@ fn custody_manifest(path: &Path) -> Result<Manifest, RunnerError> {
     {
         return Err(RunnerError::Custody);
     }
-    Manifest::parse(&bounded_read(file, MANIFEST_BYTES).map_err(|_| RunnerError::Manifest)?)
+    bounded_read(file, limit).map_err(|_| RunnerError::Custody)
+}
+
+fn custody_manifest(path: &Path) -> Result<Manifest, RunnerError> {
+    Manifest::parse(&read_custody_file(path, MANIFEST_BYTES)?)
 }
 
 fn validate_snapshot(path: &Path, manifest: &Manifest) -> Result<(), RunnerError> {
@@ -248,7 +256,12 @@ fn existing_report(handle: &File) -> Result<Option<File>, RunnerError> {
     Ok(Some(file))
 }
 
-fn publish(dir: &Path, handle: &File, bytes: &[u8]) -> Result<(), RunnerError> {
+fn publish(
+    dir: &Path,
+    handle: &File,
+    bytes: &[u8],
+    approve: impl Fn() -> Result<(), RunnerError>,
+) -> Result<(), RunnerError> {
     if bytes.len() as u64 > REPORT_BYTES {
         return Err(RunnerError::Audit);
     }
@@ -260,6 +273,7 @@ fn publish(dir: &Path, handle: &File, bytes: &[u8]) -> Result<(), RunnerError> {
         if prior != bytes {
             return Err(RunnerError::Conflict);
         }
+        approve()?;
     } else {
         // A stale name does not establish ownership of its contents. Leave
         // it in place and fail closed if staging cannot be created afresh.
@@ -285,6 +299,7 @@ fn publish(dir: &Path, handle: &File, bytes: &[u8]) -> Result<(), RunnerError> {
         {
             return Err(RunnerError::Destination);
         }
+        approve()?;
         renameat_with(handle, PENDING, handle, RESULT, RenameFlags::NOREPLACE).map_err(|err| {
             if err == Errno::EXIST {
                 RunnerError::Conflict
@@ -303,6 +318,13 @@ fn publish(dir: &Path, handle: &File, bytes: &[u8]) -> Result<(), RunnerError> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApprovalPhase {
+    Intake,
+    ScanPage,
+    Publish,
+}
+
 fn execute(
     manifest: &Manifest,
     snapshot: &Path,
@@ -310,6 +332,27 @@ fn execute(
     start: Date,
     end: Date,
 ) -> Result<(), RunnerError> {
+    execute_with_approval(
+        manifest,
+        snapshot,
+        destination,
+        start,
+        end,
+        None,
+        |_| Ok(()),
+    )
+}
+
+fn execute_with_approval(
+    manifest: &Manifest,
+    snapshot: &Path,
+    destination: &Path,
+    start: Date,
+    end: Date,
+    provenance: Option<&approval::JobProvenance>,
+    check_approval: impl Fn(ApprovalPhase) -> Result<(), RunnerError>,
+) -> Result<(), RunnerError> {
+    check_approval(ApprovalPhase::Intake)?;
     if !(1..=62).contains(&(end - start).whole_days())
         || end.midnight().assume_utc() > manifest.cutoff
     {
@@ -321,11 +364,14 @@ fn execute(
     FileExt::try_lock_exclusive(&folder).map_err(|_| RunnerError::Busy)?;
     let source = snapshot_separation(snapshot, destination, &folder)?;
     validate_snapshot(snapshot, manifest)?;
-    let aggregate =
-        legacy_snapshot_report(snapshot, start, end).map_err(|failure| match failure {
-            LedgerError::Capacity => RunnerError::Audit,
-            _ => RunnerError::Snapshot,
-        })?;
+    let aggregate = legacy_snapshot_report_scoped(snapshot, start, end, &|| {
+        check_approval(ApprovalPhase::ScanPage).map_err(|_| LedgerError::BindingMismatch)
+    })
+    .map_err(|failure| match failure {
+        LedgerError::BindingMismatch => RunnerError::Authorization,
+        LedgerError::Capacity => RunnerError::Audit,
+        _ => RunnerError::Snapshot,
+    })?;
     validate_snapshot(snapshot, manifest)?;
     if snapshot_separation(snapshot, destination, &folder)? != source {
         return Err(RunnerError::Snapshot);
@@ -334,16 +380,21 @@ fn execute(
         .cutoff
         .format(&Rfc3339)
         .map_err(|_| RunnerError::Manifest)?;
-    let mut bytes = serde_json::to_vec(&json!({
+    let mut report = json!({
         "schema": 1,
         "source_schema": SCHEMA,
         "backup_ref": manifest.backup_ref,
         "verified_cutoff_utc": cutoff,
         "audit": aggregate,
-    }))
-    .map_err(|_| RunnerError::Audit)?;
+    });
+    if let Some(provenance) = provenance {
+        report["approved_job"] = provenance.report_fields();
+    }
+    let mut bytes = serde_json::to_vec(&report).map_err(|_| RunnerError::Audit)?;
     bytes.push(b'\n');
-    publish(destination, &folder, &bytes)
+    publish(destination, &folder, &bytes, || {
+        check_approval(ApprovalPhase::Publish)
+    })
 }
 
 /// Consume the official custody adapter's local handoff. The approved job
