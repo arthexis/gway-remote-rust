@@ -1,0 +1,43 @@
+name: Guarded Rust broker QEMU reboot
+
+on:
+  pull_request:
+    paths:
+      - 'crates/remote-transport/src/bin/gway-remote-rust-pilot*'
+      - 'crates/remote-transport/src/bin/gway-remote-rust-pilot/**'
+      - 'tests/pilot-guarded-reboot-*'
+      - '.github/workflows/pilot-guarded-reboot.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guarded-reboot:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build exact pilot package
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y debootstrap qemu-system-x86 e2fsprogs debian-archive-keyring
+          bash packaging/linux/package.sh "$RUNNER_TEMP/guarded-package" "$RUNNER_TEMP/guarded-target"
+          (cd "$RUNNER_TEMP/guarded-package" && cat ./*.sha256 && sha256sum -c ./*.sha256)
+      - name: Exercise guarded packaged broker in isolated guest
+        run: >-
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted
+          bash tests/pilot-guarded-reboot-vm.sh
+          "$RUNNER_TEMP/guarded-package/gway-remote-rust-pilot-linux-x86_64.tar.gz"
+          "$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guarded-rehearsal-package
+          path: ${{ runner.temp }}/guarded-package/
+          if-no-files-found: error

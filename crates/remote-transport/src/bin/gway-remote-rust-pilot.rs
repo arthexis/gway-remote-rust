@@ -1,7 +1,12 @@
 //! Pilot-only broker and forced-command relay. The deployment selects
 //! distinct local accounts and enrolls the gateway through SSH.
 #[cfg(target_os = "linux")]
+#[path = "gway-remote-rust-pilot/authority.rs"]
+mod authority;
+
+#[cfg(target_os = "linux")]
 mod linux {
+    use super::authority;
     use remote_auth::PinnedEndpoint;
     use remote_ledger::{WriterByteBudget, WriterSession};
     use remote_protocol::{LEGACY_RUNTIME_SECONDS, LegacyOperation};
@@ -30,6 +35,7 @@ mod linux {
 
     const CONFIG: &str = "/etc/gway-remote-rust-pilot/broker.json";
     const SOCKET: &str = "/run/gway-remote-rust-pilot/requests.sock";
+    const GUARDED_SOCKET: &str = "/run/gway-remote-rust-pilot/guarded.sock";
     const LEDGER: &str = "/var/lib/gway-remote-rust-pilot/ledger.sqlite";
     const CGROUP: &str = "/sys/fs/cgroup/system.slice/gway-remote-rust-pilot.service";
 
@@ -47,6 +53,8 @@ mod linux {
         #[serde(default)]
         retain_output: bool,
         #[serde(default)]
+        guarded: bool,
+        #[serde(default)]
         enable_profiles: bool,
         profile_policy: Option<LinuxProfilePolicy>,
     }
@@ -58,9 +66,10 @@ mod linux {
         Cgroup,
         Socket,
         Arguments,
+        Authority,
     }
 
-    fn protected_directory(path: &Path) -> io::Result<()> {
+    pub(super) fn protected_directory(path: &Path) -> io::Result<()> {
         let mut cumulative = std::path::PathBuf::from("/");
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -106,8 +115,11 @@ mod linux {
         Ok(config)
     }
 
-    fn broker() -> Result<(), Stage> {
+    fn broker(guarded: bool) -> Result<(), Stage> {
         let config = config().map_err(|_| Stage::Configuration)?;
+        if config.guarded != guarded {
+            return Err(Stage::Configuration);
+        }
         let node = config.node.parse().map_err(|_| Stage::Configuration)?;
         let host_key = config
             .host_key_sha256
@@ -136,17 +148,24 @@ mod linux {
             spare_bytes: NonZeroU64::new(64 * 1024 * 1024).unwrap(),
         };
         let records = NonZeroU32::new(4096).unwrap();
-        let writer = match fs::symlink_metadata(path) {
-            Ok(_) => WriterSession::open_bounded(path, records, capacity),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && config.enable_profiles => {
-                WriterSession::create_bounded_profiled(path, records, capacity)
+        let (writer, authority) = if guarded {
+            let (writer, authority) =
+                authority::activate(path, records, capacity).map_err(|_| Stage::Authority)?;
+            (writer, Some(authority))
+        } else {
+            let writer = match fs::symlink_metadata(path) {
+                Ok(_) => WriterSession::open_bounded(path, records, capacity),
+                Err(error) if error.kind() == io::ErrorKind::NotFound && config.enable_profiles => {
+                    WriterSession::create_bounded_profiled(path, records, capacity)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    WriterSession::create_bounded(path, records, capacity)
+                }
+                Err(_) => return Err(Stage::Ledger),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                WriterSession::create_bounded(path, records, capacity)
-            }
-            Err(_) => return Err(Stage::Ledger),
-        }
-        .map_err(|_| Stage::Ledger)?;
+            .map_err(|_| Stage::Ledger)?;
+            (writer, None)
+        };
         let account = (config.workload_uid.get(), config.workload_gid.get());
         let prepare = |request: &remote_protocol::LegacyRequest| {
             let (command, seconds) = match request.operation() {
@@ -173,7 +192,7 @@ mod linux {
         }
         .map_err(|_| Stage::Cgroup)?;
 
-        let socket = Path::new(SOCKET);
+        let socket = Path::new(if guarded { GUARDED_SOCKET } else { SOCKET });
         protected_directory(socket.parent().ok_or(Stage::Socket)?).map_err(|_| Stage::Socket)?;
         // The systemd unit starts with umask 0077 and owns a fresh runtime
         // directory. Grant access only after the socket has its group.
@@ -185,7 +204,9 @@ mod linux {
         loop {
             // Cleanup applies to previously retained bytes even when the
             // installation has since disabled capture.
-            let _ = backend.reap_expired_output();
+            if let Ok(_lease) = authority.as_ref().map(|gate| gate.lease()).transpose() {
+                let _ = backend.reap_expired_output();
+            }
             let mut fds = [PollFd::new(&listener, PollFlags::IN)];
             match poll(
                 &mut fds,
@@ -201,7 +222,9 @@ mod linux {
             match listener.accept() {
                 Ok((stream, _)) => {
                     // Requests and their errors may contain private material.
-                    let _ = receiver.serve_broker(stream, &mut backend);
+                    if let Ok(_lease) = authority.as_ref().map(|gate| gate.lease()).transpose() {
+                        let _ = receiver.serve_broker(stream, &mut backend);
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return Err(Stage::Socket),
@@ -212,7 +235,18 @@ mod linux {
     pub fn main() -> std::process::ExitCode {
         use std::process::ExitCode;
         let result = match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
-            [mode] if mode == "broker" => broker(),
+            [mode] if mode == "broker" => broker(false),
+            [mode] if mode == "broker-guarded" => broker(true),
+            [mode] if mode == "relay-guarded" => authority::relay_lease()
+                .map_err(|_| Stage::Authority)
+                .and_then(|_lease| {
+                    relay_broker(
+                        Path::new(GUARDED_SOCKET),
+                        io::stdin().lock(),
+                        io::stdout().lock(),
+                    )
+                    .map_err(|_| Stage::Socket)
+                }),
             [mode] if mode == "relay" => {
                 relay_broker(Path::new(SOCKET), io::stdin().lock(), io::stdout().lock())
                     .map_err(|_| Stage::Socket)
