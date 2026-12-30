@@ -17,6 +17,19 @@ request=33333333333333333333333333333333
 reject() {
     if "$@"; then echo 'guarded negative control succeeded' >&2; return 1; fi
 }
+start_refused() {
+    # Type=exec acknowledges execve before Rust validates the checkpoint.
+    systemctl start "$app.service" || true
+    for _ in {1..120}; do
+        if systemctl is-failed --quiet "$app.service"; then
+            test ! -S "/run/$app/guarded.sock"
+            test ! -S "/run/$app/requests.sock"
+            return
+        fi
+        sleep .05
+    done
+    return 1
+}
 until_file() {
     for _ in {1..120}; do [[ -e $1 ]] && return 0; sleep .05; done
     return 1
@@ -88,7 +101,7 @@ ExecStart=/usr/libexec/gway-remote-rust-pilot broker-guarded
 ReadWritePaths=/var/lib/gway-remote-rust-continuity
 UNIT
     systemctl daemon-reload
-    reject systemctl start "$app.service"
+    start_refused
     seal "$old"
     systemctl start "$app-ssh.service"
     until_file "/run/$app/guarded.sock"
@@ -115,7 +128,7 @@ UNIT
     seal "$new"
     cp "$db" "$fx/latest.db"
     cp "$fx/pre-claim.db" "$db"
-    reject systemctl start "$app.service"
+    start_refused
     test ! -e "$auth/spent-$new"
     cp "$fx/latest.db" "$db"
     systemctl start "$app-ssh.service"
@@ -137,7 +150,7 @@ phase_two() {
     test -s "$auth/spent-$old"
     test -s "$auth/spent-$new"
     test -f "$auth/revoked-$old"
-    reject systemctl start "$app.service"
+    start_refused
     test ! -S "/run/$app/guarded.sock"
     test ! -S "/run/$app/requests.sock"
     sha256sum -c "$fx/latest.sha"
