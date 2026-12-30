@@ -89,6 +89,31 @@ sanitized diagnostics. Deploy ingestion independently of the control plane.
 Do not install anything on ABB or Watchtower before isolated benchmark,
 reviewed migration/rollback per #66 and explicit operational approval.
 
+## Independent diagnostic access
+
+Prefer Jaeger's native query MCP as a separate, authenticated read-only
+connection, rather than making the only route to observability itself
+a federated Remote provider. Its Streamable HTTP query endpoint is
+`/api/ai/mcp/` (on the configured query listener). A separate operator
+connection may query existing traces even if Watchtower or the normal
+Remote route is down, provided the independent network path and Jaeger
+remain available. It cannot recover spans never delivered.
+
+Keep query and ingestion permissions separate; bind the query service
+behind an authenticated TLS reverse proxy that is independently reachable
+and does not rely on Watchtower for authorization or routing. Configure
+the credentials supported by the client or a compatible identity-aware
+proxy; never assume native OAuth challenge support. Protect UI, MCP, HTTP
+and gRPC query interfaces, preserve host-header protections, and apply
+consistent access policy to the same trace data. No embedded assistant
+required. A federated alias may be optional convenience, never the
+only diagnostic route. Validate access with Remote unavailable as part
+of the isolated acceptance test, and confirm only sanitized observations
+are exposed. No new public endpoint is authorized by this proposal.
+
+See [Jaeger MCP](https://www.jaegertracing.io/docs/2.23/ai/mcp-server/) and
+[query security](https://www.jaegertracing.io/docs/2.23/deployment/security/).
+
 ## Acceptance
 
 1. Synthetic multi-hop trace with downstream 403: identify exact observed
