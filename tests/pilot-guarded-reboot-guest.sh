@@ -13,6 +13,9 @@ port=40264
 old=11111111111111111111111111111111
 new=22222222222222222222222222222222
 request=33333333333333333333333333333333
+crash_generation=44444444444444444444444444444444
+crash_request=55555555555555555555555555555555
+marker_dir=/var/lib/gway-guarded-marker
 
 reject() {
     if "$@"; then echo 'guarded negative control succeeded' >&2; return 1; fi
@@ -52,6 +55,45 @@ ssh_frame() {
 }
 result_frame() {
     printf '{"node":"gway-004","request_id":"%s","operation":"result","cursor":0}' "$request"
+}
+
+crash_before_exec() {
+    install -d -m0700 -o "$worker" "$marker_dir"
+    seal "$crash_generation"
+    # Test-only ptrace delay holds each execve before it enters the kernel.
+    # The controller tears down the actual unit while the persisted claim
+    # is visible and the inert external marker is still absent.
+    cat > "/etc/systemd/system/$app.service.d/95-crash-fixture.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/strace -f -e trace=execve -e inject=execve:delay_enter=12s -o /var/lib/gway-remote-rust-pilot/fixture.trace /usr/libexec/gway-remote-rust-pilot broker-guarded
+ReadWritePaths=/var/lib/gway-guarded-marker
+UNIT
+    systemctl daemon-reload
+    systemctl start "$app-ssh.service"
+    for _ in {1..400}; do [[ -S /run/$app/guarded.sock ]] && break; sleep .05; done
+    test -S "/run/$app/guarded.sock"
+    printf '{"node":"gway-004","request_id":"%s","operation":"submit","command":"touch %s/executed"}' \
+        "$crash_request" "$marker_dir" | ssh_frame client >"$fx/interrupted-response" &
+    local ssh_pid=$!
+    local observed=
+    for _ in {1..120}; do
+        observed=$(sqlite3 -readonly "$db" "SELECT state FROM request_current WHERE request_id='$crash_request'" || true)
+        if [[ $observed == dispatching ]]; then break; fi
+        sleep .025
+    done
+    [[ $observed == dispatching ]]
+    test ! -e "$marker_dir/executed"
+    reject flock -n "$auth/fence.lock" true
+    systemctl kill --kill-whom=all --signal=KILL "$app.service"
+    systemctl stop "$app-ssh.service" "$app.service"
+    wait "$ssh_pid" || true
+    test ! -e "$marker_dir/executed"
+    [[ $(sqlite3 -readonly "$db" "SELECT state FROM request_current WHERE request_id='$crash_request'") == dispatching ]]
+    test -s "$auth/spent-$crash_generation"
+    rm "/etc/systemd/system/$app.service.d/95-crash-fixture.conf"
+    systemctl daemon-reload
+    start_refused
 }
 
 phase_one() {
@@ -135,8 +177,10 @@ UNIT
     until_file "/run/$app/guarded.sock"
     result_frame | ssh_frame client | jq -e '.status == "succeeded"'
     test -s "$auth/spent-$new"
-    # Leave the generation consumed over a real guest reboot.
+    # Leave the interrupted generation consumed over a real guest reboot.
     systemctl stop "$app-ssh.service" "$app.service"
+    crash_before_exec
+    cp "$db" "$fx/latest.db"
     sha256sum "$db" > "$fx/latest.sha"
     cat /proc/sys/kernel/random/boot_id > "$fx/first-boot"
     sync
@@ -150,6 +194,9 @@ phase_two() {
     test -s "$auth/spent-$old"
     test -s "$auth/spent-$new"
     test -f "$auth/revoked-$old"
+    test -s "$auth/spent-$crash_generation"
+    test ! -e "$marker_dir/executed"
+    [[ $(sqlite3 -readonly "$db" "SELECT state FROM request_current WHERE request_id='$crash_request'") == dispatching ]]
     start_refused
     test ! -S "/run/$app/guarded.sock"
     test ! -S "/run/$app/requests.sock"

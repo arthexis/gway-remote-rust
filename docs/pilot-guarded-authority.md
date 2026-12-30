@@ -37,10 +37,11 @@ that does not release its lease. Do not bypass the lock.
 The disposable QEMU fixture provisions distinct SSH and workload UIDs,
 uses the real broker and guarded relay, and retains markers on a separate
 virtual disk. It checks the revoked live broker, replacement with an intact
-pre-claim image, reopening from the exact current checkpoint under an
-explicit new generation, and a closed start after a real reboot. The
-exercise uses a synthetic owner and exact reviewed package. The fixture
-does not supply the production checkpoint authority, namespace migration,
-a forced crash at the precise claim-to-exec boundary, or site evidence
-that all old admission paths are retired. These remain prerequisites
-to the physical activation plan in the rehearsal proposal.
+pre-claim image, reopening from the current checkpoint under a new
+generation, then kills the broker after a durable claim while a test-only
+ptrace delay holds process execution. It verifies that the claim survives
+without the worker's execution marker and that restart remains closed
+across a real reboot. The exercise uses a synthetic owner and an exact
+package. It does not supply the production checkpoint authority,
+namespace migration, or site evidence that all old admission paths are
+retired. These remain prerequisites to the physical activation plan.

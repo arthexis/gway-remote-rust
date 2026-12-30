@@ -16,7 +16,7 @@ trap cleanup EXIT
 guest="$scratch/root"
 debootstrap --arch=amd64 --variant=minbase \
     --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
-    --include=systemd-sysv,jq,sqlite3,linux-image-amd64,initramfs-tools,bpftool,libbpf1,openssh-server,openssh-client,nftables,iproute2 \
+    --include=systemd-sysv,jq,sqlite3,strace,linux-image-amd64,initramfs-tools,bpftool,libbpf1,openssh-server,openssh-client,nftables,iproute2 \
     trixie "$guest" https://deb.debian.org/debian /usr/share/debootstrap/scripts/sid
 test -z "$(findmnt -rn -o TARGET | awk -v dir="$guest" 'index($0,dir"/")==1')"
 install -d -m0700 "$guest/var/lib/gway-guarded-fixture"
