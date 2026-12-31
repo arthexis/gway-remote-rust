@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
 mod catalog;
+mod catalog_projection;
+pub use catalog::provider_publication;
+pub use catalog_projection::{CatalogProjection, ProjectionChange, ProjectionError};
 #[cfg(feature = "demand-audit")]
 pub mod demand_audit;
 pub use catalog::{

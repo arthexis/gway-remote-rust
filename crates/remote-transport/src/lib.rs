@@ -221,3 +221,6 @@ pub use receiver::{
     DurableExecutionBackend, DurableExecutionError, ExecutionReceiver, LegacyExecutionBackend,
     LinuxCanaryBackend, LinuxProfilePolicy, ReceiveError, relay_broker,
 };
+
+mod catalog_publication;
+pub use catalog_publication::{publish_catalog, receive_catalog};
