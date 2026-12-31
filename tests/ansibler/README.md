@@ -1,0 +1,47 @@
+# A5 offline consumer rehearsal
+
+The PR-only job builds the local R9c CLI and a test-only ledger seed from
+the checked out source. It pins Ansibler at
+574af61f672311f259b8875f87ae0d51da038d84. The container runs with networking
+disabled. The image owner holds the artifact directory and switches aliases
+between stages. A separate unprivileged owner runs local Ansible and the
+ledger writer. No provider is invoked. The two inert files are only hashed.
+
+The CLI regenerates consumer-v1 for remote_rust. The launcher remains
+unchanged and does not deploy this project. The adapted declaration and
+tasks exercise the real local operations independently under the fixture's
+exclusive ownership. The static check of the adapted tree **must refuse**
+phase approval (PHASE002 and PHASE003). Neither the R9 registration effect
+nor the conditional CLI migration is yet in the trusted phase catalog.
+This negative test does not authorize a deployment. Keep the catalog closed.
+
+1. Create a fresh catalog at 14 and separately seed a native 11 writer
+   at its permanent path with a completed synthetic request and output.
+2. Retain a closed standalone image and independent identity and digest.
+   Run the owner's explicit 11 to 14 upgrade under its exclusive lease.
+   Generic SQLite DDL cannot substitute for Remote's schema and identity
+   checks. Inspect only read-only standalone images and compare rows.
+3. Register A via the installed ansibler.gway collection, then update to B.
+   Interrupt the local controller after the module returns and before the
+   durable completion receipt. A new process refuses a second reservation
+   and checks the pinned artifact evidence, status, generation, canonical
+   digest, backup and preserved ledger data without resending registration.
+4. Return to A by explicitly registering the previous artifact as generation
+   three. Preserve the upgraded database and all newer history. Never restore
+   the old ledger over later writes.
+
+This is a single-use lab with cooperative ownership and a retained filesystem.
+Unknown outcomes stop the rehearsal. There is no automatic repair. This
+does not test a lost response inside the Rust transaction, power loss or
+multi-host concurrency. The read-only public status cannot attest private
+artifact identity without the retained owner evidence and stationary alias.
+
+## Remaining work under #66
+
+The synthetic 11 image is not a verified deployed release. Require signed
+or otherwise authenticated package provenance, authority profile, real
+service and timer fencing, matched backup and package restoration before
+new writes, durable reboot reconciliation, and forward repair after writes.
+Integrate the A4b controller with an approved adapter and phase contracts
+before a real cut. This lab excludes provider invocation, forwarding and
+all rollout or pilot actions.

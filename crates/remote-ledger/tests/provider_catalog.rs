@@ -538,3 +538,17 @@ fn catalog_changes_check_disk_reservation_even_when_no_extra_page_is_needed() {
     assert!(!writer.withdraw_provider("example", 1, 220).unwrap().changed);
     assert_eq!(writer.continuity_checkpoint().unwrap(), checkpoint);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "only inside the isolated Ansibler consumer lab"]
+fn seed_ansibler_ledger() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let path = std::env::current_dir().unwrap().join("legacy");
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let dir = Workspace(path);
+    open_upgrade_fixture(CatalogUpgradeSource::NativeOutput, &dir);
+    // The next process must open the same canonical writer path.
+    std::mem::forget(dir);
+}

@@ -1,0 +1,39 @@
+name: Offline Ansibler consumer
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ansibler
+          ref: 574af61f672311f259b8875f87ae0d51da038d84
+          persist-credentials: false
+          path: engine
+      - name: Build the local CLI and existing synthetic schema fixture
+        run: |
+          test "$(git -C engine rev-parse HEAD)" = 574af61f672311f259b8875f87ae0d51da038d84
+          mkdir fixture
+          cargo build --locked --bin gway-remote
+          cargo test --locked -p remote-ledger --test provider_catalog --no-run --message-format=json |
+            python3 -c 'import json,sys,shutil; (binary,) = [x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable") and x["target"]["name"]=="provider_catalog"]; shutil.copy(binary,"fixture/seed")'
+          cp target/debug/gway-remote fixture/
+          cp -r tests/ansibler engine fixture/
+          sha256sum fixture/gway-remote | cut -d' ' -f1 > fixture/cli.sha256
+          cat fixture/cli.sha256
+      - name: Exercise installed controller and collection without networking
+        run: |
+          docker build -t local-consumer -f - fixture <<'DOCKER'
+          FROM python:3.12-trixie
+          COPY . /lab/
+          RUN useradd -u 10001 -d /lab/owner -M fixture
+          RUN pip install --only-binary=:all: --require-hashes -r /lab/engine/requirements-runtime.txt && pip install --no-deps /lab/engine
+          DOCKER
+          docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py

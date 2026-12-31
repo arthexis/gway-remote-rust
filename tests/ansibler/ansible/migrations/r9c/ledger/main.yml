@@ -1,0 +1,24 @@
+---
+- name: Upgrade the isolated ledger using the owning Rust writer
+  ansible.builtin.command:
+    argv:
+      - /lab/gway-remote
+      - provider
+      - upgrade
+      - --ledger
+      - /lab/owner/legacy/ledger.sqlite
+      - --backup
+      - /lab/owner/snapshot/ledger.sqlite
+      - --source-schema
+      - "11"
+      - --ledger-id
+      - "{{ baseline_id }}"
+      - --backup-sha256
+      - "{{ baseline_digest }}"
+      - -j
+    expand_argument_vars: false
+  register: migration
+  changed_when: (migration.stdout | from_json).changed
+  failed_when: >-
+    migration.rc != 0 or (migration.stdout | from_json) != {'status':'catalog_current','schema':14,'changed':true}
+  no_log: true

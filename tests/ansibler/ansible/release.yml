@@ -1,0 +1,20 @@
+---
+version: 2
+provider: "remote_rust"
+revision: "r9c"
+authority:
+  profile: "remote_rust"
+  paths: {ledger: local}
+services: {installer: {needs: []}}
+timers: {}
+stores: {ledger: {owner: installer, writers: [installer]}}
+migrations:
+  ledger:
+    source: 11
+    target: 14
+    gates: [fence, quiesce, backup, verify, rollback_ready]
+entrypoints: [current/bin/example, previous/bin/example]
+hooks:
+  pre_cut: [hooks/pre_cut/main.yml]
+  cut: [hooks/cut/main.yml]
+  post_cut: [hooks/post_cut/main.yml]
