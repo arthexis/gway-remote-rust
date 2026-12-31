@@ -16,7 +16,10 @@ use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 mod catalog;
 #[cfg(feature = "demand-audit")]
 pub mod demand_audit;
-pub use catalog::{CatalogChange, CatalogError, CatalogHead, CatalogUpgrade, CatalogUpgradeSource, provider_catalog, provider_status};
+pub use catalog::{
+    CatalogChange, CatalogError, CatalogHead, CatalogUpgrade, CatalogUpgradeSource,
+    provider_catalog, provider_status,
+};
 mod legacy_import;
 pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
@@ -1038,7 +1041,10 @@ fn validate_schema(
         return Err(LedgerError::InvalidSchema);
     }
     let (base, native_catalog) = catalog::base_shape(version);
-    if !matches!(base, PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION | PROFILE_SCHEMA_VERSION) {
+    if !matches!(
+        base,
+        PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION | PROFILE_SCHEMA_VERSION
+    ) {
         return Err(LedgerError::InvalidSchema);
     }
     let native_resources = base == PROFILE_SCHEMA_VERSION;

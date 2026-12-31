@@ -101,7 +101,10 @@ fn explicit_cli_catalog_lifecycle_uses_verified_artifact_and_preserves_input_on_
         (first.join().unwrap(), other.join().unwrap())
     });
     assert_ne!(left.status.success(), right.status.success());
-    assert_eq!(report(call(&path, &["status", "example"], ""))["generation"], 3);
+    assert_eq!(
+        report(call(&path, &["status", "example"], ""))["generation"],
+        3
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -110,23 +113,41 @@ fn explicit_cli_upgrades_a_fenced_native_output_image_and_retries_without_writes
     use remote_ledger::{WriterByteBudget, WriterSession};
     use std::num::{NonZeroU32, NonZeroU64};
     use std::os::unix::fs::DirBuilderExt;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("gway-provider-upgrade-{}-{now}", std::process::id()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "gway-provider-upgrade-{}-{now}",
+        std::process::id()
+    ));
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     let path = root.join("ledger.sqlite");
     let backup = root.join("snapshot.sqlite");
-    let writer = WriterSession::create_bounded(&path, NonZeroU32::new(4096).unwrap(), WriterByteBudget {
-        admission_bytes: 16 * 1024 * 1024,
-        database_bytes: 32 * 1024 * 1024,
-        spare_bytes: NonZeroU64::new(64 * 1024 * 1024).unwrap(),
-    }).unwrap();
+    let writer = WriterSession::create_bounded(
+        &path,
+        NonZeroU32::new(4096).unwrap(),
+        WriterByteBudget {
+            admission_bytes: 16 * 1024 * 1024,
+            database_bytes: 32 * 1024 * 1024,
+            spare_bytes: NonZeroU64::new(64 * 1024 * 1024).unwrap(),
+        },
+    )
+    .unwrap();
     let checkpoint = writer.continuity_checkpoint().unwrap();
     fs::copy(&path, &backup).unwrap();
     let ledger_id = checkpoint.ledger_id.to_string();
     let digest = checkpoint.image_sha256.to_string();
     let args = [
-        "upgrade", "--backup", backup.to_str().unwrap(), "--source-schema", "11",
-        "--ledger-id", &ledger_id, "--backup-sha256", &digest,
+        "upgrade",
+        "--backup",
+        backup.to_str().unwrap(),
+        "--source-schema",
+        "11",
+        "--ledger-id",
+        &ledger_id,
+        "--backup-sha256",
+        &digest,
     ];
     let locked = call(&path, &args, "");
     assert!(!locked.status.success() && locked.stdout.is_empty());

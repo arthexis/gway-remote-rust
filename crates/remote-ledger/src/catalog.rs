@@ -258,12 +258,14 @@ impl WriterSession {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM request_current
+        let active: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM request_current
               WHERE state IN ('reserved','dispatching','dispatched','uncertain','unknown'))",
-            [],
-            |row| row.get(0),
-        ).map_err(storage)?;
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage)?;
         if active {
             return Err(CatalogError::NotQuiescent);
         }
@@ -546,3 +548,6 @@ pub fn provider_catalog(path: &Path, limit: NonZeroU64) -> Result<Vec<Value>, Ca
         Ok(result)
     })
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod crash_tests;

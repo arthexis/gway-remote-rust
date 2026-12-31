@@ -2,8 +2,8 @@
 //! lease are the existing authority boundary.
 use super::{provider_artifact, read_manifest};
 use remote_ledger::{
-    CatalogChange, CatalogError, CatalogHead, CatalogUpgrade, CatalogUpgradeSource, WriterByteBudget, WriterContinuity, WriterSession, provider_catalog,
-    provider_status,
+    CatalogChange, CatalogError, CatalogHead, CatalogUpgrade, CatalogUpgradeSource,
+    WriterByteBudget, WriterContinuity, WriterSession, provider_catalog, provider_status,
 };
 use remote_protocol::{ProviderManifest, ProviderTraceContext, RequestId, Sha256Digest};
 use serde_json::{Value, json};
@@ -122,7 +122,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, &'static s
         .ok_or("provider_usage")?;
     let upgrade = if operation == Operation::Upgrade {
         Some(UpgradeOptions {
-            backup: backup.filter(|path| path.is_absolute()).ok_or("provider_usage")?,
+            backup: backup
+                .filter(|path| path.is_absolute())
+                .ok_or("provider_usage")?,
             source: schema.ok_or("provider_usage")?,
             baseline: WriterContinuity {
                 ledger_id: ledger_id.ok_or("provider_usage")?,

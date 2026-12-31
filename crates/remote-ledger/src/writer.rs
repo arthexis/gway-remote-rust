@@ -564,7 +564,11 @@ pub use native_linux::{
     CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot,
 };
 
-pub(super) fn image_digest(path: &Path, bytes: u64, limit: u64) -> Result<Sha256Digest, LedgerError> {
+pub(super) fn image_digest(
+    path: &Path,
+    bytes: u64,
+    limit: u64,
+) -> Result<Sha256Digest, LedgerError> {
     let file = fs::File::open(path).map_err(storage)?;
     let mut source = file.take(bytes.checked_add(1).ok_or(LedgerError::Capacity)?);
     let mut hash = Sha256::new();
