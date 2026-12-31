@@ -575,42 +575,53 @@ pub fn provider_publication(
     path: &Path,
     limit: NonZeroU64,
 ) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
-    snapshot(path, limit, |db| {
-        let installation: String = db
-            .query_row("SELECT id FROM ledger_identity", [], |row| row.get(0))
-            .map_err(storage)?;
-        let mut active = read_active(db)?.into_iter().peekable();
-        let mut query = db
-            .prepare("SELECT source_id,generation,action FROM current_providers ORDER BY source_id")
-            .map_err(storage)?;
-        let mut rows = query.query([]).map_err(storage)?;
-        let mut sources = Vec::new();
-        let mut epoch = 0;
-        while let Some(row) = rows.next().map_err(storage)? {
-            let name: String = row.get(0).map_err(storage)?;
-            let generation: i64 = row.get(1).map_err(storage)?;
-            let action: String = row.get(2).map_err(storage)?;
-            let item = if action == "activated" {
-                let mut entry = active.next().ok_or(CatalogError::Corrupt)?;
-                if entry["source_id"] != name {
-                    return Err(CatalogError::Corrupt);
-                }
-                entry["active"] = json!(true);
-                entry
-            } else {
-                json!({"source_id":name,"generation":generation,"active":false,"tools":[]})
-            };
-            epoch += generation;
-            sources.push(item);
-        }
-        let raw = serde_json::to_vec(
-            &json!({"version":1,"installation":installation,"epoch":epoch,"sources":sources}),
-        )
+    snapshot(path, limit, publication)
+}
+
+impl WriterSession {
+    /// Recheck the catalog under the existing exclusive writer lease. Keep
+    /// this writer borrowed until the invocation boundary has completed.
+    pub fn invocation_catalog(&self) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
+        require_catalog(&self.ledger.db)?;
+        publication(&self.ledger.db)
+    }
+}
+
+fn publication(db: &Connection) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
+    let installation: String = db
+        .query_row("SELECT id FROM ledger_identity", [], |row| row.get(0))
         .map_err(storage)?;
-        remote_protocol::CatalogSnapshot::decode(&raw).map_err(|error| match error {
-            remote_protocol::CatalogWireError::Size => CatalogError::Ledger(LedgerError::Capacity),
-            _ => CatalogError::Corrupt,
-        })
+    let mut active = read_active(db)?.into_iter().peekable();
+    let mut query = db
+        .prepare("SELECT source_id,generation,action FROM current_providers ORDER BY source_id")
+        .map_err(storage)?;
+    let mut rows = query.query([]).map_err(storage)?;
+    let mut sources = Vec::new();
+    let mut epoch = 0;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let name: String = row.get(0).map_err(storage)?;
+        let generation: i64 = row.get(1).map_err(storage)?;
+        let action: String = row.get(2).map_err(storage)?;
+        let item = if action == "activated" {
+            let mut entry = active.next().ok_or(CatalogError::Corrupt)?;
+            if entry["source_id"] != name {
+                return Err(CatalogError::Corrupt);
+            }
+            entry["active"] = json!(true);
+            entry
+        } else {
+            json!({"source_id":name,"generation":generation,"active":false,"tools":[]})
+        };
+        epoch += generation;
+        sources.push(item);
+    }
+    let raw = serde_json::to_vec(
+        &json!({"version":1,"installation":installation,"epoch":epoch,"sources":sources}),
+    )
+    .map_err(storage)?;
+    remote_protocol::CatalogSnapshot::decode(&raw).map_err(|error| match error {
+        remote_protocol::CatalogWireError::Size => CatalogError::Ledger(LedgerError::Capacity),
+        _ => CatalogError::Corrupt,
     })
 }
 
