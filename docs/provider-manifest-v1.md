@@ -37,9 +37,8 @@ Shell-looking characters in argv remain data. Owners must keep secrets out
 of the manifest and use their existing protected installation custody.
 
 Names follow the existing lowercase ASCII source and local-tool shapes
-(2–40 and 1–64 bytes). The new declaration additionally reserves embedded
-`__` and trailing underscores so a component cannot overlap the federation
-separator. Tools are unique and locally named. The provider-level public
+(2–40 and 1–64 bytes). Source IDs reserve embedded `__` and trailing underscores to keep the
+first federation separator unambiguous. Tools retain their legacy spelling. Tools are unique and locally named. The provider-level public
 name is `source__tool`. Node-specific aliases and the compatibility mapping
 are configured authority data in R9c. No hardcoded node labels are used.
 Revision is optional, exact lowercase Git SHA, and retained only as audit

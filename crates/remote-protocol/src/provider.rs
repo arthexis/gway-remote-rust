@@ -177,6 +177,8 @@ impl ProviderManifest {
         let mut manifest: ManifestV1 =
             serde_json::from_value(Value::Object(fields)).map_err(|_| ManifestError::Fields)?;
         if !name_is_valid(&manifest.source_id, 2, 40)
+            || manifest.source_id.contains("__")
+            || manifest.source_id.ends_with('_')
             || manifest
                 .tools
                 .iter()
@@ -265,8 +267,6 @@ fn name_is_valid(name: &str, minimum: usize, maximum: usize) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        && !name.contains("__")
-        && !name.ends_with('_')
 }
 
 fn bounded_text(value: &str, max: usize) -> bool {
@@ -292,7 +292,7 @@ impl StdioTransport {
                 || matches!(part, "." | "..")
                 || part.eq_ignore_ascii_case("releases")
                 || part.eq_ignore_ascii_case("previous")
-                || part.parse::<CommitSha>().is_ok()
+                || (part.len() == 40 && part.bytes().all(|b| b.is_ascii_hexdigit()))
                 || part.chars().any(char::is_control)
                 || (windows
                     && (part.ends_with(['.', ' '])
@@ -409,7 +409,7 @@ fn parse_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut out = [0; N];
-    for (byte, pair) in out.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+    for (byte, pair) in out.iter_mut().zip(value.as_bytes().as_chunks::<2>().0) {
         let digit = |b| match b {
             b'0'..=b'9' => Some(b - b'0'),
             b'a'..=b'f' => Some(b - b'a' + 10),

@@ -174,3 +174,14 @@ fn trace_context_is_bounded_and_separate_from_manifest() {
     v["traceparent"] = json!("untrusted");
     assert_eq!(check(&v).err(), Some(ManifestError::Fields));
 }
+
+#[test]
+fn tool_suffix_preserves_the_legacy_local_name() {
+    let mut value = manifest();
+    value["tools"][0]["name"] = json!("status__detail_");
+    let parsed = check(&value).unwrap();
+    assert_eq!(
+        parsed.namespaced_name("status__detail_").as_deref(),
+        Some("example__status__detail_")
+    );
+}

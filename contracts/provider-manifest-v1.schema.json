@@ -152,7 +152,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[a-z](?![a-z0-9_]*__)(?:[a-z0-9_]{0,62}[a-z0-9])?$"
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
         },
         "description": {
           "type": "string",
