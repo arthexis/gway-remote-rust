@@ -87,3 +87,39 @@ fn provider_validate_refusals_are_bounded_and_keep_stdout_clean() {
     assert!(trace.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&trace.stderr).contains("private-bad-trace"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn provider_validate_file_preserves_input_and_refuses_wrong_digest() {
+    use std::{fs, time::SystemTime};
+
+    let suffix = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "gway-provider-manifest-{}-{suffix}.json",
+        std::process::id()
+    ));
+    let payload = declaration("/usr/bin/false", &"0".repeat(64));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(payload.as_bytes()).unwrap();
+    drop(file);
+    let result = Command::new(CLI)
+        .args(["provider", "validate"])
+        .arg(&path)
+        .arg("-j")
+        .output();
+    let retained = fs::read(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(retained.unwrap(), payload.as_bytes());
+    let result = result.unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(error["code"], "provider_artifact_unverified");
+}

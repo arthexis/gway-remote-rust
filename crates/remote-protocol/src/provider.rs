@@ -223,7 +223,8 @@ impl ProviderManifest {
     }
 
     pub fn namespaced_name(&self, local_name: &str) -> Option<String> {
-        self.0.tools
+        self.0
+            .tools
             .binary_search_by(|tool| tool.name.as_str().cmp(local_name))
             .ok()
             .map(|_| format!("{}__{local_name}", self.0.source_id))
