@@ -199,7 +199,8 @@ fn catalog_process_death_recovers_old_or_committed_generation_without_partial_vi
 }
 
 fn schema_version(db: &Connection) -> i64 {
-    db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()
+    db.pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
 }
 
 fn recover_hot_fixture(path: &Path, journal: &Path, identity: RequestId, source_schema: i64) {
@@ -230,7 +231,6 @@ fn recover_hot_fixture(path: &Path, journal: &Path, identity: RequestId, source_
     drop(recovered);
     assert!(!journal.exists());
     drop(lease);
-
 }
 
 #[test]
@@ -253,20 +253,25 @@ fn catalog_upgrade_crash_child() {
         },
     };
     let staged = std::env::var(PHASE).unwrap() == "staged";
-    assert!(WriterSession::upgrade_catalog_inner(
-        &path,
-        count(),
-        budget(),
-        upgrade,
-        |db| db.execute_batch("PRAGMA cache_size=1; PRAGMA cache_spill=1;").unwrap(),
-        |tx| {
-            assert_eq!(schema_version(tx), source.target_schema());
-            assert!(current(tx, "example").unwrap().is_none());
-            if staged {
-                wait_to_be_killed(&directory);
-            }
-        },
-    ).unwrap());
+    assert!(
+        WriterSession::upgrade_catalog_inner(
+            &path,
+            count(),
+            budget(),
+            upgrade,
+            |db| db
+                .execute_batch("PRAGMA cache_size=1; PRAGMA cache_spill=1;")
+                .unwrap(),
+            |tx| {
+                assert_eq!(schema_version(tx), source.target_schema());
+                assert!(current(tx, "example").unwrap().is_none());
+                if staged {
+                    wait_to_be_killed(&directory);
+                }
+            },
+        )
+        .unwrap()
+    );
     assert!(!staged);
     wait_to_be_killed(&directory);
 }
@@ -295,7 +300,10 @@ fn catalog_upgrade_process_death_preserves_source_or_complete_target_and_backup(
     recover_hot_fixture(&path, &journal, baseline.ledger_id, source.source_schema());
     assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(fs::read(&backup).unwrap(), original);
-    assert_eq!(provider_catalog(&path, limit()), Err(CatalogError::Unsupported));
+    assert_eq!(
+        provider_catalog(&path, limit()),
+        Err(CatalogError::Unsupported)
+    );
 
     let mut committed = start_child(&scratch.0, UPGRADE_CHILD, "committed");
     committed.0.kill().unwrap();
@@ -307,7 +315,11 @@ fn catalog_upgrade_process_death_preserves_source_or_complete_target_and_backup(
     drop(db);
     assert!(provider_catalog(&path, limit()).unwrap().is_empty());
     let committed_image = fs::read(&path).unwrap();
-    let upgrade = CatalogUpgrade { source, backup: &backup, baseline };
+    let upgrade = CatalogUpgrade {
+        source,
+        backup: &backup,
+        baseline,
+    };
     assert!(!WriterSession::upgrade_catalog(&path, count(), budget(), upgrade).unwrap());
     assert_eq!(fs::read(&path).unwrap(), committed_image);
     assert_eq!(fs::read(&backup).unwrap(), original);

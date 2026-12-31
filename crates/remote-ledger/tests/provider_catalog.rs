@@ -1,7 +1,8 @@
 use remote_auth::{RequestKind, RequestOwner};
 use remote_ledger::{
-    CatalogError, ClaimOutcome, CatalogUpgrade, CatalogUpgradeSource, LedgerError, LedgerState, RequestBinding, ReserveOutcome, WriterByteBudget,
-    WriterContinuity, WriterSession, provider_catalog, provider_status,
+    CatalogError, CatalogUpgrade, CatalogUpgradeSource, ClaimOutcome, LedgerError, LedgerState,
+    RequestBinding, ReserveOutcome, WriterByteBudget, WriterContinuity, WriterSession,
+    provider_catalog, provider_status,
 };
 use remote_protocol::{ProviderManifest, RequestId, Sha256Digest, ShellCommand};
 use serde_json::json;
@@ -428,10 +429,16 @@ fn reserve_pending(writer: &mut WriterSession) -> RequestBinding {
         "a".repeat(64).parse().unwrap(),
         RequestKind::OrdinaryExecution,
     );
-    let request =
-        RequestBinding::execution(owner, &ShellCommand::new("test command".into()).unwrap(), None)
-            .unwrap();
-    assert!(matches!(writer.reserve(&request, 100, 200).unwrap(), ReserveOutcome::Inserted(_)));
+    let request = RequestBinding::execution(
+        owner,
+        &ShellCommand::new("test command".into()).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        writer.reserve(&request, 100, 200).unwrap(),
+        ReserveOutcome::Inserted(_)
+    ));
     request
 }
 
@@ -446,7 +453,8 @@ fn catalog_changes_preserve_pending_event_pages_and_exact_retries_still_work() {
     let request = reserve_pending(&mut writer);
     drop(writer);
 
-    let page: u32 = rusqlite::Connection::open(&path).unwrap()
+    let page: u32 = rusqlite::Connection::open(&path)
+        .unwrap()
         .pragma_query_value(None, "page_size", |row| row.get(0))
         .unwrap();
     let page = u64::from(page);
@@ -458,9 +466,20 @@ fn catalog_changes_preserve_pending_event_pages_and_exact_retries_still_work() {
     };
     let mut writer = WriterSession::open_bounded(&path, count(), tight).unwrap();
     let checkpoint = writer.continuity_checkpoint().unwrap();
-    assert!(!writer.register_provider(&first, 0, 110, evidence).unwrap().changed);
-    assert_eq!(writer.register_provider(&other, 1, 110, evidence).err(), Some(CatalogError::Ledger(LedgerError::Capacity)));
-    assert_eq!(writer.withdraw_provider("example", 1, 110).err(), Some(CatalogError::Ledger(LedgerError::Capacity)));
+    assert!(
+        !writer
+            .register_provider(&first, 0, 110, evidence)
+            .unwrap()
+            .changed
+    );
+    assert_eq!(
+        writer.register_provider(&other, 1, 110, evidence).err(),
+        Some(CatalogError::Ledger(LedgerError::Capacity))
+    );
+    assert_eq!(
+        writer.withdraw_provider("example", 1, 110).err(),
+        Some(CatalogError::Ledger(LedgerError::Capacity))
+    );
     assert_eq!(writer.continuity_checkpoint().unwrap(), checkpoint);
 
     let ClaimOutcome::Prior(terminal) = writer.claim(&request, 200).unwrap() else {
@@ -468,7 +487,10 @@ fn catalog_changes_preserve_pending_event_pages_and_exact_retries_still_work() {
     };
     assert_eq!(terminal.state(), LedgerState::ExpiredBeforeDispatch);
     assert!(writer.withdraw_provider("example", 1, 210).unwrap().changed);
-    assert_eq!(writer.get(request.owner().request_id()).unwrap(), Some(terminal));
+    assert_eq!(
+        writer.get(request.owner().request_id()).unwrap(),
+        Some(terminal)
+    );
 }
 
 #[test]
@@ -488,11 +510,24 @@ fn catalog_changes_check_disk_reservation_even_when_no_extra_page_is_needed() {
     };
     let mut writer = WriterSession::open_bounded(&path, count(), unavailable).unwrap();
     let checkpoint = writer.continuity_checkpoint().unwrap();
-    assert!(!writer.register_provider(&first, 0, 110, evidence).unwrap().changed);
-    assert_eq!(writer.register_provider(&other, 1, 110, evidence).err(), Some(CatalogError::Ledger(LedgerError::Capacity)));
-    assert_eq!(writer.withdraw_provider("example", 1, 110).err(), Some(CatalogError::Ledger(LedgerError::Capacity)));
+    assert!(
+        !writer
+            .register_provider(&first, 0, 110, evidence)
+            .unwrap()
+            .changed
+    );
+    assert_eq!(
+        writer.register_provider(&other, 1, 110, evidence).err(),
+        Some(CatalogError::Ledger(LedgerError::Capacity))
+    );
+    assert_eq!(
+        writer.withdraw_provider("example", 1, 110).err(),
+        Some(CatalogError::Ledger(LedgerError::Capacity))
+    );
     assert_eq!(writer.continuity_checkpoint().unwrap(), checkpoint);
-    assert!(matches!(writer.claim(&request, 200).unwrap(), ClaimOutcome::Prior(row) if row.state() == LedgerState::ExpiredBeforeDispatch));
+    assert!(
+        matches!(writer.claim(&request, 200).unwrap(), ClaimOutcome::Prior(row) if row.state() == LedgerState::ExpiredBeforeDispatch)
+    );
     drop(writer);
 
     let mut writer = WriterSession::open_bounded(&path, count(), budget()).unwrap();
