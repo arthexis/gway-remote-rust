@@ -1,7 +1,8 @@
 use remote_ledger::{
-    CatalogError, LedgerError, WriterByteBudget, WriterSession, provider_catalog, provider_status,
+    CatalogError, CatalogUpgrade, CatalogUpgradeSource, LedgerError, WriterByteBudget, WriterContinuity, WriterSession, provider_catalog, provider_status,
 };
-use remote_protocol::ProviderManifest;
+use remote_protocol::{ProviderManifest, RequestId, Sha256Digest};
+use sha2::{Digest, Sha256};
 use serde_json::json;
 use std::{
     fs,
@@ -225,5 +226,152 @@ fn provider_catalog_refuses_existing_legacy_shape_without_mutating_it() {
         provider_catalog(&path, bytes()).err(),
         Some(CatalogError::Unsupported)
     );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+fn open_upgrade_fixture(source: CatalogUpgradeSource, dir: &Workspace) -> RequestId {
+    let path = dir.image();
+    let writer = if source == CatalogUpgradeSource::Profiled {
+        WriterSession::create_bounded_profiled(&path, count(), budget()).unwrap()
+    } else {
+        WriterSession::create_bounded(&path, count(), budget()).unwrap()
+    };
+    let id = writer.ledger_id();
+    drop(writer);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    if source == CatalogUpgradeSource::Base {
+        // Supplemental version 10 fixture. Its exact shape is verified by
+        // both the old reader and the upgrader, independent of this setup.
+        db.execute_batch(
+            "DROP TRIGGER linux_output_expire;
+             DROP TABLE linux_private_output;
+             PRAGMA user_version=10;",
+        ).unwrap();
+    }
+    let profile = if source == CatalogUpgradeSource::Profiled {
+        "'profiled','standard-v2'"
+    } else {
+        "'ordinary',NULL"
+    };
+    let (kind, profile) = profile.split_once(',').unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO requests VALUES (
+             '0123456789abcdef0123456789abcdef','reader','lab','{}',{kind},'{}',1,500,{profile},0,0);
+         INSERT INTO request_payloads VALUES ('0123456789abcdef0123456789abcdef','test command',NULL);
+         INSERT INTO request_events VALUES (
+             '0123456789abcdef0123456789abcdef',1,'reserved','none',0,1,'reservation',NULL),
+             ('0123456789abcdef0123456789abcdef',2,'succeeded','terminal_result',0,2,'worker',0);",
+        "a".repeat(64), "b".repeat(64)
+    )).unwrap();
+    if source != CatalogUpgradeSource::Base {
+        db.execute_batch(
+            "INSERT INTO linux_private_output VALUES (
+                 '0123456789abcdef0123456789abcdef',2,100,X'4142',X'',0);",
+        ).unwrap();
+    }
+    id
+}
+
+fn ledger_rows(path: &std::path::Path) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut objects = db.prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'provider%' ORDER BY name"
+    ).unwrap();
+    let tables = objects.query_map([], |r| r.get::<_,String>(0)).unwrap();
+    tables.map(|table| {
+        let table = table.unwrap();
+        let mut query = db.prepare(&format!("SELECT * FROM {table} ORDER BY 1,2")).unwrap_or_else(
+            |_| db.prepare(&format!("SELECT * FROM {table} ORDER BY 1")).unwrap()
+        );
+        let columns = query.column_count();
+        let rows = query.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+            .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        (table, rows)
+    }).collect()
+}
+
+#[test]
+fn catalog_upgrade_preserves_each_exact_source_shape_and_backup() {
+    for source in [CatalogUpgradeSource::Base, CatalogUpgradeSource::NativeOutput, CatalogUpgradeSource::Profiled] {
+        let dir = Workspace::new();
+        let path = dir.image();
+        let identity = open_upgrade_fixture(source, &dir);
+        let original = fs::read(&path).unwrap();
+        let expected_rows = ledger_rows(&path);
+        let backup_dir = Workspace::new();
+        let backup = backup_dir.image();
+        fs::copy(&path, &backup).unwrap();
+        let baseline = WriterContinuity {
+            ledger_id: identity,
+            image_sha256: Sha256Digest::from_bytes(Sha256::digest(&original).into()),
+        };
+        let upgrade = CatalogUpgrade { source, backup: &backup, baseline };
+
+        let held = WriterSession::open_bounded(&path, count(), budget()).unwrap();
+        assert_eq!(
+            WriterSession::upgrade_catalog(&path, count(), budget(), upgrade),
+            Err(CatalogError::Ledger(LedgerError::WriterBusy))
+        );
+        drop(held);
+        assert!(WriterSession::upgrade_catalog(&path, count(), budget(), upgrade).unwrap());
+        assert_eq!(ledger_rows(&path), expected_rows);
+        let mut upgraded = WriterSession::open_bounded(&path, count(), budget()).unwrap();
+        assert_eq!(upgraded.ledger_id(), identity);
+        assert_eq!(upgraded.supports_linux_resources(), source == CatalogUpgradeSource::Profiled);
+        upgraded.register_provider(&manifest('a', "After upgrade"), 0, 110, evidence).unwrap();
+        drop(upgraded);
+        let committed = fs::read(&path).unwrap();
+        assert!(!WriterSession::upgrade_catalog(&path, count(), budget(), upgrade).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), committed);
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        assert_eq!(ledger_rows(&backup), expected_rows);
+    }
+}
+
+#[test]
+fn catalog_upgrade_refuses_unknown_shape_pending_work_and_wrong_backup() {
+    let source = CatalogUpgradeSource::NativeOutput;
+    let dir = Workspace::new();
+    let path = dir.image();
+    let identity = open_upgrade_fixture(source, &dir);
+    let other = Workspace::new();
+    let backup = other.image();
+    let check = |error| {
+        let original = fs::read(&path).unwrap();
+        fs::copy(&path, &backup).unwrap();
+        let upgrade = CatalogUpgrade {
+            source, backup: &backup,
+            baseline: WriterContinuity {
+                ledger_id: identity,
+                image_sha256: Sha256Digest::from_bytes(Sha256::digest(&original).into()),
+            },
+        };
+        assert_eq!(WriterSession::upgrade_catalog(&path, count(), budget(), upgrade), Err(error));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&backup).unwrap(), original);
+    };
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    check(CatalogError::Ledger(LedgerError::InvalidSchema));
+    db.pragma_update(None, "user_version", 11).unwrap();
+    db.execute_batch(
+        "INSERT INTO requests SELECT '1123456789abcdef0123456789abcdef',principal,node,host_key,
+             kind,payload_digest,created_at,expires_at,profile_id,become_requested,context_requested
+             FROM requests;
+         INSERT INTO request_payloads VALUES ('1123456789abcdef0123456789abcdef','other test command',NULL);
+         INSERT INTO request_events VALUES (
+             '1123456789abcdef0123456789abcdef',1,'reserved','none',0,1,'reservation',NULL);",
+    ).unwrap();
+    drop(db);
+    check(CatalogError::NotQuiescent);
+    let original = fs::read(&path).unwrap();
+    assert_eq!(WriterSession::upgrade_catalog(
+        &path,count(),budget(),
+        CatalogUpgrade { source, backup: &backup, baseline: WriterContinuity {
+            ledger_id: identity, image_sha256: Sha256Digest::from_bytes([0;32]),
+        }},
+    ), Err(CatalogError::Evidence));
     assert_eq!(fs::read(&path).unwrap(), original);
 }

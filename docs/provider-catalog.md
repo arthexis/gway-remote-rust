@@ -4,11 +4,9 @@ R9b adds a local installer operation over the existing exclusive ledger
 writer. The candidate catalog-capable shape is a fresh, explicit opt-in
 built from the existing schema 11 DDL and the ordered forward addition
 `migrations/provider-catalog-v1/001_catalog.sql`. Its draft schema marker
-is 14. Initialization and validation are one transaction. Existing shapes
-10, 11 and 13 keep their readers and never run this SQL on open. An in-place
-upgrade from a deployed image requires the evidenced release, tested
-forward path, backup and writer fence from
-[#66](https://github.com/arthexis/gway-remote-rust/issues/66).
+is 14. Initialization and validation are one transaction. Ordinary opens
+of shapes 10, 11 and 13 never run this SQL. The explicit offline upgrade
+below preserves the exact base capabilities.
 
 On Linux, from the protected installation owner's account:
 
@@ -50,13 +48,54 @@ scopes against the canonical declaration before returning output. Neither
 the artifact paths, argv nor digests of the artifact are in catalog output.
 The catalog declares tool scope, which confers no permission.
 
+## Explicit offline upgrade
+
+The forward migration adds the same ordered SQL to each exact source shape.
+Target markers preserve distinct base capabilities.
+
+| Source | Target | Existing capabilities retained |
+| --- | --- | --- |
+| 10 | 15 | Base without native output retention |
+| 11 | 14 | Base and native output retention |
+| 13 | 16 | Native output and profiled resources |
+
+After installing the candidate tool in a disposable protected environment,
+fence all serving writers and drain work. Retain a standalone, protected
+backup and independently capture its expected digest, bound ledger ID and
+source release. The command checks this exact backup and source under the
+writer lease. It refuses unresolved work, unknown shapes and mismatched
+identities before DDL. The data, marker and exact target validation share an
+SQLite transaction. A completed retry with the same backup is a no-op.
+
+```sh
+gway-remote provider upgrade --ledger /protected/ledger.sqlite \
+  --backup /protected-backup/source.sqlite --source-schema 11 \
+  --ledger-id "$ledger_id" --backup-sha256 "$backup_sha256" -j
+```
+
+This command is the ledger step inside the offline maintenance fence. It
+does not stop units, attest deployed releases or publish an installation.
+The 11 and 13 fixtures use the current legacy writer entrypoints. The 10
+fixture is checked against the exact legacy DDL. All retain synthetic
+requests, receipts and applicable output and profile fields. Production
+support for a source release requires its correlated installation and
+on-disk shape, archived package, matched backup/restore rehearsal and
+reviewed writer fence under [#66](https://github.com/arthexis/gway-remote-rust/issues/66).
+The deployed pilot gate is still pending. Restore must preserve newer work.
+
+## Interruption
+
 SQLite uses the existing writer policy, hard file ceiling, immutable
 tables with foreign keys, and schema verification on open. A read that
-cannot establish a coherent image refuses it. It does not repair a hot
-journal or replay an interrupted mutation. Tests exercise CAS, lock
-contention, withdrawal, reopen, tampering attempts, and rollback when
-verification fails after writes have been staged. A future deployed
-upgrade and any hard-death recovery remain separate release gates.
+cannot establish a coherent image refuses it. Ordinary writer and catalog opens
+refuse a hot journal. Linux tests kill the actual writer before commit and
+after commit but before acknowledgment. In the first case the fixture
+retains the DB and hot journal under an exclusive maintenance lease and
+lets SQLite recover the prior generation. In the second, retry returns the
+already committed generation. The test also checks integrity, the original
+ledger identity and the absence of a partially visible revision. This
+exercises rollback-mode recovery only. WAL input, automated repair,
+power-loss and deployed-package recovery remain outside this increment.
 
 Optional W3C trace context is validated as operation metadata. Static
 diagnostic codes report refusal without manifest fields, paths or raw

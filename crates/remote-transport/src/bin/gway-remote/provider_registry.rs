@@ -2,10 +2,10 @@
 //! lease are the existing authority boundary.
 use super::{provider_artifact, read_manifest};
 use remote_ledger::{
-    CatalogChange, CatalogError, CatalogHead, WriterByteBudget, WriterSession, provider_catalog,
+    CatalogChange, CatalogError, CatalogHead, CatalogUpgrade, CatalogUpgradeSource, WriterByteBudget, WriterContinuity, WriterSession, provider_catalog,
     provider_status,
 };
-use remote_protocol::{ProviderManifest, ProviderTraceContext};
+use remote_protocol::{ProviderManifest, ProviderTraceContext, RequestId, Sha256Digest};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -19,6 +19,7 @@ const IMAGE_LIMIT: u64 = 32 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Init,
+    Upgrade,
     Register,
     Unregister,
     List,
@@ -31,6 +32,13 @@ struct Options {
     subject: Option<OsString>,
     expected: Option<i64>,
     no_mutate: bool,
+    upgrade: Option<UpgradeOptions>,
+}
+
+struct UpgradeOptions {
+    backup: PathBuf,
+    source: CatalogUpgradeSource,
+    baseline: WriterContinuity,
 }
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, &'static str> {
@@ -39,6 +47,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, &'static s
     }
     let operation = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("init") => Operation::Init,
+        Some("upgrade") => Operation::Upgrade,
         Some("register") => Operation::Register,
         Some("unregister") => Operation::Unregister,
         Some("list") => Operation::List,
@@ -46,10 +55,36 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, &'static s
         _ => return Err("provider_usage"),
     };
     let (mut ledger, mut subject, mut expected) = (None, None, None);
+    let (mut backup, mut schema, mut ledger_id, mut digest) = (None, None, None, None);
     let (mut json, mut no_mutate, mut trace) = (false, false, false);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--ledger") if ledger.is_none() => ledger = args.next().map(PathBuf::from),
+            Some("--backup") if operation == Operation::Upgrade && backup.is_none() => {
+                backup = args.next().map(PathBuf::from);
+            }
+            Some("--source-schema") if operation == Operation::Upgrade && schema.is_none() => {
+                schema = Some(
+                    args.next()
+                        .and_then(|value| value.to_str()?.parse().ok())
+                        .and_then(CatalogUpgradeSource::from_schema)
+                        .ok_or("provider_usage")?,
+                );
+            }
+            Some("--ledger-id") if operation == Operation::Upgrade && ledger_id.is_none() => {
+                ledger_id = Some(
+                    args.next()
+                        .and_then(|value| value.to_str()?.parse::<RequestId>().ok())
+                        .ok_or("provider_usage")?,
+                );
+            }
+            Some("--backup-sha256") if operation == Operation::Upgrade && digest.is_none() => {
+                digest = Some(
+                    args.next()
+                        .and_then(|value| value.to_str()?.parse::<Sha256Digest>().ok())
+                        .ok_or("provider_usage")?,
+                );
+            }
             Some("--manifest") if operation == Operation::Register && subject.is_none() => {
                 subject = Some(args.next().ok_or("provider_usage")?);
             }
@@ -85,12 +120,25 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, &'static s
     let ledger = ledger
         .filter(|path| path.is_absolute())
         .ok_or("provider_usage")?;
+    let upgrade = if operation == Operation::Upgrade {
+        Some(UpgradeOptions {
+            backup: backup.filter(|path| path.is_absolute()).ok_or("provider_usage")?,
+            source: schema.ok_or("provider_usage")?,
+            baseline: WriterContinuity {
+                ledger_id: ledger_id.ok_or("provider_usage")?,
+                image_sha256: digest.ok_or("provider_usage")?,
+            },
+        })
+    } else {
+        None
+    };
     Ok(Options {
         operation,
         ledger,
         subject,
         expected,
         no_mutate,
+        upgrade,
     })
 }
 
@@ -139,7 +187,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<Value, &'stati
     if options.no_mutate
         && matches!(
             options.operation,
-            Operation::Init | Operation::Register | Operation::Unregister
+            Operation::Init | Operation::Upgrade | Operation::Register | Operation::Unregister
         )
     {
         return Err("provider_mutation_disabled");
@@ -149,6 +197,25 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<Value, &'stati
             WriterSession::create_catalog(&options.ledger, capacity, budget)
                 .map_err(|e| e.code())?;
             Ok(json!({"status": "initialized", "changed": true}))
+        }
+        Operation::Upgrade => {
+            let options_upgrade = options.upgrade.ok_or("provider_usage")?;
+            let changed = WriterSession::upgrade_catalog(
+                &options.ledger,
+                capacity,
+                budget,
+                CatalogUpgrade {
+                    source: options_upgrade.source,
+                    backup: &options_upgrade.backup,
+                    baseline: options_upgrade.baseline,
+                },
+            )
+            .map_err(CatalogError::code)?;
+            Ok(json!({
+                "status":"catalog_current",
+                "schema":options_upgrade.source.target_schema(),
+                "changed":changed,
+            }))
         }
         Operation::Register => {
             let raw = read_manifest(options.subject.as_ref().ok_or("provider_usage")?)?;

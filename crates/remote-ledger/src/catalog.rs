@@ -5,6 +5,58 @@ use serde_json::{Value, json};
 use std::num::NonZeroU64;
 
 pub(super) const VERSION: i64 = 14;
+const BASE_WITH_CATALOG: i64 = 15;
+const PROFILED_WITH_CATALOG: i64 = 16;
+
+pub(super) const fn base_shape(version: i64) -> (i64, bool) {
+    match version {
+        VERSION => (SCHEMA_VERSION, true),
+        BASE_WITH_CATALOG => (PREVIOUS_SCHEMA_VERSION, true),
+        PROFILED_WITH_CATALOG => (PROFILE_SCHEMA_VERSION, true),
+        _ => (version, false),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogUpgradeSource {
+    Base,
+    NativeOutput,
+    Profiled,
+}
+
+impl CatalogUpgradeSource {
+    pub const fn from_schema(version: i64) -> Option<Self> {
+        match version {
+            PREVIOUS_SCHEMA_VERSION => Some(Self::Base),
+            SCHEMA_VERSION => Some(Self::NativeOutput),
+            PROFILE_SCHEMA_VERSION => Some(Self::Profiled),
+            _ => None,
+        }
+    }
+
+    pub const fn source_schema(self) -> i64 {
+        match self {
+            Self::Base => PREVIOUS_SCHEMA_VERSION,
+            Self::NativeOutput => SCHEMA_VERSION,
+            Self::Profiled => PROFILE_SCHEMA_VERSION,
+        }
+    }
+
+    pub const fn target_schema(self) -> i64 {
+        match self {
+            Self::Base => BASE_WITH_CATALOG,
+            Self::NativeOutput => VERSION,
+            Self::Profiled => PROFILED_WITH_CATALOG,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogUpgrade<'a> {
+    pub source: CatalogUpgradeSource,
+    pub backup: &'a Path,
+    pub baseline: WriterContinuity,
+}
 const DDL: &str = include_str!("../migrations/provider-catalog-v1/001_catalog.sql");
 const MAX_PROVIDERS: u32 = 32;
 const MAX_REVISIONS: i64 = 128;
@@ -15,6 +67,7 @@ pub enum CatalogError {
     Unsupported,
     Conflict,
     InvalidSource,
+    NotQuiescent,
     Evidence,
     Corrupt,
 }
@@ -32,6 +85,7 @@ impl CatalogError {
             Self::Unsupported => "provider_catalog_schema",
             Self::Conflict => "provider_generation_conflict",
             Self::InvalidSource => "provider_source_id",
+            Self::NotQuiescent => "provider_catalog_not_quiescent",
             Self::Evidence => "provider_artifact_unverified",
             Self::Corrupt => "provider_catalog_integrity",
         }
@@ -82,7 +136,7 @@ fn require_catalog(db: &Connection) -> Result<(), CatalogError> {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(storage)?;
-    if version != VERSION {
+    if !base_shape(version).1 {
         return Err(CatalogError::Unsupported);
     }
     Ok(())
@@ -152,6 +206,78 @@ impl WriterSession {
         budget: WriterByteBudget,
     ) -> Result<Self, LedgerError> {
         Self::initialize_catalog(path, record_limit, budget)
+    }
+
+    /// Apply the catalog-only forward addition under a pre-established
+    /// offline maintenance fence. The caller retains a sealed independent
+    /// backup, attests the source release, and keeps serving units stopped.
+    /// Neither the backup nor a previously committed catalog is rewritten.
+    pub fn upgrade_catalog(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+        upgrade: CatalogUpgrade<'_>,
+    ) -> Result<bool, CatalogError> {
+        let mut writer = Self::open_bounded(path, record_limit, budget)?;
+        if writer.ledger_id() != upgrade.baseline.ledger_id {
+            return Err(LedgerError::WrongLedger.into());
+        }
+        let expected_path = writer::writer_path(path)?;
+        if writer::writer_path(upgrade.backup)? == expected_path {
+            return Err(CatalogError::Evidence);
+        }
+        let (backup, size) = offline::open_image(upgrade.backup, budget.database_bytes)?;
+        let (backup_id, backup_path, _, _) = validate_schema(&backup)?;
+        let schema_version = |db: &Connection| -> Result<i64, LedgerError> {
+            db.pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(storage)
+        };
+        if backup_id != upgrade.baseline.ledger_id
+            || backup_path.as_deref() != Some(expected_path.as_str())
+            || schema_version(&backup)? != upgrade.source.source_schema()
+            || writer::image_digest(upgrade.backup, size, budget.database_bytes)?
+                != upgrade.baseline.image_sha256
+        {
+            return Err(CatalogError::Evidence);
+        }
+        offline::check_size(&backup, size)?;
+        offline::check_integrity(&backup)?;
+        let current = schema_version(&writer.ledger.db)?;
+        if current == upgrade.source.target_schema() {
+            return Ok(false);
+        }
+        if current != upgrade.source.source_schema() {
+            return Err(CatalogError::Unsupported);
+        }
+        if writer.continuity_checkpoint()? != upgrade.baseline {
+            return Err(CatalogError::Evidence);
+        }
+
+        let db = &mut writer.ledger.db;
+        budget.check_admission(db)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM request_current
+              WHERE state IN ('reserved','dispatching','dispatched','uncertain','unknown'))",
+            [],
+            |row| row.get(0),
+        ).map_err(storage)?;
+        if active {
+            return Err(CatalogError::NotQuiescent);
+        }
+        initialize(&tx)?;
+        tx.pragma_update(None, "user_version", upgrade.source.target_schema())
+            .map_err(storage)?;
+        let (target_id, target_path, _, _) = validate_schema(&tx)?;
+        if target_id != upgrade.baseline.ledger_id || target_path != backup_path {
+            return Err(LedgerError::WrongLedger.into());
+        }
+        offline::check_integrity(&tx)?;
+        budget.check_pages(&tx, record_limit.get())?;
+        tx.commit().map_err(storage)?;
+        Ok(true)
     }
 
     /// Only a caller operating as the local installation owner can attest the

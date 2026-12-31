@@ -16,7 +16,7 @@ mod provider_artifact;
 #[path = "gway-remote/provider_registry.rs"]
 mod provider_registry;
 
-const HELP: &str = "gway-remote provider validate <manifest|-> [-j|--json] [-M|--no-mutate]\ngway-remote provider validate --manifest <manifest|-> [--traceparent <context>]\ngway-remote provider init|register|unregister|list|status --ledger <absolute-path>";
+const HELP: &str = "gway-remote provider validate <manifest|-> [-j|--json] [-M|--no-mutate]\ngway-remote provider validate --manifest <manifest|-> [--traceparent <context>]\ngway-remote provider init|register|unregister|list|status --ledger <absolute-path>\ngway-remote provider upgrade --ledger <absolute-path> --backup <absolute-path> --source-schema <10|11|13> --ledger-id <id> --backup-sha256 <digest>";
 
 struct Options {
     manifest: OsString,

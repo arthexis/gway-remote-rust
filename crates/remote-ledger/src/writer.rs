@@ -78,25 +78,9 @@ impl WriterSession {
         let path = Path::new(self.ledger.db.path().ok_or(LedgerError::Storage)?);
         let bytes = offline::check_image(path, budget.database_bytes)?;
         offline::check_size(&self.ledger.db, bytes)?;
-        let file = fs::File::open(path).map_err(storage)?;
-        let mut source = file.take(bytes.checked_add(1).ok_or(LedgerError::Capacity)?);
-        let mut hash = Sha256::new();
-        let mut buffer = [0; 16 * 1024];
-        let mut total = 0;
-        loop {
-            let count = source.read(&mut buffer).map_err(storage)?;
-            if count == 0 {
-                break;
-            }
-            hash.update(&buffer[..count]);
-            total += count as u64;
-        }
-        if total != bytes || offline::check_image(path, budget.database_bytes)? != bytes {
-            return Err(LedgerError::Storage);
-        }
         Ok(WriterContinuity {
             ledger_id: self.ledger_id(),
-            image_sha256: Sha256Digest::from_bytes(hash.finalize().into()),
+            image_sha256: image_digest(path, bytes, budget.database_bytes)?,
         })
     }
 
@@ -579,3 +563,23 @@ mod native_linux;
 pub use native_linux::{
     CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot,
 };
+
+pub(super) fn image_digest(path: &Path, bytes: u64, limit: u64) -> Result<Sha256Digest, LedgerError> {
+    let file = fs::File::open(path).map_err(storage)?;
+    let mut source = file.take(bytes.checked_add(1).ok_or(LedgerError::Capacity)?);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16 * 1024];
+    let mut total = 0;
+    loop {
+        let count = source.read(&mut buffer).map_err(storage)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+        total += count as u64;
+    }
+    if total != bytes || offline::check_image(path, limit)? != bytes {
+        return Err(LedgerError::Storage);
+    }
+    Ok(Sha256Digest::from_bytes(hash.finalize().into()))
+}
