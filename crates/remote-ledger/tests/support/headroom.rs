@@ -200,7 +200,9 @@ fn interleaved_claims_drain_after_restart_with_mixed_payload_and_page_sizes() {
         let path = dir.ledger();
         let hard = length(&path) + 96 * 1024;
         let caps = budget(hard - u64::from(page), hard);
-        let mut writer = WriterSession::open_bounded(&path, RECORDS, caps).unwrap();
+        let mut writer =
+            reopen_dropped_fixture_writer(|| WriterSession::open_bounded(&path, RECORDS, caps))
+                .unwrap();
         let mut jobs = Vec::new();
         for n in 1..=64 {
             let bytes = match n % 3 {

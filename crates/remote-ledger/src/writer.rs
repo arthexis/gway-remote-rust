@@ -499,7 +499,7 @@ impl WriterByteBudget {
         self.check_space(path, used)
     }
 
-    // Only new reservations pay this check, after inserting their first event.
+    // Admission and catalog mutations pay this check before commit.
     // Count even late terminal upgrades. Do not infer progress from wall time.
     pub(super) fn check_pages(self, db: &Connection, records: u32) -> Result<(), LedgerError> {
         let used = offline::page_bytes(db)?;
@@ -545,7 +545,7 @@ impl WriterByteBudget {
 // through a worker observation. Skipped ranks and duplicates cost no rows.
 // Revisit alongside any new transition, event column or index.
 const REMAINING_EVENTS: &str = "
-    SELECT sum(CASE
+    SELECT coalesce(sum(CASE
         WHEN e.rank IS NULL THEN 9
         WHEN state IN ('expired_before_dispatch','capacity_exhausted','capacity_or_admission') THEN 0
         WHEN state='reserved' AND (become_requested OR context_requested) THEN 1
@@ -554,7 +554,7 @@ const REMAINING_EVENTS: &str = "
         WHEN state IN ('uncertain','dispatched') THEN 7 - e.rank - cancel_requested
         WHEN state IN ('succeeded','failed','cancelled','timed_out','unknown')
             THEN 6 - e.rank + (legacy_exit_code IS NULL)
-        ELSE 9 END)
+        ELSE 9 END), 0)
     FROM request_current c LEFT JOIN worker_evidence_kinds e ON e.code=c.worker_evidence";
 
 #[cfg(target_os = "linux")]

@@ -30,8 +30,9 @@ Register validates the manifest using [R9a](provider-manifest-v1.md).
 Before mutation and again before commit, it verifies the installed
 artifact and compares the same protected path and file evidence. The writer
 atomically commits the provider identity, private canonical revision,
-derived tool bindings and activation event. Registration also checks
-the existing writer's admission headroom. A failed recheck rolls back every
+derived tool bindings and activation event. Registration and withdrawal check free volume space before mutation and
+reserve page headroom for pending request events before commit. Exact retries
+and repeated absence still leave the image untouched. A failed recheck rolls back every
 row. An exact active retry returns the current generation without a write.
 An alias retarget with different evidence under the same active declaration
 fails closed. A changed catalog for the same artifact digest and audit
@@ -93,8 +94,11 @@ after commit but before acknowledgment. In the first case the fixture
 retains the DB and hot journal under an exclusive maintenance lease and
 lets SQLite recover the prior generation. In the second, retry returns the
 already committed generation. The test also checks integrity, the original
-ledger identity and the absence of a partially visible revision. This
-exercises rollback-mode recovery only. WAL input, automated repair,
+ledger identity and the absence of a partially visible revision. A second subprocess test kills the 13 → 16 upgrader at the same two
+boundaries. The old marker and exact old bytes return before commit. After
+commit the target opens with the same identity and upgrade retry changes
+nothing. The retained backup is byte-identical in both cases. This exercises
+rollback-mode recovery only. WAL input, automated repair,
 power-loss and deployed-package recovery remain outside this increment.
 
 Optional W3C trace context is validated as operation metadata. Static

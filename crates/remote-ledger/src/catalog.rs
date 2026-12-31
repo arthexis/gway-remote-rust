@@ -218,6 +218,17 @@ impl WriterSession {
         budget: WriterByteBudget,
         upgrade: CatalogUpgrade<'_>,
     ) -> Result<bool, CatalogError> {
+        Self::upgrade_catalog_inner(path, record_limit, budget, upgrade, |_| {}, |_| {})
+    }
+
+    fn upgrade_catalog_inner(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+        upgrade: CatalogUpgrade<'_>,
+        before_transaction: impl FnOnce(&Connection),
+        before_commit: impl FnOnce(&Connection),
+    ) -> Result<bool, CatalogError> {
         let mut writer = Self::open_bounded(path, record_limit, budget)?;
         if writer.ledger_id() != upgrade.baseline.ledger_id {
             return Err(LedgerError::WrongLedger.into());
@@ -255,6 +266,7 @@ impl WriterSession {
 
         let db = &mut writer.ledger.db;
         budget.check_admission(db)?;
+        before_transaction(db);
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
@@ -278,6 +290,7 @@ impl WriterSession {
         }
         offline::check_integrity(&tx)?;
         budget.check_pages(&tx, record_limit.get())?;
+        before_commit(&tx);
         tx.commit().map_err(storage)?;
         Ok(true)
     }
@@ -336,6 +349,7 @@ impl WriterSession {
         if previous != expected {
             return Err(CatalogError::Conflict);
         }
+        budget.check_admission(&tx)?;
         let generation = next(previous)?;
         let id = if let Some((id, _)) = prior {
             id
@@ -436,12 +450,16 @@ impl WriterSession {
         if head.generation != expected {
             return Err(CatalogError::Conflict);
         }
+        let budget = self.ledger.byte_budget.ok_or(LedgerError::Capacity)?;
+        let records = self.ledger.record_limit.ok_or(LedgerError::Capacity)?.get();
+        budget.check_admission(&tx)?;
         let generation = next(head.generation)?;
         tx.execute(
             "INSERT INTO provider_events VALUES (?1,?2,NULL,'withdrawn',?3)",
             params![id, generation, observed_at],
         )
         .map_err(storage)?;
+        budget.check_pages(&tx, records)?;
         tx.commit().map_err(storage)?;
         Ok(CatalogChange {
             head: CatalogHead {

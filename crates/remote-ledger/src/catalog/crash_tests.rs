@@ -10,7 +10,8 @@ use std::{
 
 const STAGED_PATH: &str = "GWAY_CATALOG_CRASH_FIXTURE_PATH";
 const PHASE: &str = "GWAY_CATALOG_CRASH_FIXTURE_PHASE";
-const CHILD_TEST: &str = "catalog::crash_tests::catalog_registration_crash_child";
+const REGISTER_CHILD: &str = "catalog::crash_tests::catalog_registration_crash_child";
+const UPGRADE_CHILD: &str = "catalog::crash_tests::catalog_upgrade_crash_child";
 
 fn limit() -> NonZeroU64 {
     NonZeroU64::new(32 * 1024 * 1024).unwrap()
@@ -88,20 +89,37 @@ impl Drop for ChildGuard {
 }
 
 struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("gway-catalog-crash-{}-{now}", std::process::id())),
+        );
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch.0)
+            .unwrap();
+        scratch
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn start_child(dir: &Path, phase: &str) -> ChildGuard {
+fn start_child(dir: &Path, test: &str, phase: &str) -> ChildGuard {
     let marker = dir.join("ready");
     if marker.exists() {
         fs::remove_file(&marker).unwrap();
     }
     let mut child = ChildGuard(
         Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", CHILD_TEST])
+            .args(["--exact", test])
             .env(STAGED_PATH, dir)
             .env(PHASE, phase)
             .spawn()
@@ -124,17 +142,7 @@ fn start_child(dir: &Path, phase: &str) -> ChildGuard {
 
 #[test]
 fn catalog_process_death_recovers_old_or_committed_generation_without_partial_visibility() {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let scratch = Scratch(
-        std::env::temp_dir().join(format!("gway-catalog-crash-{}-{now}", std::process::id())),
-    );
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&scratch.0)
-        .unwrap();
+    let scratch = Scratch::new();
     let path = scratch.0.join("ledger.sqlite");
     let journal = scratch.0.join("ledger.sqlite-journal");
     let mut writer = WriterSession::create_catalog(&path, count(), budget()).unwrap();
@@ -149,7 +157,7 @@ fn catalog_process_death_recovers_old_or_committed_generation_without_partial_vi
     let prior = writer.continuity_checkpoint().unwrap();
     drop(writer);
 
-    let mut child = start_child(&scratch.0, "staged");
+    let mut child = start_child(&scratch.0, REGISTER_CHILD, "staged");
     assert_eq!(
         WriterSession::open_bounded(&path, count(), budget()).err(),
         Some(LedgerError::WriterBusy)
@@ -157,32 +165,7 @@ fn catalog_process_death_recovers_old_or_committed_generation_without_partial_vi
     assert!(provider_status(&path, limit(), "example").is_err());
     child.0.kill().unwrap();
     assert!(!child.0.wait().unwrap().success());
-    let raw = fs::read(&journal).unwrap();
-    assert_eq!(&raw[..8], &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
-    assert!(provider_catalog(&path, limit()).is_err());
-    assert_eq!(
-        WriterSession::open_bounded(&path, count(), budget()).err(),
-        Some(LedgerError::InvalidSchema)
-    );
-
-    // This test owns the complete disposable maintenance fence. Preserve the
-    // crashed image and its journal before allowing normal SQLite recovery.
-    let lease = writer::acquire(&path, false).unwrap();
-    let retained = scratch.0.join("crashed");
-    fs::DirBuilder::new().mode(0o700).create(&retained).unwrap();
-    fs::copy(&path, retained.join("ledger.sqlite")).unwrap();
-    fs::copy(&journal, retained.join("ledger.sqlite-journal")).unwrap();
-    assert_eq!(
-        fs::read(retained.join("ledger.sqlite-journal")).unwrap(),
-        raw
-    );
-    let recovered = super::super::open_file(&path).unwrap();
-    offline::check_integrity(&recovered).unwrap();
-    let (recovered_id, _, _, _) = validate_schema(&recovered).unwrap();
-    assert_eq!(recovered_id, identity);
-    drop(recovered);
-    assert!(!journal.exists());
-    drop(lease);
+    recover_hot_fixture(&path, &journal, identity, VERSION);
 
     let reopened = WriterSession::open_bounded(&path, count(), budget()).unwrap();
     assert_eq!(reopened.continuity_checkpoint().unwrap(), prior);
@@ -194,7 +177,7 @@ fn catalog_process_death_recovers_old_or_committed_generation_without_partial_vi
         3
     );
 
-    let mut committed = start_child(&scratch.0, "committed");
+    let mut committed = start_child(&scratch.0, REGISTER_CHILD, "committed");
     committed.0.kill().unwrap();
     assert!(!committed.0.wait().unwrap().success());
     assert!(!journal.exists());
@@ -213,4 +196,119 @@ fn catalog_process_death_recovers_old_or_committed_generation_without_partial_vi
         .query_row("SELECT count(*) FROM provider_revisions", [], |r| r.get(0))
         .unwrap();
     assert_eq!(revisions, 3);
+}
+
+fn schema_version(db: &Connection) -> i64 {
+    db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()
+}
+
+fn recover_hot_fixture(path: &Path, journal: &Path, identity: RequestId, source_schema: i64) {
+    let raw = fs::read(journal).unwrap();
+    assert_eq!(&raw[..8], &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+    assert!(provider_catalog(path, limit()).is_err());
+    assert_eq!(
+        WriterSession::open_bounded(path, count(), budget()).err(),
+        Some(LedgerError::InvalidSchema)
+    );
+
+    // This test owns the complete disposable maintenance fence. Preserve the
+    // crashed image and its journal before allowing normal SQLite recovery.
+    let lease = writer::acquire(path, false).unwrap();
+    let retained = path.with_file_name("crashed");
+    fs::DirBuilder::new().mode(0o700).create(&retained).unwrap();
+    fs::copy(path, retained.join("ledger.sqlite")).unwrap();
+    fs::copy(journal, retained.join("ledger.sqlite-journal")).unwrap();
+    assert_eq!(
+        fs::read(retained.join("ledger.sqlite-journal")).unwrap(),
+        raw
+    );
+    let recovered = open_file(path).unwrap();
+    offline::check_integrity(&recovered).unwrap();
+    let (recovered_id, _, _, _) = validate_schema(&recovered).unwrap();
+    assert_eq!(recovered_id, identity);
+    assert_eq!(schema_version(&recovered), source_schema);
+    drop(recovered);
+    assert!(!journal.exists());
+    drop(lease);
+
+}
+
+#[test]
+fn catalog_upgrade_crash_child() {
+    let Some(directory) = std::env::var_os(STAGED_PATH).map(PathBuf::from) else {
+        return;
+    };
+    let path = directory.join("ledger.sqlite");
+    let backup = directory.join("backup.sqlite");
+    let source = CatalogUpgradeSource::Profiled;
+    let backup_db = offline::open_image(&backup, limit().get()).unwrap().0;
+    let (ledger_id, _, _, _) = validate_schema(&backup_db).unwrap();
+    drop(backup_db);
+    let upgrade = CatalogUpgrade {
+        source,
+        backup: &backup,
+        baseline: WriterContinuity {
+            ledger_id,
+            image_sha256: digest(&fs::read(&backup).unwrap()),
+        },
+    };
+    let staged = std::env::var(PHASE).unwrap() == "staged";
+    assert!(WriterSession::upgrade_catalog_inner(
+        &path,
+        count(),
+        budget(),
+        upgrade,
+        |db| db.execute_batch("PRAGMA cache_size=1; PRAGMA cache_spill=1;").unwrap(),
+        |tx| {
+            assert_eq!(schema_version(tx), source.target_schema());
+            assert!(current(tx, "example").unwrap().is_none());
+            if staged {
+                wait_to_be_killed(&directory);
+            }
+        },
+    ).unwrap());
+    assert!(!staged);
+    wait_to_be_killed(&directory);
+}
+
+#[test]
+fn catalog_upgrade_process_death_preserves_source_or_complete_target_and_backup() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("ledger.sqlite");
+    let backup = scratch.0.join("backup.sqlite");
+    let journal = scratch.0.join("ledger.sqlite-journal");
+    let writer = WriterSession::create_bounded_profiled(&path, count(), budget()).unwrap();
+    let baseline = writer.continuity_checkpoint().unwrap();
+    let source = CatalogUpgradeSource::Profiled;
+    fs::copy(&path, &backup).unwrap();
+    let original = fs::read(&backup).unwrap();
+    drop(writer);
+
+    let mut child = start_child(&scratch.0, UPGRADE_CHILD, "staged");
+    assert_eq!(
+        WriterSession::open_bounded(&path, count(), budget()).err(),
+        Some(LedgerError::WriterBusy)
+    );
+    assert!(provider_catalog(&path, limit()).is_err());
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    recover_hot_fixture(&path, &journal, baseline.ledger_id, source.source_schema());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    assert_eq!(provider_catalog(&path, limit()), Err(CatalogError::Unsupported));
+
+    let mut committed = start_child(&scratch.0, UPGRADE_CHILD, "committed");
+    committed.0.kill().unwrap();
+    assert!(!committed.0.wait().unwrap().success());
+    assert!(!journal.exists());
+    let db = open_file(&path).unwrap();
+    assert_eq!(schema_version(&db), source.target_schema());
+    assert_eq!(validate_schema(&db).unwrap().0, baseline.ledger_id);
+    drop(db);
+    assert!(provider_catalog(&path, limit()).unwrap().is_empty());
+    let committed_image = fs::read(&path).unwrap();
+    let upgrade = CatalogUpgrade { source, backup: &backup, baseline };
+    assert!(!WriterSession::upgrade_catalog(&path, count(), budget(), upgrade).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), committed_image);
+    assert_eq!(fs::read(&backup).unwrap(), original);
 }
