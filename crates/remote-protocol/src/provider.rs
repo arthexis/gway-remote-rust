@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 use std::{fmt, marker::PhantomData};
 
+mod publication;
+pub use publication::{CatalogSnapshot, CatalogWireError, MAX_CATALOG_BYTES};
 mod schema;
 pub use schema::{ProviderSchema, SchemaType};
 

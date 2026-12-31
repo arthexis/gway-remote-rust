@@ -38,8 +38,9 @@ pub use legacy::{
 };
 
 pub use provider::{
-    MAX_MANIFEST_BYTES, ManifestError, ProviderManifest, ProviderSchema, ProviderScope,
-    ProviderTool, ProviderTraceContext, SchemaType, StdioTransport,
+    CatalogSnapshot, CatalogWireError, MAX_CATALOG_BYTES, MAX_MANIFEST_BYTES, ManifestError,
+    ProviderManifest, ProviderSchema, ProviderScope, ProviderTool, ProviderTraceContext,
+    SchemaType, StdioTransport,
 };
 pub use unified_budget::{
     LegacyBudgetBinding, UNIFIED_BUDGET_POLICY_VERSION, UnifiedBudget, UnifiedBudgetRequest,
