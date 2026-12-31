@@ -144,6 +144,21 @@ impl CatalogSnapshot {
         self.sources.iter().filter(|row| row["active"] == true)
     }
 
+    pub fn invocation_tool(&self, request: &super::ProviderInvocation) -> Option<ProviderTool> {
+        if self.installation != request.installation || self.epoch != request.epoch {
+            return None;
+        }
+        let source = self.active_sources().find(|row| {
+            row["source_id"] == request.source
+                && row["generation"].as_i64() == Some(request.generation)
+        })?;
+        let tool = source["tools"]
+            .as_array()?
+            .iter()
+            .find(|tool| tool["name"] == request.tool)?;
+        serde_json::from_value(tool.clone()).ok()
+    }
+
     /// Every formerly seen source survives as an active entry or tombstone.
     /// Advancing the node cursor may never roll back one source or rewrite an
     /// already observed generation.

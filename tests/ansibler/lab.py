@@ -114,13 +114,20 @@ def prepare():
         capture_output=True,
         text=True,
     )
-    rules = {
-        d["rule"]
+    errors = {
+        (d["rule"], d["span"]["path"], d["span"]["line"])
         for d in json.loads(report.stdout)["diagnostics"]
         if d["level"] == "error"
     }
-    assert report.returncode == 1 and rules == {"PHASE002", "PHASE003"}, rules
-    print("A5 static deployment refused", sorted(rules), flush=True)
+    migration = "migrations/r9c/ledger/main.yml"
+    expected = {
+        ("PHASE002", "hooks/cut/tasks/main.yml", 3),
+        ("PHASE002", migration, 3),
+        ("PHASE003", migration, 21),
+        ("PHASE003", migration, 22),
+    }
+    assert report.returncode == 1 and errors == expected, (report.returncode, errors)
+    print("A5 static deployment refused", sorted(errors), flush=True)
     subprocess.run(
         ["ansible-galaxy", "collection", "build", "/lab/engine/extensions/gway"],
         check=True,

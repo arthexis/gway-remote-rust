@@ -123,6 +123,58 @@ impl ProviderSchema {
     fn valid(&self) -> bool {
         self.0.valid()
     }
+
+    /// Match an instance against this validated, closed vocabulary.
+    pub fn accepts(&self, value: &Value) -> bool {
+        let schema = &self.0;
+        if schema.choices.as_ref().is_some_and(|choices| {
+            !choices.iter().any(|choice| {
+                if schema.kind == SchemaType::Number {
+                    choice.as_f64() == value.as_f64()
+                } else {
+                    choice == value
+                }
+            })
+        }) {
+            return false;
+        }
+        match schema.kind {
+            SchemaType::Object => value.as_object().is_some_and(|object| {
+                schema
+                    .required
+                    .as_ref()
+                    .is_none_or(|names| names.iter().all(|name| object.contains_key(name)))
+                    && object.iter().all(|(name, value)| {
+                        schema
+                            .properties
+                            .as_ref()
+                            .and_then(|props| props.get(name))
+                            .map_or_else(
+                                || schema.additional_properties.unwrap_or(true),
+                                |property| property.accepts(value),
+                            )
+                    })
+            }),
+            SchemaType::Array => value.as_array().is_some_and(|items| {
+                within(items.len(), schema.min_items, schema.max_items)
+                    && schema
+                        .items
+                        .as_ref()
+                        .is_some_and(|rule| items.iter().all(|item| rule.accepts(item)))
+            }),
+            SchemaType::String => value.as_str().is_some_and(|string| {
+                within(string.chars().count(), schema.min_length, schema.max_length)
+            }),
+            SchemaType::Integer => value
+                .as_i64()
+                .is_some_and(|n| n.unsigned_abs() <= 9_007_199_254_740_991),
+            SchemaType::Number => value
+                .as_f64()
+                .is_some_and(|n| n.abs() <= 9_007_199_254_740_991.0),
+            SchemaType::Boolean => value.is_boolean(),
+            SchemaType::Null => value.is_null(),
+        }
+    }
 }
 
 impl SchemaFields {
@@ -183,6 +235,11 @@ impl SchemaFields {
     }
 }
 
+fn within(length: usize, minimum: Option<u32>, maximum: Option<u32>) -> bool {
+    minimum.is_none_or(|min| length >= min as usize)
+        && maximum.is_none_or(|max| length <= max as usize)
+}
+
 fn valid_bounds(minimum: Option<u32>, maximum: Option<u32>) -> bool {
     minimum.unwrap_or(0) <= maximum.unwrap_or(MAX_BOUND) && maximum.unwrap_or(0) <= MAX_BOUND
 }
@@ -204,4 +261,32 @@ fn valid_enum(kind: SchemaType, values: &[Value]) -> bool {
             };
             valid && !values[..index].contains(value)
         })
+}
+
+#[cfg(test)]
+mod invocation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn instance_matching_enforces_required_nested_and_closed_fields() {
+        let declaration = json!({
+            "type":"object","required":["items"],"additionalProperties":false,
+            "properties":{"items":{"type":"array","minItems":1,"maxItems":2,
+                "items":{"type":"object","required":["tag"],"additionalProperties":false,
+                    "properties":{"tag":{"type":"string","minLength":1,"maxLength":1}}}}},
+        });
+        check_wire(&declaration).unwrap();
+        let schema: ProviderSchema = serde_json::from_value(declaration).unwrap();
+        assert!(schema.accepts(&json!({"items":[{"tag":"é"}]})));
+        for rejected in [
+            json!({"items":[]}),
+            json!({"items":[{"tag":"xy"}]}),
+            json!({"items":[{"tag":"x","extra":true}]}),
+            json!({"items":[{}]}),
+            json!({"items":[{"tag":"x"}],"extra":true}),
+        ] {
+            assert!(!schema.accepts(&rejected));
+        }
+    }
 }
