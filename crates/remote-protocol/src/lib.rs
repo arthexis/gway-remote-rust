@@ -38,6 +38,7 @@ pub use legacy::{
 };
 
 pub use provider::{
+    InvocationError, ProviderInvocation, decode_invocation_result,
     CatalogSnapshot, CatalogWireError, MAX_CATALOG_BYTES, MAX_MANIFEST_BYTES, ManifestError,
     ProviderManifest, ProviderSchema, ProviderScope, ProviderTool, ProviderTraceContext,
     SchemaType, StdioTransport,

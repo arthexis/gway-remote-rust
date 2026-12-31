@@ -575,7 +575,19 @@ pub fn provider_publication(
     path: &Path,
     limit: NonZeroU64,
 ) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
-    snapshot(path, limit, |db| {
+    snapshot(path, limit, publication)
+}
+
+impl WriterSession {
+    /// Recheck the catalog under the existing exclusive writer lease. Keep
+    /// this writer borrowed until the invocation boundary has completed.
+    pub fn invocation_catalog(&self) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
+        require_catalog(&self.ledger.db)?;
+        publication(&self.ledger.db)
+    }
+}
+
+fn publication(db: &Connection) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
         let installation: String = db
             .query_row("SELECT id FROM ledger_identity", [], |row| row.get(0))
             .map_err(storage)?;
@@ -611,7 +623,6 @@ pub fn provider_publication(
             remote_protocol::CatalogWireError::Size => CatalogError::Ledger(LedgerError::Capacity),
             _ => CatalogError::Corrupt,
         })
-    })
 }
 
 #[cfg(all(test, target_os = "linux"))]
