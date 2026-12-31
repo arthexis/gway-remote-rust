@@ -38,9 +38,18 @@ impl InvocationFailure {
 }
 
 pub enum InvocationReceipt {
-    Rejected { request_id: RequestId, reason: InvocationFailure },
-    Uncertain { request_id: RequestId, reason: InvocationFailure },
-    Completed { request_id: RequestId, result: Value },
+    Rejected {
+        request_id: RequestId,
+        reason: InvocationFailure,
+    },
+    Uncertain {
+        request_id: RequestId,
+        reason: InvocationFailure,
+    },
+    Completed {
+        request_id: RequestId,
+        result: Value,
+    },
 }
 
 /// Single-use validation token. Borrowing the sole writer prevents local
@@ -62,12 +71,20 @@ pub fn prepare_provider_call<'a>(
     deadline: Instant,
 ) -> Result<Result<PreparedProviderCall<'a>, InvocationReceipt>, InvocationError> {
     let request = ProviderInvocation::decode(raw, traceparent)?;
-    let reject = |reason| Ok(Err(InvocationReceipt::Rejected { request_id: request.request_id, reason }));
+    let reject = |reason| {
+        Ok(Err(InvocationReceipt::Rejected {
+            request_id: request.request_id,
+            reason,
+        }))
+    };
     let now = Instant::now();
     if deadline <= now || deadline.duration_since(now) > MAX_LAB_TIME {
         return reject(InvocationFailure::Deadline);
     }
-    if call.route().endpoint().node() != &request.node || pin != request.installation || pin != writer.ledger_id() {
+    if call.route().endpoint().node() != &request.node
+        || pin != request.installation
+        || pin != writer.ledger_id()
+    {
         return reject(InvocationFailure::Route);
     }
     let Ok(Some(projected)) = projection.for_invocation(call, pin) else {
@@ -95,7 +112,12 @@ pub fn prepare_provider_call<'a>(
     if Instant::now() >= deadline {
         return reject(InvocationFailure::Deadline);
     }
-    Ok(Ok(PreparedProviderCall { request, declaration, deadline, _writer: writer }))
+    Ok(Ok(PreparedProviderCall {
+        request,
+        declaration,
+        deadline,
+        _writer: writer,
+    }))
 }
 
 impl PreparedProviderCall<'_> {
@@ -107,9 +129,15 @@ impl PreparedProviderCall<'_> {
     ) -> InvocationReceipt {
         let id = self.request.request_id;
         if Instant::now() >= self.deadline {
-            return InvocationReceipt::Rejected { request_id: id, reason: InvocationFailure::Deadline };
+            return InvocationReceipt::Rejected {
+                request_id: id,
+                reason: InvocationFailure::Deadline,
+            };
         }
-        let uncertain = |reason| InvocationReceipt::Uncertain { request_id: id, reason };
+        let uncertain = |reason| InvocationReceipt::Uncertain {
+            request_id: id,
+            reason,
+        };
         let raw = invoke(&self.request, self.deadline);
         if Instant::now() >= self.deadline {
             return uncertain(InvocationFailure::Deadline);
@@ -118,11 +146,19 @@ impl PreparedProviderCall<'_> {
             return uncertain(InvocationFailure::ProviderUnavailable);
         };
         match decode_invocation_result(&raw, id) {
-            Ok(result) if self.declaration.output_schema().is_none_or(|schema| schema.accepts(&result)) => {
+            Ok(result)
+                if self
+                    .declaration
+                    .output_schema()
+                    .is_none_or(|schema| schema.accepts(&result)) =>
+            {
                 if Instant::now() >= self.deadline {
                     return uncertain(InvocationFailure::Deadline);
                 }
-                InvocationReceipt::Completed { request_id: id, result }
+                InvocationReceipt::Completed {
+                    request_id: id,
+                    result,
+                }
             }
             Err(InvocationError::Correlation) => uncertain(InvocationFailure::Correlation),
             _ => uncertain(InvocationFailure::Response),

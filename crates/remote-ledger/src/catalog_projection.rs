@@ -211,7 +211,10 @@ impl CatalogProjection {
         pin: RequestId,
     ) -> Result<Option<CatalogSnapshot>, ProjectionError> {
         let route = call.route();
-        if !matches!(route.intent(), NodeIntent::ProviderRead | NodeIntent::ProviderExecute) {
+        if !matches!(
+            route.intent(),
+            NodeIntent::ProviderRead | NodeIntent::ProviderExecute
+        ) {
             return Err(ProjectionError::Binding);
         }
         latest(&self.0, route.endpoint(), pin)

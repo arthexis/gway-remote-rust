@@ -42,12 +42,21 @@ impl ProviderInvocation {
             _ => Err(InvocationError::Frame),
         };
         let counter = |fields: &mut serde_json::Map<String, Value>, key, limit| {
-            fields.remove(key).and_then(|value| value.as_i64())
-                .filter(|n| (1..=limit).contains(n)).ok_or(InvocationError::Frame)
+            fields
+                .remove(key)
+                .and_then(|value| value.as_i64())
+                .filter(|n| (1..=limit).contains(n))
+                .ok_or(InvocationError::Frame)
         };
-        let request_id = string(&mut fields, "request_id")?.parse().map_err(|_| InvocationError::Frame)?;
-        let node = string(&mut fields, "node")?.parse().map_err(|_| InvocationError::Frame)?;
-        let installation = string(&mut fields, "installation")?.parse().map_err(|_| InvocationError::Frame)?;
+        let request_id = string(&mut fields, "request_id")?
+            .parse()
+            .map_err(|_| InvocationError::Frame)?;
+        let node = string(&mut fields, "node")?
+            .parse()
+            .map_err(|_| InvocationError::Frame)?;
+        let installation = string(&mut fields, "installation")?
+            .parse()
+            .map_err(|_| InvocationError::Frame)?;
         let source = string(&mut fields, "source")?;
         let tool = string(&mut fields, "tool")?;
         if !ProviderManifest::valid_source_id(&source) || !name_is_valid(&tool, 1, 64) {
@@ -55,9 +64,25 @@ impl ProviderInvocation {
         }
         let epoch = counter(&mut fields, "epoch", 8192)?;
         let generation = counter(&mut fields, "generation", 256)?;
-        let arguments = fields.remove("arguments").filter(Value::is_object).ok_or(InvocationError::Frame)?;
-        let trace = traceparent.map(ProviderTraceContext::parse).transpose().map_err(|_| InvocationError::Trace)?;
-        Ok(Self { request_id, node, installation, epoch, source, generation, tool, arguments, trace })
+        let arguments = fields
+            .remove("arguments")
+            .filter(Value::is_object)
+            .ok_or(InvocationError::Frame)?;
+        let trace = traceparent
+            .map(ProviderTraceContext::parse)
+            .transpose()
+            .map_err(|_| InvocationError::Trace)?;
+        Ok(Self {
+            request_id,
+            node,
+            installation,
+            epoch,
+            source,
+            generation,
+            tool,
+            arguments,
+            trace,
+        })
     }
 }
 
@@ -66,9 +91,14 @@ pub fn decode_invocation_result(raw: &[u8], request: RequestId) -> Result<Value,
     if fields.len() != 3 || fields.remove("version") != Some(Value::from(1)) {
         return Err(InvocationError::Frame);
     }
-    let id = fields.remove("request_id").and_then(|value| value.as_str().and_then(|s| s.parse::<RequestId>().ok()));
+    let id = fields
+        .remove("request_id")
+        .and_then(|value| value.as_str().and_then(|s| s.parse::<RequestId>().ok()));
     if id != Some(request) {
         return Err(InvocationError::Correlation);
     }
-    fields.remove("result").filter(Value::is_object).ok_or(InvocationError::Frame)
+    fields
+        .remove("result")
+        .filter(Value::is_object)
+        .ok_or(InvocationError::Frame)
 }

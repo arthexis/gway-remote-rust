@@ -7,7 +7,9 @@ use remote_ledger::{
     CatalogProjection, ProjectionChange, ProjectionError, WriterByteBudget, WriterSession,
 };
 use remote_protocol::{NodeId, ProviderManifest};
-use remote_transport::{InvocationFailure, InvocationReceipt, prepare_provider_call, publish_catalog, receive_catalog};
+use remote_transport::{
+    InvocationFailure, InvocationReceipt, prepare_provider_call, publish_catalog, receive_catalog,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -332,9 +334,16 @@ fn federated_lab_call_requires_current_catalog_and_exact_scope_and_correlates_ou
     let gateway = Scratch::new();
     let path = node.0.join("ledger.sqlite");
     let limit = NonZeroU64::new(32 * 1024 * 1024).unwrap();
-    let mut writer = WriterSession::create_catalog(&path, NonZeroU32::new(32).unwrap(), WriterByteBudget {
-        admission_bytes: limit.get() / 2, database_bytes: limit.get(), spare_bytes: limit,
-    }).unwrap();
+    let mut writer = WriterSession::create_catalog(
+        &path,
+        NonZeroU32::new(32).unwrap(),
+        WriterByteBudget {
+            admission_bytes: limit.get() / 2,
+            database_bytes: limit.get(),
+            spare_bytes: limit,
+        },
+    )
+    .unwrap();
     let id = writer.ledger_id();
     let peer = call("lab-one", 'a');
     let execute = call_for("lab-one", 'a', NodeIntent::ProviderExecute);
@@ -350,77 +359,207 @@ fn federated_lab_call_requires_current_catalog_and_exact_scope_and_correlates_ou
     let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
     let deadline = || Instant::now() + Duration::from_millis(500);
     let trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
-    let mut declaration: Value = serde_json::from_slice(&manifest('a').canonical_json().unwrap()).unwrap();
+    let mut declaration: Value =
+        serde_json::from_slice(&manifest('a').canonical_json().unwrap()).unwrap();
     declaration["tools"][0]["annotations"] = json!({"readOnlyHint":true});
     declaration["tools"][0]["inputSchema"] = json!({"type":"object","required":["names"],
         "additionalProperties":false,"properties":{"names":{"type":"array","minItems":1,"maxItems":2,
         "items":{"type":"string","minLength":1,"enum":["x","y"]}}}});
     declaration["tools"][0]["outputSchema"] = json!({"type":"object","required":["ok"],
         "additionalProperties":false,"properties":{"ok":{"type":"boolean"}}});
-    writer.register_provider(&ProviderManifest::decode(&bytes(&declaration)).unwrap(),0,100,evidence).unwrap();
+    writer
+        .register_provider(
+            &ProviderManifest::decode(&bytes(&declaration)).unwrap(),
+            0,
+            100,
+            evidence,
+        )
+        .unwrap();
     let mut snapshot = Vec::new();
     publish_catalog(&path, limit, &mut snapshot).unwrap();
-    receive_catalog(&mut receiver,&peer,id,snapshot.as_slice(),None).unwrap();
+    receive_catalog(&mut receiver, &peer, id, snapshot.as_slice(), None).unwrap();
 
-    let attempt = |writer: &mut WriterSession, call: &AuthenticatedNodeCall, input: &Value, expected| {
-        let refusal = prepare_provider_call(&receiver,writer,call,id,&bytes(input),Some(trace),deadline())
-            .unwrap().err();
-        assert!(matches!(refusal, Some(InvocationReceipt::Rejected { request_id: actual, reason })
-            if actual == request_id && reason == expected));
-    };
-    attempt(&mut writer,&wrong_peer,&raw,Catalog);
-    attempt(&mut writer,&execute,&raw,Scope);
+    let attempt =
+        |writer: &mut WriterSession, call: &AuthenticatedNodeCall, input: &Value, expected| {
+            let refusal = prepare_provider_call(
+                &receiver,
+                writer,
+                call,
+                id,
+                &bytes(input),
+                Some(trace),
+                deadline(),
+            )
+            .unwrap()
+            .err();
+            assert!(
+                matches!(refusal, Some(InvocationReceipt::Rejected { request_id: actual, reason })
+            if actual == request_id && reason == expected)
+            );
+        };
+    attempt(&mut writer, &wrong_peer, &raw, Catalog);
+    attempt(&mut writer, &execute, &raw, Scope);
     let mut malformed = raw.clone();
     malformed["arguments"]["names"] = json!(["z"]);
-    attempt(&mut writer,&peer,&malformed,Arguments);
+    attempt(&mut writer, &peer, &malformed, Arguments);
     malformed = raw.clone();
     malformed["node"] = json!("lab-two");
-    attempt(&mut writer,&peer,&malformed,Route);
-    assert!(prepare_provider_call(&receiver,&mut writer,&peer,id,&bytes(&raw),Some("invalid"),deadline()).is_err());
-    let duplicate = String::from_utf8(bytes(&raw)).unwrap().replace("\"version\":1","\"version\":1,\"version\":1");
-    assert!(prepare_provider_call(&receiver,&mut writer,&peer,id,duplicate.as_bytes(),None,deadline()).is_err());
-    assert!(matches!(prepare_provider_call(&receiver,&mut writer,&peer,id,&bytes(&raw),None,Instant::now())
-        .unwrap().err(),Some(InvocationReceipt::Rejected {reason: Deadline,..})));
+    attempt(&mut writer, &peer, &malformed, Route);
+    assert!(
+        prepare_provider_call(
+            &receiver,
+            &mut writer,
+            &peer,
+            id,
+            &bytes(&raw),
+            Some("invalid"),
+            deadline()
+        )
+        .is_err()
+    );
+    let duplicate = String::from_utf8(bytes(&raw))
+        .unwrap()
+        .replace("\"version\":1", "\"version\":1,\"version\":1");
+    assert!(
+        prepare_provider_call(
+            &receiver,
+            &mut writer,
+            &peer,
+            id,
+            duplicate.as_bytes(),
+            None,
+            deadline()
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        prepare_provider_call(
+            &receiver,
+            &mut writer,
+            &peer,
+            id,
+            &bytes(&raw),
+            None,
+            Instant::now()
+        )
+        .unwrap()
+        .err(),
+        Some(InvocationReceipt::Rejected {
+            reason: Deadline,
+            ..
+        })
+    ));
 
     let correct = json!({"version":1,"request_id":request_id,"result":{"ok":true}});
     for (reply, expected) in [
         (correct.clone(), None),
-        (json!({"version":1,"request_id":"1123456789abcdef0123456789abcdef","result":{"ok":true}}), Some(Correlation)),
-        (json!({"version":1,"request_id":request_id,"result":{"ok":1}}), Some(Response)),
+        (
+            json!({"version":1,"request_id":"1123456789abcdef0123456789abcdef","result":{"ok":true}}),
+            Some(Correlation),
+        ),
+        (
+            json!({"version":1,"request_id":request_id,"result":{"ok":1}}),
+            Some(Response),
+        ),
     ] {
-        let receipt = prepare_provider_call(&receiver,&mut writer,&peer,id,&bytes(&raw),Some(trace),deadline())
-            .unwrap().ok().unwrap().call_simulated(|request, stop| {
-                assert_eq!(request.arguments["names"][0], "x");
-                assert_eq!(request.trace.as_ref().unwrap().flags(), 1);
-                assert!(Instant::now() < stop);
-                Some(bytes(&reply))
-            });
+        let receipt = prepare_provider_call(
+            &receiver,
+            &mut writer,
+            &peer,
+            id,
+            &bytes(&raw),
+            Some(trace),
+            deadline(),
+        )
+        .unwrap()
+        .ok()
+        .unwrap()
+        .call_simulated(|request, stop| {
+            assert_eq!(request.arguments["names"][0], "x");
+            assert_eq!(request.trace.as_ref().unwrap().flags(), 1);
+            assert!(Instant::now() < stop);
+            Some(bytes(&reply))
+        });
         match (receipt, expected) {
-            (InvocationReceipt::Completed { request_id: actual,result }, None) => {
+            (
+                InvocationReceipt::Completed {
+                    request_id: actual,
+                    result,
+                },
+                None,
+            ) => {
                 assert_eq!(actual, request_id);
                 assert_eq!(result["ok"], true);
             }
-            (InvocationReceipt::Uncertain { request_id: actual,reason }, Some(expected)) => {
+            (
+                InvocationReceipt::Uncertain {
+                    request_id: actual,
+                    reason,
+                },
+                Some(expected),
+            ) => {
                 assert_eq!(actual, request_id);
-                assert_eq!(reason,expected);
+                assert_eq!(reason, expected);
             }
             _ => panic!("unexpected correlated outcome"),
         }
     }
-    let late = prepare_provider_call(&receiver,&mut writer,&peer,id,&bytes(&raw),None,deadline())
-        .unwrap().ok().unwrap().call_simulated(|_, stop| {
-            while Instant::now() < stop {
-                std::thread::sleep(stop.saturating_duration_since(Instant::now()));
-            }
-            Some(bytes(&correct))
-        });
-    assert!(matches!(late, InvocationReceipt::Uncertain { request_id: actual, reason: Deadline } if actual == request_id));
-    writer.withdraw_provider("sample",1,110).unwrap();
-    attempt(&mut writer,&peer,&raw,Catalog);
+    let late = prepare_provider_call(
+        &receiver,
+        &mut writer,
+        &peer,
+        id,
+        &bytes(&raw),
+        None,
+        deadline(),
+    )
+    .unwrap()
+    .ok()
+    .unwrap()
+    .call_simulated(|_, stop| {
+        while Instant::now() < stop {
+            std::thread::sleep(stop.saturating_duration_since(Instant::now()));
+        }
+        Some(bytes(&correct))
+    });
+    assert!(
+        matches!(late, InvocationReceipt::Uncertain { request_id: actual, reason: Deadline } if actual == request_id)
+    );
+    writer.withdraw_provider("sample", 1, 110).unwrap();
+    attempt(&mut writer, &peer, &raw, Catalog);
     let mut withdrawn = Vec::new();
     publish_catalog(&path, limit, &mut withdrawn).unwrap();
-    receive_catalog(&mut receiver,&peer,id,withdrawn.as_slice(),None).unwrap();
+    receive_catalog(&mut receiver, &peer, id, withdrawn.as_slice(), None).unwrap();
     raw["epoch"] = json!(2);
+    assert!(matches!(
+        prepare_provider_call(
+            &receiver,
+            &mut writer,
+            &peer,
+            id,
+            &bytes(&raw),
+            None,
+            deadline()
+        )
+        .unwrap()
+        .err(),
+        Some(InvocationReceipt::Rejected {
+            reason: Catalog,
+            ..
+        })
+    ));
+    declaration["revision"] = json!("b".repeat(40));
+    declaration["tools"][0].as_object_mut().unwrap().remove("annotations");
+    writer.register_provider(&ProviderManifest::decode(&bytes(&declaration)).unwrap(),2,120,evidence).unwrap();
+    let mut revised = Vec::new();
+    publish_catalog(&path, limit, &mut revised).unwrap();
+    receive_catalog(&mut receiver,&peer,id,revised.as_slice(),None).unwrap();
+    raw["epoch"] = json!(3);
+    raw["generation"] = json!(3);
     assert!(matches!(prepare_provider_call(&receiver,&mut writer,&peer,id,&bytes(&raw),None,deadline())
-        .unwrap().err(),Some(InvocationReceipt::Rejected {reason: Catalog,..})));
+        .unwrap().err(),Some(InvocationReceipt::Rejected {reason: Scope,..})));
+    let receipt = prepare_provider_call(&receiver,&mut writer,&execute,id,&bytes(&raw),None,deadline())
+        .unwrap().ok().unwrap().call_simulated(|_, _| Some(bytes(&correct)));
+    assert!(matches!(receipt, InvocationReceipt::Completed {request_id: actual,..} if actual == request_id));
+
 }

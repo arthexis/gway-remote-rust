@@ -226,4 +226,6 @@ mod catalog_publication;
 pub use catalog_publication::{publish_catalog, receive_catalog};
 
 mod provider_invocation;
-pub use provider_invocation::{InvocationFailure, InvocationReceipt, PreparedProviderCall, prepare_provider_call};
+pub use provider_invocation::{
+    InvocationFailure, InvocationReceipt, PreparedProviderCall, prepare_provider_call,
+};

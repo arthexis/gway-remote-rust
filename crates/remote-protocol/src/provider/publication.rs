@@ -149,9 +149,13 @@ impl CatalogSnapshot {
             return None;
         }
         let source = self.active_sources().find(|row| {
-            row["source_id"] == request.source && row["generation"].as_i64() == Some(request.generation)
+            row["source_id"] == request.source
+                && row["generation"].as_i64() == Some(request.generation)
         })?;
-        let tool = source["tools"].as_array()?.iter().find(|tool| tool["name"] == request.tool)?;
+        let tool = source["tools"]
+            .as_array()?
+            .iter()
+            .find(|tool| tool["name"] == request.tool)?;
         serde_json::from_value(tool.clone()).ok()
     }
 
