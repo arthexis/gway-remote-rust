@@ -156,6 +156,7 @@ def prepare():
     BACKUP.parent.mkdir(0o700)
     sync(HOME)
     save(BACKUP, DB.read_bytes())
+    assert BACKUP.stat().st_mode & 0o7777 == 0o600
     assert inspect(BACKUP, 11) == rows
     baseline = dict(baseline_id=rows[0][0][1], baseline_digest=sha(DB))
     cut = claim("upgrade", baseline)
@@ -240,6 +241,7 @@ def recover(generation):
 
 
 def owner(step):
+    os.umask(0o077)
     os.setgroups([])
     os.setgid(10001)
     os.setuid(10001)
