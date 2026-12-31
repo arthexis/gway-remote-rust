@@ -1,5 +1,5 @@
 //! Closed JSON Schema subset for provider-declared MCP objects.
-use super::{ManifestError, bounded_text, optional};
+use super::{ManifestError, bounded_text, optional, string_enum};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +28,7 @@ pub struct ProviderSchema(#[serde(deserialize_with = "super::object")] SchemaFie
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SchemaFields {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "string_enum")]
     kind: SchemaType,
     #[serde(
         default,

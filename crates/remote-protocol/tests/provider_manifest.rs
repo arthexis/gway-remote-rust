@@ -257,3 +257,32 @@ fn rejects_positional_envelope_transport_tool_and_nested_schema_records() {
         }
     }
 }
+
+#[test]
+fn schema_and_transport_types_require_exact_json_string_tags() {
+    for tag in [
+        json!({"object": null}),
+        json!({"object": {}}),
+        json!(["object"]),
+        json!("Object"),
+        json!(1),
+        json!(null),
+    ] {
+        for key in ["inputSchema", "outputSchema"] {
+            let mut value = manifest();
+            value["tools"][0][key]["type"] = tag.clone();
+            assert_eq!(check(&value).err(), Some(ManifestError::Schema));
+        }
+    }
+    let mut value = manifest();
+    value["tools"][0]["inputSchema"]["properties"] = json!({
+        "items": {"type": "array", "items": {"type": {"string": null}}}
+    });
+    assert_eq!(check(&value).err(), Some(ManifestError::Schema));
+
+    for tag in [json!({"stdio": null}), json!(["stdio"]), json!("STDIO")] {
+        let mut value = manifest();
+        value["transport"]["type"] = tag;
+        assert_eq!(check(&value).err(), Some(ManifestError::Transport));
+    }
+}

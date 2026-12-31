@@ -85,6 +85,13 @@ fn optional_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     object(d).map(Some)
 }
 
+// Serde's generic enum decoder also supports externally tagged maps.
+// The manifest wire format uses exact, case-sensitive string tags.
+fn string_enum<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    let tag = String::deserialize(d)?;
+    T::deserialize(de::value::StringDeserializer::new(tag))
+}
+
 pub struct ProviderManifest(ManifestV1);
 
 #[derive(Deserialize, Serialize)]
@@ -106,7 +113,7 @@ struct ManifestV1 {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StdioTransport {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "string_enum")]
     kind: TransportKind,
     executable: String,
     argv: Vec<String>,

@@ -57,7 +57,9 @@ values and result structured content against a bound declaration is R9d.
 Tools require `execute` unless `readOnlyHint` is explicitly true and
 `destructiveHint` is absent or false. A contradictory pair requires
 execute. Tool annotations and schema records must be named JSON objects.
-Positional sequences, non-boolean hints and unknown fields are rejected. These classifications
+Positional sequences, non-boolean hints and unknown fields are rejected.
+Every transport and schema `type` uses an exact JSON string tag.
+Externally tagged enum objects and other representations are refused. These classifications
 are never grants and do not change existing restricted-node ceilings.
 
 ## Artifact and diagnostic boundaries
