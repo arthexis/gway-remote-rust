@@ -133,8 +133,8 @@ fn provider_validate_refuses_positional_annotations_without_granting_read() {
     let artifact = "/usr/bin/false";
     let bytes = std::fs::read(artifact).unwrap();
     let digest = Sha256Digest::from_bytes(Sha256::digest(bytes).into());
-    let mut manifest: Value = serde_json::from_str(&declaration(artifact, &digest.to_string()))
-        .unwrap();
+    let mut manifest: Value =
+        serde_json::from_str(&declaration(artifact, &digest.to_string())).unwrap();
     manifest["tools"][0]["annotations"] = json!([true, false, false, false]);
     let output = invoke(&manifest.to_string(), &["-", "--json"]);
     assert!(

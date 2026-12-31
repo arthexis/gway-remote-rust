@@ -185,3 +185,75 @@ fn tool_suffix_preserves_the_legacy_local_name() {
         Some("example__status__detail_")
     );
 }
+
+#[test]
+fn annotations_need_an_explicit_named_boolean_for_read_scope() {
+    for (annotations, scope) in [
+        (json!({}), ProviderScope::Execute),
+        (json!({"destructiveHint": false}), ProviderScope::Execute),
+        (json!({"readOnlyHint": false}), ProviderScope::Execute),
+        (json!({"readOnlyHint": true}), ProviderScope::Read),
+        (
+            json!({"readOnlyHint": true, "destructiveHint": false}),
+            ProviderScope::Read,
+        ),
+        (
+            json!({"readOnlyHint": true, "destructiveHint": true}),
+            ProviderScope::Execute,
+        ),
+    ] {
+        let mut value = manifest();
+        value["tools"][0]["annotations"] = annotations;
+        assert_eq!(check(&value).unwrap().tools()[0].required_scope(), scope);
+    }
+    for annotations in [
+        json!([]),
+        json!([true, false, false, false]),
+        json!("true"),
+        json!(true),
+        json!(null),
+        json!({"readOnlyHint": true, "unknownHint": false}),
+        json!({"readOnlyHint": "true"}),
+        json!({"readOnlyHint": 1}),
+        json!({"readOnlyHint": true, "destructiveHint": null}),
+    ] {
+        let mut value = manifest();
+        value["tools"][0]["annotations"] = annotations;
+        assert_eq!(check(&value).err(), Some(ManifestError::Fields));
+    }
+    let raw = serde_json::to_string(&manifest()).unwrap().replace(
+        "\"readOnlyHint\":true",
+        "\"readOnlyHint\":true,\"readOnlyHint\":false",
+    );
+    assert_eq!(
+        ProviderManifest::decode(raw.as_bytes()).err(),
+        Some(ManifestError::DuplicateKey)
+    );
+}
+
+#[test]
+fn rejects_positional_envelope_transport_tool_and_nested_schema_records() {
+    assert_eq!(
+        check(&json!([1, "example", null, {}, []])).err(),
+        Some(ManifestError::Json)
+    );
+    let mut value = manifest();
+    value["transport"] = json!(["stdio", "/bin/example", ["/bin/example"], "a".repeat(64)]);
+    assert_eq!(check(&value).err(), Some(ManifestError::Transport));
+
+    let mut value = manifest();
+    value["tools"][0] = json!(["status", "Provider state", {"type": "object"}]);
+    assert_eq!(check(&value).err(), Some(ManifestError::Fields));
+
+    for schema in [
+        json!(["object"]),
+        json!({"type": "object", "properties": {"answer": ["string"]}}),
+        json!({"type": "object", "properties": {"answers": {"type": "array", "items": ["string"]}}}),
+    ] {
+        for key in ["inputSchema", "outputSchema"] {
+            let mut value = manifest();
+            value["tools"][0][key] = schema.clone();
+            assert_eq!(check(&value).err(), Some(ManifestError::Schema));
+        }
+    }
+}

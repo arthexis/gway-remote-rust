@@ -22,8 +22,12 @@ pub enum SchemaType {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct ProviderSchema(#[serde(deserialize_with = "super::object")] SchemaFields);
+
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProviderSchema {
+struct SchemaFields {
     #[serde(rename = "type")]
     kind: SchemaType,
     #[serde(
@@ -105,7 +109,7 @@ pub(super) fn check_wire(value: &Value) -> Result<(), ManifestError> {
     }
     let schema: ProviderSchema =
         serde_json::from_value(value.clone()).map_err(|_| ManifestError::Schema)?;
-    if schema.kind != SchemaType::Object || !schema.valid() {
+    if schema.kind() != SchemaType::Object || !schema.valid() {
         return Err(ManifestError::Schema);
     }
     Ok(())
@@ -113,9 +117,15 @@ pub(super) fn check_wire(value: &Value) -> Result<(), ManifestError> {
 
 impl ProviderSchema {
     pub const fn kind(&self) -> SchemaType {
-        self.kind
+        self.0.kind
     }
 
+    fn valid(&self) -> bool {
+        self.0.valid()
+    }
+}
+
+impl SchemaFields {
     fn valid(&self) -> bool {
         if self.title.as_ref().is_some_and(|s| !bounded_text(s, 256))
             || self

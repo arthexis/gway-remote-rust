@@ -3,8 +3,9 @@ use crate::{
     CommitSha, ProtocolError, Sha256Digest, WorkingDirectory, WorkingDirectoryStyle,
     legacy::decode_object,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
+use std::{fmt, marker::PhantomData};
 
 mod schema;
 pub use schema::{ProviderSchema, SchemaType};
@@ -58,6 +59,32 @@ fn optional<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Opti
     T::deserialize(d).map(Some)
 }
 
+// Derived struct visitors also implement positional sequence decoding.
+// Expose only the map entry point where the wire requires named fields.
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    struct NamedObject<T>(PhantomData<fn() -> T>);
+
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for NamedObject<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object with named fields")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    d.deserialize_map(NamedObject(PhantomData))
+}
+
+fn optional_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    object(d).map(Some)
+}
+
 pub struct ProviderManifest(ManifestV1);
 
 #[derive(Deserialize, Serialize)]
@@ -71,6 +98,7 @@ struct ManifestV1 {
         skip_serializing_if = "Option::is_none"
     )]
     revision: Option<CommitSha>,
+    #[serde(deserialize_with = "object")]
     transport: StdioTransport,
     tools: Vec<ProviderTool>,
 }
@@ -105,7 +133,7 @@ pub struct ProviderTool {
     output_schema: Option<ProviderSchema>,
     #[serde(
         default,
-        deserialize_with = "optional",
+        deserialize_with = "optional_object",
         skip_serializing_if = "Option::is_none"
     )]
     annotations: Option<ToolAnnotations>,
@@ -155,6 +183,7 @@ impl ProviderManifest {
         }
         if fields
             .get("transport")
+            .and_then(Value::as_object)
             .and_then(|v| v.get("type"))
             .and_then(Value::as_str)
             != Some("stdio")
@@ -168,6 +197,7 @@ impl ProviderManifest {
                 return Err(ManifestError::Size);
             }
             for tool in tools {
+                let tool = tool.as_object().ok_or(ManifestError::Fields)?;
                 schema::check_wire(tool.get("inputSchema").ok_or(ManifestError::Schema)?)?;
                 if let Some(output) = tool.get("outputSchema") {
                     schema::check_wire(output)?;

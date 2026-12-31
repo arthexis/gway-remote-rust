@@ -56,7 +56,8 @@ values and result structured content against a bound declaration is R9d.
 
 Tools require `execute` unless `readOnlyHint` is explicitly true and
 `destructiveHint` is absent or false. A contradictory pair requires
-execute. Invalid annotation types are rejected. These classifications
+execute. Tool annotations and schema records must be named JSON objects.
+Positional sequences, non-boolean hints and unknown fields are rejected. These classifications
 are never grants and do not change existing restricted-node ceilings.
 
 ## Artifact and diagnostic boundaries
