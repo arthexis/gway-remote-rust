@@ -224,7 +224,7 @@ pub(super) fn check_size(tx: &Connection, size: u64) -> Result<(), LedgerError> 
     Ok(())
 }
 
-fn check_integrity(tx: &Connection) -> Result<(), LedgerError> {
+pub(super) fn check_integrity(tx: &Connection) -> Result<(), LedgerError> {
     let integrity: String = tx
         .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
         .map_err(invalid)?;

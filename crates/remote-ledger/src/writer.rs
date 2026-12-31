@@ -10,7 +10,7 @@ const MAX_RECOVERY_PAGE: u32 = 256;
 /// tasks have stopped. The database closes before the lock is released.
 /// A persistent empty lock file is not evidence of a living process.
 pub struct WriterSession {
-    ledger: Ledger,
+    pub(super) ledger: Ledger,
     _lease: fs::File,
 }
 
@@ -22,6 +22,37 @@ pub struct WriterContinuity {
 }
 
 impl WriterSession {
+    pub(super) fn initialize_catalog(
+        path: &Path,
+        record_limit: NonZeroU32,
+        budget: WriterByteBudget,
+    ) -> Result<Self, LedgerError> {
+        let canonical = writer_path(path)?;
+        let lease = acquire(path, true)?;
+        offline::standalone(path)?;
+        budget.check_space(path, 0)?;
+        let mut ledger = Ledger::initialize_bound(
+            path,
+            Some(&canonical),
+            Some(budget.database_bytes),
+            false,
+            |db| {
+                budget.validate(db)?;
+                catalog::initialize(db)?;
+                db.pragma_update(None, "user_version", catalog::VERSION)
+                    .map_err(storage)?;
+                validate_schema(db)?;
+                Ok(())
+            },
+        )?;
+        ledger.record_limit = Some(record_limit);
+        ledger.byte_budget = Some(budget);
+        Ok(Self {
+            ledger,
+            _lease: lease,
+        })
+    }
+
     /// Open under the exclusive writer lease and compare against the latest
     /// independently retained checkpoint. The caller must fail closed if
     /// freshness cannot be verified or a prior writer may have advanced.
@@ -47,25 +78,9 @@ impl WriterSession {
         let path = Path::new(self.ledger.db.path().ok_or(LedgerError::Storage)?);
         let bytes = offline::check_image(path, budget.database_bytes)?;
         offline::check_size(&self.ledger.db, bytes)?;
-        let file = fs::File::open(path).map_err(storage)?;
-        let mut source = file.take(bytes.checked_add(1).ok_or(LedgerError::Capacity)?);
-        let mut hash = Sha256::new();
-        let mut buffer = [0; 16 * 1024];
-        let mut total = 0;
-        loop {
-            let count = source.read(&mut buffer).map_err(storage)?;
-            if count == 0 {
-                break;
-            }
-            hash.update(&buffer[..count]);
-            total += count as u64;
-        }
-        if total != bytes || offline::check_image(path, budget.database_bytes)? != bytes {
-            return Err(LedgerError::Storage);
-        }
         Ok(WriterContinuity {
             ledger_id: self.ledger_id(),
-            image_sha256: Sha256Digest::from_bytes(hash.finalize().into()),
+            image_sha256: image_digest(path, bytes, budget.database_bytes)?,
         })
     }
 
@@ -484,7 +499,7 @@ impl WriterByteBudget {
         self.check_space(path, used)
     }
 
-    // Only new reservations pay this check, after inserting their first event.
+    // Admission and catalog mutations pay this check before commit.
     // Count even late terminal upgrades. Do not infer progress from wall time.
     pub(super) fn check_pages(self, db: &Connection, records: u32) -> Result<(), LedgerError> {
         let used = offline::page_bytes(db)?;
@@ -530,7 +545,7 @@ impl WriterByteBudget {
 // through a worker observation. Skipped ranks and duplicates cost no rows.
 // Revisit alongside any new transition, event column or index.
 const REMAINING_EVENTS: &str = "
-    SELECT sum(CASE
+    SELECT coalesce(sum(CASE
         WHEN e.rank IS NULL THEN 9
         WHEN state IN ('expired_before_dispatch','capacity_exhausted','capacity_or_admission') THEN 0
         WHEN state='reserved' AND (become_requested OR context_requested) THEN 1
@@ -539,7 +554,7 @@ const REMAINING_EVENTS: &str = "
         WHEN state IN ('uncertain','dispatched') THEN 7 - e.rank - cancel_requested
         WHEN state IN ('succeeded','failed','cancelled','timed_out','unknown')
             THEN 6 - e.rank + (legacy_exit_code IS NULL)
-        ELSE 9 END)
+        ELSE 9 END), 0)
     FROM request_current c LEFT JOIN worker_evidence_kinds e ON e.code=c.worker_evidence";
 
 #[cfg(target_os = "linux")]
@@ -548,3 +563,27 @@ mod native_linux;
 pub use native_linux::{
     CompletedLinuxExecution, LinuxExecution, LinuxRecovery, LinuxRuntimeError, LinuxTreeSlot,
 };
+
+pub(super) fn image_digest(
+    path: &Path,
+    bytes: u64,
+    limit: u64,
+) -> Result<Sha256Digest, LedgerError> {
+    let file = fs::File::open(path).map_err(storage)?;
+    let mut source = file.take(bytes.checked_add(1).ok_or(LedgerError::Capacity)?);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16 * 1024];
+    let mut total = 0;
+    loop {
+        let count = source.read(&mut buffer).map_err(storage)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+        total += count as u64;
+    }
+    if total != bytes || offline::check_image(path, limit)? != bytes {
+        return Err(LedgerError::Storage);
+    }
+    Ok(Sha256Digest::from_bytes(hash.finalize().into()))
+}

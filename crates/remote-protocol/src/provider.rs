@@ -213,9 +213,7 @@ impl ProviderManifest {
         }
         let mut manifest: ManifestV1 =
             serde_json::from_value(Value::Object(fields)).map_err(|_| ManifestError::Fields)?;
-        if !name_is_valid(&manifest.source_id, 2, 40)
-            || manifest.source_id.contains("__")
-            || manifest.source_id.ends_with('_')
+        if !Self::valid_source_id(&manifest.source_id)
             || manifest
                 .tools
                 .iter()
@@ -238,6 +236,10 @@ impl ProviderManifest {
             return Err(ManifestError::DuplicateTool);
         }
         Ok(Self(manifest))
+    }
+
+    pub fn valid_source_id(source: &str) -> bool {
+        name_is_valid(source, 2, 40) && !source.contains("__") && !source.ends_with('_')
     }
 
     pub fn source_id(&self) -> &str {

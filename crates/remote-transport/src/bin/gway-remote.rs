@@ -1,4 +1,4 @@
-//! Local provider validation. No provider process or database is opened.
+//! Local provider validation and explicit offline catalog administration.
 use remote_protocol::{MAX_MANIFEST_BYTES, ProviderManifest, ProviderScope, ProviderTraceContext};
 use serde_json::{Value, json};
 use std::{
@@ -12,8 +12,11 @@ use std::{
 #[cfg(target_os = "linux")]
 #[path = "gway-remote/provider_artifact.rs"]
 mod provider_artifact;
+#[cfg(target_os = "linux")]
+#[path = "gway-remote/provider_registry.rs"]
+mod provider_registry;
 
-const HELP: &str = "gway-remote provider validate <manifest|-> [-j|--json] [-M|--no-mutate]\ngway-remote provider validate --manifest <manifest|-> [--traceparent <context>]";
+const HELP: &str = "gway-remote provider validate <manifest|-> [-j|--json] [-M|--no-mutate]\ngway-remote provider validate --manifest <manifest|-> [--traceparent <context>]\ngway-remote provider init|register|unregister|list|status --ledger <absolute-path>\ngway-remote provider upgrade --ledger <absolute-path> --backup <absolute-path> --source-schema <10|11|13> --ledger-id <id> --backup-sha256 <digest>";
 
 struct Options {
     manifest: OsString,
@@ -148,6 +151,29 @@ fn output(value: &Value, machine: bool, mut sink: impl Write) -> io::Result<()> 
     }
 }
 
+fn run(args: Vec<OsString>, machine: bool) -> Result<(), &'static str> {
+    if args.get(1).is_some_and(|arg| arg == "validate") {
+        let options = options(args.into_iter())?;
+        let report = validate(&options)?;
+        return output(&report, options.json, io::stdout().lock()).map_err(|_| "provider_output");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let report = provider_registry::run(args.into_iter())?;
+        if machine {
+            writeln!(io::stdout().lock(), "{report}").map_err(|_| "provider_output")
+        } else {
+            writeln!(io::stdout().lock(), "Provider catalog {}", report["status"])
+                .map_err(|_| "provider_output")
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = machine;
+        Err("provider_catalog_platform")
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.is_empty()
@@ -159,10 +185,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let machine = args.iter().any(|arg| arg == "--json" || arg == "-j");
-    let result = options(args.into_iter()).and_then(|options| {
-        let report = validate(&options)?;
-        output(&report, options.json, io::stdout().lock()).map_err(|_| "provider_output")
-    });
+    let result = run(args, machine);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => {
