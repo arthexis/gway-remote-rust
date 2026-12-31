@@ -128,7 +128,7 @@ fn components(path: &Path) -> io::Result<VecDeque<OsString>> {
         .collect()
 }
 
-pub fn verify(executable: &str, expected: Sha256Digest) -> io::Result<()> {
+pub fn verify(executable: &str, expected: Sha256Digest) -> io::Result<String> {
     let entry = Path::new(executable);
     let before = resolve(entry)?;
     let (_, stamp) = before.evidence.last().ok_or_else(refused)?;
@@ -167,5 +167,13 @@ pub fn verify(executable: &str, expected: Sha256Digest) -> io::Result<()> {
     {
         return Err(refused());
     }
-    Ok(())
+    let resolved = before.path.to_str().ok_or_else(refused)?;
+    Ok(serde_json::json!({
+        "resolved_executable": resolved,
+        "device": stamp.dev,
+        "inode": stamp.ino,
+        "mode": stamp.mode,
+        "modified": stamp.modified,
+        "changed": stamp.changed,
+    }).to_string())
 }

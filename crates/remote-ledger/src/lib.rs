@@ -15,6 +15,8 @@ use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
 #[cfg(feature = "demand-audit")]
 pub mod demand_audit;
+mod catalog;
+pub use catalog::{CatalogChange, CatalogError, CatalogHead, provider_catalog, provider_status};
 mod legacy_import;
 pub use legacy_import::{
     LegacyKindEvidence, LegacyProfileRow, LegacyProjectionError, LegacyRequestRow,
@@ -1035,14 +1037,14 @@ fn validate_schema(
     if app != APPLICATION_ID
         || !matches!(
             version,
-            PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION | PROFILE_SCHEMA_VERSION
+            PREVIOUS_SCHEMA_VERSION | SCHEMA_VERSION | PROFILE_SCHEMA_VERSION | catalog::VERSION
         )
     {
         return Err(LedgerError::InvalidSchema);
     }
     let native_resources = version == PROFILE_SCHEMA_VERSION;
     let native_output = version != PREVIOUS_SCHEMA_VERSION;
-    schema::validate(db, native_output, native_resources)?;
+    schema::validate(db, native_output, native_resources, version == catalog::VERSION)?;
     let mut statement = db
         .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;
