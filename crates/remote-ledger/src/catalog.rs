@@ -20,7 +20,9 @@ pub enum CatalogError {
 }
 
 impl From<LedgerError> for CatalogError {
-    fn from(value: LedgerError) -> Self { Self::Ledger(value) }
+    fn from(value: LedgerError) -> Self {
+        Self::Ledger(value)
+    }
 }
 
 impl CatalogError {
@@ -38,7 +40,7 @@ impl CatalogError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CatalogHead {
-    pub generation: u64,
+    pub generation: i64,
     pub manifest_sha256: Option<Sha256Digest>,
 }
 
@@ -70,40 +72,72 @@ pub(super) fn validate_events(db: &Connection) -> Result<(), LedgerError> {
         [],
         |row| row.get(0),
     ).map_err(|_| LedgerError::InvalidSchema)?;
-    if invalid { return Err(LedgerError::InvalidSchema); }
+    if invalid {
+        return Err(LedgerError::InvalidSchema);
+    }
     Ok(())
 }
 
 fn require_catalog(db: &Connection) -> Result<(), CatalogError> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(storage)?;
-    if version != VERSION { return Err(CatalogError::Unsupported); }
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(storage)?;
+    if version != VERSION {
+        return Err(CatalogError::Unsupported);
+    }
     Ok(())
 }
 
 fn current(db: &Connection, source: &str) -> Result<Option<(i64, CatalogHead)>, CatalogError> {
-    let entry = db.query_row(
-        "SELECT id,generation,manifest_sha256 FROM current_providers WHERE source_id=?1",
-        [source],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u64>(1)?, row.get::<_, Option<String>>(2)?)),
-    ).optional().map_err(storage)?;
-    entry.map(|(id, generation, digest)| {
-        let manifest_sha256 = digest.map(|digest| digest.parse()).transpose()
-            .map_err(|_| CatalogError::Corrupt)?;
-        Ok((id, CatalogHead { generation, manifest_sha256 }))
-    }).transpose()
+    let entry = db
+        .query_row(
+            "SELECT id,generation,manifest_sha256 FROM current_providers WHERE source_id=?1",
+            [source],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(storage)?;
+    entry
+        .map(|(id, generation, digest)| {
+            let manifest_sha256 = digest
+                .map(|digest| digest.parse())
+                .transpose()
+                .map_err(|_| CatalogError::Corrupt)?;
+            Ok((
+                id,
+                CatalogHead {
+                    generation,
+                    manifest_sha256,
+                },
+            ))
+        })
+        .transpose()
 }
 
 fn empty() -> CatalogHead {
-    CatalogHead { generation: 0, manifest_sha256: None }
+    CatalogHead {
+        generation: 0,
+        manifest_sha256: None,
+    }
 }
 
-fn next(generation: u64) -> Result<u64, CatalogError> {
-    generation.checked_add(1).filter(|g| i64::try_from(*g).is_ok())
+fn next(generation: i64) -> Result<i64, CatalogError> {
+    generation
+        .checked_add(1)
         .ok_or(LedgerError::Capacity.into())
 }
 
 fn label(scope: ProviderScope) -> &'static str {
-    match scope { ProviderScope::Read => "read", ProviderScope::Execute => "execute" }
+    match scope {
+        ProviderScope::Read => "read",
+        ProviderScope::Execute => "execute",
+    }
 }
 
 fn digest(bytes: &[u8]) -> Sha256Digest {
@@ -125,43 +159,70 @@ impl WriterSession {
     pub fn register_provider(
         &mut self,
         manifest: &ProviderManifest,
-        expected: u64,
+        expected: i64,
         observed_at: i64,
         mut verify: impl FnMut() -> Result<String, CatalogError>,
     ) -> Result<CatalogChange, CatalogError> {
         require_catalog(&self.ledger.db)?;
         let budget = self.ledger.byte_budget.ok_or(LedgerError::Capacity)?;
         let records = self.ledger.record_limit.ok_or(LedgerError::Capacity)?.get();
-        let bytes = manifest.canonical_json().map_err(|_| CatalogError::Corrupt)?;
+        let bytes = manifest
+            .canonical_json()
+            .map_err(|_| CatalogError::Corrupt)?;
         let hash = digest(&bytes);
         let source = manifest.source_id();
         let artifact = verify()?;
-        if artifact.is_empty() || artifact.len() > 4096 { return Err(CatalogError::Evidence); }
-        let tx = self.ledger.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+        if artifact.is_empty() || artifact.len() > 4096 {
+            return Err(CatalogError::Evidence);
+        }
+        let tx = self
+            .ledger
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let prior = current(&tx, source)?;
         if let Some((id, head)) = &prior {
             if head.manifest_sha256 == Some(hash) {
-                let same: bool = tx.query_row(
-                    "SELECT manifest=?3 AND artifact_identity=?4 FROM provider_revisions
+                let same: bool = tx
+                    .query_row(
+                        "SELECT manifest=?3 AND artifact_identity=?4 FROM provider_revisions
                      WHERE (provider_id,generation)=(?1,?2)",
-                    params![id, head.generation, bytes, artifact],
-                    |row| row.get(0),
-                ).map_err(storage)?;
-                if !same { return Err(CatalogError::Conflict); }
-                if verify()? != artifact { return Err(CatalogError::Evidence); }
+                        params![id, head.generation, bytes, artifact],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage)?;
+                if !same {
+                    return Err(CatalogError::Conflict);
+                }
+                if verify()? != artifact {
+                    return Err(CatalogError::Evidence);
+                }
                 let (_, head) = prior.ok_or(CatalogError::Corrupt)?;
-                return Ok(CatalogChange { head, changed: false });
+                return Ok(CatalogChange {
+                    head,
+                    changed: false,
+                });
             }
         }
         let previous = prior.as_ref().map_or(0, |(_, row)| row.generation);
-        if previous != expected { return Err(CatalogError::Conflict); }
+        if previous != expected {
+            return Err(CatalogError::Conflict);
+        }
         let generation = next(previous)?;
         let id = if let Some((id, _)) = prior {
             id
         } else {
-            let count: u32 = tx.query_row("SELECT count(*) FROM providers", [], |row| row.get(0)).map_err(storage)?;
-            if count >= MAX_PROVIDERS { return Err(LedgerError::Capacity.into()); }
-            tx.execute("INSERT INTO providers(ledger_singleton,source_id) VALUES (1,?1)", [source]).map_err(storage)?;
+            let count: u32 = tx
+                .query_row("SELECT count(*) FROM providers", [], |row| row.get(0))
+                .map_err(storage)?;
+            if count >= MAX_PROVIDERS {
+                return Err(LedgerError::Capacity.into());
+            }
+            tx.execute(
+                "INSERT INTO providers(ledger_singleton,source_id) VALUES (1,?1)",
+                [source],
+            )
+            .map_err(storage)?;
             tx.last_insert_rowid()
         };
         let revision = manifest.revision().map(|value| value.to_string());
@@ -172,112 +233,187 @@ impl WriterSession {
             params![id, executable, revision, bytes],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(storage)?;
-        if conflict != 0 { return Err(CatalogError::Conflict); }
-        if count >= MAX_REVISIONS { return Err(LedgerError::Capacity.into()); }
+        if conflict != 0 {
+            return Err(CatalogError::Conflict);
+        }
+        if count >= MAX_REVISIONS {
+            return Err(LedgerError::Capacity.into());
+        }
         tx.execute(
             "INSERT INTO provider_revisions VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![id, generation, revision, hash.to_string(), executable, bytes, artifact],
-        ).map_err(storage)?;
+            params![
+                id,
+                generation,
+                revision,
+                hash.to_string(),
+                executable,
+                bytes,
+                artifact
+            ],
+        )
+        .map_err(storage)?;
         for tool in manifest.tools() {
             tx.execute(
                 "INSERT INTO provider_tools VALUES (?1,?2,?3,?4)",
                 params![id, generation, tool.name(), label(tool.required_scope())],
-            ).map_err(storage)?;
+            )
+            .map_err(storage)?;
         }
         tx.execute(
             "INSERT INTO provider_events VALUES (?1,?2,?2,'activated',?3)",
             params![id, generation, observed_at],
-        ).map_err(storage)?;
+        )
+        .map_err(storage)?;
         budget.check_pages(&tx, records)?;
-        if verify()? != artifact { return Err(CatalogError::Evidence); }
+        if verify()? != artifact {
+            return Err(CatalogError::Evidence);
+        }
         tx.commit().map_err(storage)?;
         Ok(CatalogChange {
-            head: CatalogHead { generation, manifest_sha256: Some(hash) }, changed: true,
+            head: CatalogHead {
+                generation,
+                manifest_sha256: Some(hash),
+            },
+            changed: true,
         })
     }
 
     pub fn withdraw_provider(
-        &mut self, source: &str, expected: u64, observed_at: i64,
+        &mut self,
+        source: &str,
+        expected: i64,
+        observed_at: i64,
     ) -> Result<CatalogChange, CatalogError> {
-        if !ProviderManifest::valid_source_id(source) { return Err(CatalogError::InvalidSource); }
+        if !ProviderManifest::valid_source_id(source) {
+            return Err(CatalogError::InvalidSource);
+        }
         require_catalog(&self.ledger.db)?;
-        let tx = self.ledger.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+        let tx = self
+            .ledger
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let Some((id, head)) = current(&tx, source)? else {
-            return Ok(CatalogChange { head: empty(), changed: false });
+            return Ok(CatalogChange {
+                head: empty(),
+                changed: false,
+            });
         };
-        if head.manifest_sha256.is_none() { return Ok(CatalogChange { head, changed: false }); }
-        if head.generation != expected { return Err(CatalogError::Conflict); }
+        if head.manifest_sha256.is_none() {
+            return Ok(CatalogChange {
+                head,
+                changed: false,
+            });
+        }
+        if head.generation != expected {
+            return Err(CatalogError::Conflict);
+        }
         let generation = next(head.generation)?;
         tx.execute(
             "INSERT INTO provider_events VALUES (?1,?2,NULL,'withdrawn',?3)",
             params![id, generation, observed_at],
-        ).map_err(storage)?;
+        )
+        .map_err(storage)?;
         tx.commit().map_err(storage)?;
         Ok(CatalogChange {
-            head: CatalogHead { generation, manifest_sha256: None }, changed: true,
+            head: CatalogHead {
+                generation,
+                manifest_sha256: None,
+            },
+            changed: true,
         })
     }
 }
 
 fn snapshot<T>(
-    path: &Path, limit: NonZeroU64,
+    path: &Path,
+    limit: NonZeroU64,
     read: impl FnOnce(&Connection) -> Result<T, CatalogError>,
 ) -> Result<T, CatalogError> {
     let (mut db, size) = offline::open_image(path, limit.get())?;
     // The canonical manifest is independently bounded by the wire decoder.
-    db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1024 * 1024).map_err(storage)?;
+    db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1024 * 1024)
+        .map_err(storage)?;
     let tx = db.transaction().map_err(storage)?;
     offline::check_size(&tx, size)?;
     require_catalog(&tx)?;
     let (_, bound, _, _) = validate_schema(&tx)?;
     let expected = writer::writer_path(path)?;
-    if bound.as_deref() != Some(expected.as_str()) { return Err(LedgerError::WrongLedger.into()); }
+    if bound.as_deref() != Some(expected.as_str()) {
+        return Err(LedgerError::WrongLedger.into());
+    }
     let value = read(&tx)?;
     tx.rollback().map_err(storage)?;
     Ok(value)
 }
 
-pub fn provider_status(path: &Path, limit: NonZeroU64, source: &str) -> Result<CatalogHead, CatalogError> {
-    if !ProviderManifest::valid_source_id(source) { return Err(CatalogError::InvalidSource); }
-    snapshot(path, limit, |db| Ok(current(db, source)?.map_or_else(empty, |(_, head)| head)))
+pub fn provider_status(
+    path: &Path,
+    limit: NonZeroU64,
+    source: &str,
+) -> Result<CatalogHead, CatalogError> {
+    if !ProviderManifest::valid_source_id(source) {
+        return Err(CatalogError::InvalidSource);
+    }
+    snapshot(path, limit, |db| {
+        Ok(current(db, source)?.map_or_else(empty, |(_, head)| head))
+    })
 }
 
 /// The public catalog excludes private manifest fields and the resolved
 /// artifact. Check the stored projections against the canonical declaration.
 pub fn provider_catalog(path: &Path, limit: NonZeroU64) -> Result<Vec<Value>, CatalogError> {
     snapshot(path, limit, |db| {
-        let mut query = db.prepare(
-            "SELECT p.source_id,p.generation,p.manifest_sha256,r.manifest
+        let mut query = db
+            .prepare(
+                "SELECT p.source_id,p.generation,p.manifest_sha256,r.manifest
              FROM current_providers p JOIN provider_revisions r
              ON (p.id,p.generation)=(r.provider_id,r.generation)
              WHERE p.action='activated' ORDER BY p.source_id",
-        ).map_err(storage)?;
-        let mut scope_query = db.prepare(
-            "SELECT tool_name,required_scope FROM current_provider_tools
+            )
+            .map_err(storage)?;
+        let mut scope_query = db
+            .prepare(
+                "SELECT tool_name,required_scope FROM current_provider_tools
              WHERE (source_id,generation)=(?1,?2) ORDER BY tool_name",
-        ).map_err(storage)?;
+            )
+            .map_err(storage)?;
         let mut rows = query.query([]).map_err(storage)?;
         let mut result = Vec::new();
         while let Some(row) = rows.next().map_err(storage)? {
             let source: String = row.get(0).map_err(storage)?;
-            let generation: u64 = row.get(1).map_err(storage)?;
+            let generation: i64 = row.get(1).map_err(storage)?;
             let expected: String = row.get(2).map_err(storage)?;
             let bytes: Vec<u8> = row.get(3).map_err(storage)?;
             let manifest = ProviderManifest::decode(&bytes).map_err(|_| CatalogError::Corrupt)?;
-            if digest(&bytes).to_string() != expected || manifest.source_id() != source
-                || manifest.canonical_json().map_err(|_| CatalogError::Corrupt)? != bytes
+            if digest(&bytes).to_string() != expected
+                || manifest.source_id() != source
+                || manifest
+                    .canonical_json()
+                    .map_err(|_| CatalogError::Corrupt)?
+                    != bytes
             {
                 return Err(CatalogError::Corrupt);
             }
-            let observed = scope_query.query_map(params![source, generation], |row| {
-                Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?))
-            }).map_err(storage)?.collect::<Result<Vec<_>, _>>().map_err(storage)?;
-            if !observed.iter().map(|(n, s)| (n.as_str(), s.as_str()))
-                .eq(manifest.tools().iter().map(|tool| (tool.name(), label(tool.required_scope()))))
+            let observed = scope_query
+                .query_map(params![source, generation], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(storage)?;
+            if !observed
+                .iter()
+                .map(|(n, s)| (n.as_str(), s.as_str()))
+                .eq(manifest
+                    .tools()
+                    .iter()
+                    .map(|tool| (tool.name(), label(tool.required_scope()))))
             {
                 return Err(CatalogError::Corrupt);
             }
-            let mut public: Value = serde_json::from_slice(&bytes).map_err(|_| CatalogError::Corrupt)?;
+            let mut public: Value =
+                serde_json::from_slice(&bytes).map_err(|_| CatalogError::Corrupt)?;
             let tools = public["tools"].take();
             result.push(json!({"source_id":source,"generation":generation,"tools":tools}));
         }

@@ -175,5 +175,6 @@ pub fn verify(executable: &str, expected: Sha256Digest) -> io::Result<String> {
         "mode": stamp.mode,
         "modified": stamp.modified,
         "changed": stamp.changed,
-    }).to_string())
+    })
+    .to_string())
 }

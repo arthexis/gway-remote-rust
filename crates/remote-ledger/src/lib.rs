@@ -13,9 +13,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use sha2::{Digest, Sha256};
 use std::{fmt, fs, num::NonZeroU32, path::Path, time::Duration};
 
+mod catalog;
 #[cfg(feature = "demand-audit")]
 pub mod demand_audit;
-mod catalog;
 pub use catalog::{CatalogChange, CatalogError, CatalogHead, provider_catalog, provider_status};
 mod legacy_import;
 pub use legacy_import::{
@@ -1044,7 +1044,12 @@ fn validate_schema(
     }
     let native_resources = version == PROFILE_SCHEMA_VERSION;
     let native_output = version != PREVIOUS_SCHEMA_VERSION;
-    schema::validate(db, native_output, native_resources, version == catalog::VERSION)?;
+    schema::validate(
+        db,
+        native_output,
+        native_resources,
+        version == catalog::VERSION,
+    )?;
     let mut statement = db
         .prepare("SELECT singleton,id,writer_path FROM ledger_identity")
         .map_err(invalid)?;
