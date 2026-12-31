@@ -181,28 +181,28 @@ impl WriterSession {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let prior = current(&tx, source)?;
-        if let Some((id, head)) = &prior {
-            if head.manifest_sha256 == Some(hash) {
-                let same: bool = tx
-                    .query_row(
-                        "SELECT manifest=?3 AND artifact_identity=?4 FROM provider_revisions
-                     WHERE (provider_id,generation)=(?1,?2)",
-                        params![id, head.generation, bytes, artifact],
-                        |row| row.get(0),
-                    )
-                    .map_err(storage)?;
-                if !same {
-                    return Err(CatalogError::Conflict);
-                }
-                if verify()? != artifact {
-                    return Err(CatalogError::Evidence);
-                }
-                let (_, head) = prior.ok_or(CatalogError::Corrupt)?;
-                return Ok(CatalogChange {
-                    head,
-                    changed: false,
-                });
+        if let Some((id, head)) = &prior
+            && head.manifest_sha256 == Some(hash)
+        {
+            let same: bool = tx
+                .query_row(
+                    "SELECT manifest=?3 AND artifact_identity=?4 FROM provider_revisions
+                 WHERE (provider_id,generation)=(?1,?2)",
+                    params![id, head.generation, bytes, artifact],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            if !same {
+                return Err(CatalogError::Conflict);
             }
+            if verify()? != artifact {
+                return Err(CatalogError::Evidence);
+            }
+            let (_, head) = prior.ok_or(CatalogError::Corrupt)?;
+            return Ok(CatalogChange {
+                head,
+                changed: false,
+            });
         }
         let previous = prior.as_ref().map_or(0, |(_, row)| row.generation);
         if previous != expected {
