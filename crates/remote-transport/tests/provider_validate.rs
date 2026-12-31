@@ -146,3 +146,26 @@ fn provider_validate_refuses_positional_annotations_without_granting_read() {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["code"], "provider_manifest_fields");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn provider_validate_rejects_serde_enum_object_for_schema_type() {
+    use remote_protocol::Sha256Digest;
+    use sha2::{Digest, Sha256};
+
+    let artifact = "/usr/bin/false";
+    let bytes = std::fs::read(artifact).unwrap();
+    let digest = Sha256Digest::from_bytes(Sha256::digest(bytes).into());
+    let mut manifest: Value =
+        serde_json::from_str(&declaration(artifact, &digest.to_string())).unwrap();
+    manifest["tools"][0]["inputSchema"]["type"] = json!({"object": null});
+    let output = invoke(&manifest.to_string(), &["-", "--json"]);
+    assert!(
+        !output.status.success(),
+        "schema type object was accepted: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "provider_manifest_schema");
+}
