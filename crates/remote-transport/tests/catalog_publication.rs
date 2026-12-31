@@ -549,17 +549,51 @@ fn federated_lab_call_requires_current_catalog_and_exact_scope_and_correlates_ou
         })
     ));
     declaration["revision"] = json!("b".repeat(40));
-    declaration["tools"][0].as_object_mut().unwrap().remove("annotations");
-    writer.register_provider(&ProviderManifest::decode(&bytes(&declaration)).unwrap(),2,120,evidence).unwrap();
+    declaration["tools"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("annotations");
+    writer
+        .register_provider(
+            &ProviderManifest::decode(&bytes(&declaration)).unwrap(),
+            2,
+            120,
+            evidence,
+        )
+        .unwrap();
     let mut revised = Vec::new();
     publish_catalog(&path, limit, &mut revised).unwrap();
-    receive_catalog(&mut receiver,&peer,id,revised.as_slice(),None).unwrap();
+    receive_catalog(&mut receiver, &peer, id, revised.as_slice(), None).unwrap();
     raw["epoch"] = json!(3);
     raw["generation"] = json!(3);
-    assert!(matches!(prepare_provider_call(&receiver,&mut writer,&peer,id,&bytes(&raw),None,deadline())
-        .unwrap().err(),Some(InvocationReceipt::Rejected {reason: Scope,..})));
-    let receipt = prepare_provider_call(&receiver,&mut writer,&execute,id,&bytes(&raw),None,deadline())
-        .unwrap().ok().unwrap().call_simulated(|_, _| Some(bytes(&correct)));
-    assert!(matches!(receipt, InvocationReceipt::Completed {request_id: actual,..} if actual == request_id));
-
+    assert!(matches!(
+        prepare_provider_call(
+            &receiver,
+            &mut writer,
+            &peer,
+            id,
+            &bytes(&raw),
+            None,
+            deadline()
+        )
+        .unwrap()
+        .err(),
+        Some(InvocationReceipt::Rejected { reason: Scope, .. })
+    ));
+    let receipt = prepare_provider_call(
+        &receiver,
+        &mut writer,
+        &execute,
+        id,
+        &bytes(&raw),
+        None,
+        deadline(),
+    )
+    .unwrap()
+    .ok()
+    .unwrap()
+    .call_simulated(|_, _| Some(bytes(&correct)));
+    assert!(
+        matches!(receipt, InvocationReceipt::Completed {request_id: actual,..} if actual == request_id)
+    );
 }
