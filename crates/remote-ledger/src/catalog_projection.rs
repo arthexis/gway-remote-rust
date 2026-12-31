@@ -86,6 +86,11 @@ impl CatalogProjection {
             }
         })?;
         let mut db = open_file(path)?;
+        db.set_limit(
+            rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+            i32::try_from(MAX_CATALOG_BYTES + 1024).map_err(storage)?,
+        )
+        .map_err(storage)?;
         offline::cap_pages(&db, MAX_DATABASE)?;
         let tx = db.transaction().map_err(storage)?;
         tx.execute_batch(DDL).map_err(storage)?;
@@ -100,6 +105,11 @@ impl CatalogProjection {
         writer::writer_path(path)?;
         let size = offline::check_image(path, MAX_DATABASE)?;
         let mut db = open_file(path)?;
+        db.set_limit(
+            rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+            i32::try_from(MAX_CATALOG_BYTES + 1024).map_err(storage)?,
+        )
+        .map_err(storage)?;
         let tx = db.transaction().map_err(storage)?;
         offline::check_size(&tx, size)?;
         let app: i64 = tx
