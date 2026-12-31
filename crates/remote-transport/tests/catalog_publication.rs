@@ -53,7 +53,7 @@ impl CredentialSnapshot for Lab {
     fn record(&self, id: CredentialId) -> Result<Option<CredentialRecord>, AuthError> {
         Ok(Some(CredentialRecord {
             id,
-            scope: CredentialScope::Read,
+            scope: CredentialScope::Execute,
             expires_at: 300,
             revoked: false,
             parent: None,
