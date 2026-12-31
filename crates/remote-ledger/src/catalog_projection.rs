@@ -34,11 +34,15 @@ pub enum ProjectionError {
 }
 
 impl From<LedgerError> for ProjectionError {
-    fn from(error: LedgerError) -> Self { Self::Ledger(error) }
+    fn from(error: LedgerError) -> Self {
+        Self::Ledger(error)
+    }
 }
 
 impl From<CatalogWireError> for ProjectionError {
-    fn from(error: CatalogWireError) -> Self { Self::Wire(error) }
+    fn from(error: CatalogWireError) -> Self {
+        Self::Wire(error)
+    }
 }
 
 impl ProjectionError {
@@ -85,7 +89,8 @@ impl CatalogProjection {
         offline::cap_pages(&db, MAX_DATABASE)?;
         let tx = db.transaction().map_err(storage)?;
         tx.execute_batch(DDL).map_err(storage)?;
-        tx.pragma_update(None, "application_id", APP).map_err(storage)?;
+        tx.pragma_update(None, "application_id", APP)
+            .map_err(storage)?;
         tx.pragma_update(None, "user_version", 1).map_err(storage)?;
         tx.commit().map_err(storage)?;
         Ok(Self(db))
@@ -97,8 +102,12 @@ impl CatalogProjection {
         let mut db = open_file(path)?;
         let tx = db.transaction().map_err(storage)?;
         offline::check_size(&tx, size)?;
-        let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0)).map_err(storage)?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(storage)?;
+        let app: i64 = tx
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(storage)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(storage)?;
         let reference = Connection::open_in_memory().map_err(storage)?;
         reference.execute_batch(DDL).map_err(storage)?;
         if app != APP || version != 1 || objects(&tx)? != objects(&reference)? {
@@ -128,7 +137,10 @@ impl CatalogProjection {
         if incoming.installation() != pin {
             return Err(ProjectionError::Binding);
         }
-        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
         if let Some(prior) = latest(&tx, endpoint, pin)? {
             if incoming.epoch() < prior.epoch() {
                 return Err(ProjectionError::Stale);
@@ -143,13 +155,15 @@ impl CatalogProjection {
             prior.verify_successor(&incoming)?;
         }
         let node = endpoint.node().to_string();
-        let (total, per_node, other_node): (i64, i64, bool) = tx.query_row(
-            "SELECT count(*), coalesce(sum(node=?1),0),
+        let (total, per_node, other_node): (i64, i64, bool) = tx
+            .query_row(
+                "SELECT count(*), coalesce(sum(node=?1),0),
                     coalesce(max(node<>?1 AND installation=?2),0)
              FROM projection",
-            params![node, pin.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).map_err(storage)?;
+                params![node, pin.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(storage)?;
         if other_node {
             return Err(ProjectionError::Binding);
         }
@@ -164,10 +178,17 @@ impl CatalogProjection {
         {
             return Err(LedgerError::Capacity.into());
         }
-        tx.execute("INSERT INTO projection VALUES (?1,?2,?3,?4,?5)", params![
-            node, endpoint.host_key().storage_digest().to_string(), pin.to_string(),
-            incoming.epoch(), incoming.canonical_bytes(),
-        ]).map_err(storage)?;
+        tx.execute(
+            "INSERT INTO projection VALUES (?1,?2,?3,?4,?5)",
+            params![
+                node,
+                endpoint.host_key().storage_digest().to_string(),
+                pin.to_string(),
+                incoming.epoch(),
+                incoming.canonical_bytes(),
+            ],
+        )
+        .map_err(storage)?;
         tx.commit().map_err(storage)?;
         Ok(ProjectionChange::Installed(incoming.epoch()))
     }
@@ -192,9 +213,13 @@ fn peer(call: &AuthenticatedNodeCall) -> Result<&PinnedEndpoint, ProjectionError
 }
 
 fn objects(db: &Connection) -> Result<Vec<String>, LedgerError> {
-    let mut stmt = db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").map_err(storage)?;
-    stmt.query_map([], |r| r.get(0)).map_err(storage)?
-        .collect::<Result<Vec<_>, _>>().map_err(storage)
+    let mut stmt = db
+        .prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name")
+        .map_err(storage)?;
+    stmt.query_map([], |r| r.get(0))
+        .map_err(storage)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage)
 }
 
 fn latest(
@@ -202,23 +227,36 @@ fn latest(
     endpoint: &PinnedEndpoint,
     pin: RequestId,
 ) -> Result<Option<CatalogSnapshot>, ProjectionError> {
-    let prior = db.query_row(
-        "SELECT host_key,installation,epoch,canonical FROM projection
+    let prior = db
+        .query_row(
+            "SELECT host_key,installation,epoch,canonical FROM projection
          WHERE node=?1 ORDER BY epoch DESC LIMIT 1",
-        [endpoint.node().to_string()],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
-            row.get::<_, Vec<u8>>(3)?)),
-    ).optional().map_err(storage)?;
-    prior.map(|(key, install, epoch, canonical)| {
-        if key != endpoint.host_key().storage_digest().to_string() || install != pin.to_string() {
-            return Err(ProjectionError::Binding);
-        }
-        let snapshot = CatalogSnapshot::decode(&canonical)?;
-        if snapshot.installation() != pin || snapshot.epoch() != epoch
-            || snapshot.canonical_bytes() != canonical
-        {
-            return Err(LedgerError::InvalidSchema.into());
-        }
-        Ok(snapshot)
-    }).transpose()
+            [endpoint.node().to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(storage)?;
+    prior
+        .map(|(key, install, epoch, canonical)| {
+            if key != endpoint.host_key().storage_digest().to_string() || install != pin.to_string()
+            {
+                return Err(ProjectionError::Binding);
+            }
+            let snapshot = CatalogSnapshot::decode(&canonical)?;
+            if snapshot.installation() != pin
+                || snapshot.epoch() != epoch
+                || snapshot.canonical_bytes() != canonical
+            {
+                return Err(LedgerError::InvalidSchema.into());
+            }
+            Ok(snapshot)
+        })
+        .transpose()
 }

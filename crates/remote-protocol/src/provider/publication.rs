@@ -43,8 +43,12 @@ impl CatalogSnapshot {
         if fields.len() != 4 || fields.get("version").and_then(Value::as_u64) != Some(1) {
             return Err(Invalid);
         }
-        let installation = fields.get("installation").and_then(Value::as_str)
-            .ok_or(Invalid)?.parse().map_err(|_| Invalid)?;
+        let installation = fields
+            .get("installation")
+            .and_then(Value::as_str)
+            .ok_or(Invalid)?
+            .parse()
+            .map_err(|_| Invalid)?;
         let epoch = fields.get("epoch").and_then(Value::as_i64).ok_or(Invalid)?;
         let Some(Value::Array(mut sources)) = fields.remove("sources") else {
             return Err(Invalid);
@@ -57,12 +61,27 @@ impl CatalogSnapshot {
         for source in &mut sources {
             source.sort_all_objects();
             let entry = source.as_object().ok_or(Invalid)?;
-            let name = entry.get("source_id").and_then(Value::as_str).ok_or(Invalid)?;
-            let generation = entry.get("generation").and_then(Value::as_i64).ok_or(Invalid)?;
-            let active = entry.get("active").and_then(Value::as_bool).ok_or(Invalid)?;
-            let tools = entry.get("tools").and_then(Value::as_array).ok_or(Invalid)?;
-            if entry.len() != 4 || !ProviderManifest::valid_source_id(name) || name <= prior
-                || !(1..=MAX_GENERATION).contains(&generation) || (!active && !tools.is_empty())
+            let name = entry
+                .get("source_id")
+                .and_then(Value::as_str)
+                .ok_or(Invalid)?;
+            let generation = entry
+                .get("generation")
+                .and_then(Value::as_i64)
+                .ok_or(Invalid)?;
+            let active = entry
+                .get("active")
+                .and_then(Value::as_bool)
+                .ok_or(Invalid)?;
+            let tools = entry
+                .get("tools")
+                .and_then(Value::as_array)
+                .ok_or(Invalid)?;
+            if entry.len() != 4
+                || !ProviderManifest::valid_source_id(name)
+                || name <= prior
+                || !(1..=MAX_GENERATION).contains(&generation)
+                || (!active && !tools.is_empty())
                 || (generation == 1 && !active)
             {
                 return Err(Invalid);
@@ -76,12 +95,12 @@ impl CatalogSnapshot {
                 if !tool.is_object() || !name_is_valid(name, 1, 64) || name <= prior_tool {
                     return Err(Invalid);
                 }
-                schema::check_wire(tool.get("inputSchema").ok_or(Invalid)?)
-                    .map_err(|_| Invalid)?;
+                schema::check_wire(tool.get("inputSchema").ok_or(Invalid)?).map_err(|_| Invalid)?;
                 if let Some(output) = tool.get("outputSchema") {
                     schema::check_wire(output).map_err(|_| Invalid)?;
                 }
-                let parsed: ProviderTool = serde_json::from_value(tool.clone()).map_err(|_| Invalid)?;
+                let parsed: ProviderTool =
+                    serde_json::from_value(tool.clone()).map_err(|_| Invalid)?;
                 if !bounded_text(parsed.description(), 1024) {
                     return Err(Invalid);
                 }
@@ -101,7 +120,12 @@ impl CatalogSnapshot {
         if bytes.len() > MAX_CATALOG_BYTES {
             return Err(Size);
         }
-        Ok(Self { installation, epoch, sources, bytes })
+        Ok(Self {
+            installation,
+            epoch,
+            sources,
+            bytes,
+        })
     }
 
     pub const fn installation(&self) -> RequestId {
@@ -128,12 +152,22 @@ impl CatalogSnapshot {
             return Err(CatalogWireError::History);
         }
         for prior in &self.sources {
-            let name = prior["source_id"].as_str().ok_or(CatalogWireError::Invalid)?;
-            let current = newer.sources.iter().find(|current| current["source_id"] == name)
+            let name = prior["source_id"]
+                .as_str()
+                .ok_or(CatalogWireError::Invalid)?;
+            let current = newer
+                .sources
+                .iter()
+                .find(|current| current["source_id"] == name)
                 .ok_or(CatalogWireError::History)?;
-            let before = prior["generation"].as_i64().ok_or(CatalogWireError::Invalid)?;
-            let after = current["generation"].as_i64().ok_or(CatalogWireError::Invalid)?;
-            if after < before || (after == before && current != prior)
+            let before = prior["generation"]
+                .as_i64()
+                .ok_or(CatalogWireError::Invalid)?;
+            let after = current["generation"]
+                .as_i64()
+                .ok_or(CatalogWireError::Invalid)?;
+            if after < before
+                || (after == before && current != prior)
                 || (after == before + 1 && prior["active"] == false && current["active"] == false)
             {
                 return Err(CatalogWireError::History);

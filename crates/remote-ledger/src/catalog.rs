@@ -513,69 +513,76 @@ pub fn provider_catalog(path: &Path, limit: NonZeroU64) -> Result<Vec<Value>, Ca
 }
 
 fn read_active(db: &Connection) -> Result<Vec<Value>, CatalogError> {
-        let mut query = db
-            .prepare(
-                "SELECT p.source_id,p.generation,p.manifest_sha256,r.manifest
+    let mut query = db
+        .prepare(
+            "SELECT p.source_id,p.generation,p.manifest_sha256,r.manifest
              FROM current_providers p JOIN provider_revisions r
              ON (p.id,p.generation)=(r.provider_id,r.generation)
              WHERE p.action='activated' ORDER BY p.source_id",
-            )
-            .map_err(storage)?;
-        let mut scope_query = db
-            .prepare(
-                "SELECT tool_name,required_scope FROM current_provider_tools
+        )
+        .map_err(storage)?;
+    let mut scope_query = db
+        .prepare(
+            "SELECT tool_name,required_scope FROM current_provider_tools
              WHERE (source_id,generation)=(?1,?2) ORDER BY tool_name",
-            )
-            .map_err(storage)?;
-        let mut rows = query.query([]).map_err(storage)?;
-        let mut result = Vec::new();
-        while let Some(row) = rows.next().map_err(storage)? {
-            let source: String = row.get(0).map_err(storage)?;
-            let generation: i64 = row.get(1).map_err(storage)?;
-            let expected: String = row.get(2).map_err(storage)?;
-            let bytes: Vec<u8> = row.get(3).map_err(storage)?;
-            let manifest = ProviderManifest::decode(&bytes).map_err(|_| CatalogError::Corrupt)?;
-            if digest(&bytes).to_string() != expected
-                || manifest.source_id() != source
-                || manifest
-                    .canonical_json()
-                    .map_err(|_| CatalogError::Corrupt)?
-                    != bytes
-            {
-                return Err(CatalogError::Corrupt);
-            }
-            let observed = scope_query
-                .query_map(params![source, generation], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(storage)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(storage)?;
-            if !observed
-                .iter()
-                .map(|(n, s)| (n.as_str(), s.as_str()))
-                .eq(manifest
-                    .tools()
-                    .iter()
-                    .map(|tool| (tool.name(), label(tool.required_scope()))))
-            {
-                return Err(CatalogError::Corrupt);
-            }
-            let mut public: Value =
-                serde_json::from_slice(&bytes).map_err(|_| CatalogError::Corrupt)?;
-            let tools = public["tools"].take();
-            result.push(json!({"source_id":source,"generation":generation,"tools":tools}));
+        )
+        .map_err(storage)?;
+    let mut rows = query.query([]).map_err(storage)?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(storage)? {
+        let source: String = row.get(0).map_err(storage)?;
+        let generation: i64 = row.get(1).map_err(storage)?;
+        let expected: String = row.get(2).map_err(storage)?;
+        let bytes: Vec<u8> = row.get(3).map_err(storage)?;
+        let manifest = ProviderManifest::decode(&bytes).map_err(|_| CatalogError::Corrupt)?;
+        if digest(&bytes).to_string() != expected
+            || manifest.source_id() != source
+            || manifest
+                .canonical_json()
+                .map_err(|_| CatalogError::Corrupt)?
+                != bytes
+        {
+            return Err(CatalogError::Corrupt);
         }
-        Ok(result)
+        let observed = scope_query
+            .query_map(params![source, generation], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        if !observed
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .eq(manifest
+                .tools()
+                .iter()
+                .map(|tool| (tool.name(), label(tool.required_scope()))))
+        {
+            return Err(CatalogError::Corrupt);
+        }
+        let mut public: Value =
+            serde_json::from_slice(&bytes).map_err(|_| CatalogError::Corrupt)?;
+        let tools = public["tools"].take();
+        result.push(json!({"source_id":source,"generation":generation,"tools":tools}));
+    }
+    Ok(result)
 }
 
 /// Read public declarations, tombstones and the ledger identity in one SQLite
 /// snapshot. No executable, argv, private digest or evidence leaves this API.
-pub fn provider_publication(path: &Path, limit: NonZeroU64) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
+pub fn provider_publication(
+    path: &Path,
+    limit: NonZeroU64,
+) -> Result<remote_protocol::CatalogSnapshot, CatalogError> {
     snapshot(path, limit, |db| {
-        let installation: String = db.query_row("SELECT id FROM ledger_identity", [], |row| row.get(0)).map_err(storage)?;
+        let installation: String = db
+            .query_row("SELECT id FROM ledger_identity", [], |row| row.get(0))
+            .map_err(storage)?;
         let mut active = read_active(db)?.into_iter().peekable();
-        let mut query = db.prepare("SELECT source_id,generation,action FROM current_providers ORDER BY source_id").map_err(storage)?;
+        let mut query = db
+            .prepare("SELECT source_id,generation,action FROM current_providers ORDER BY source_id")
+            .map_err(storage)?;
         let mut rows = query.query([]).map_err(storage)?;
         let mut sources = Vec::new();
         let mut epoch = 0;
@@ -596,7 +603,10 @@ pub fn provider_publication(path: &Path, limit: NonZeroU64) -> Result<remote_pro
             epoch += generation;
             sources.push(item);
         }
-        let raw = serde_json::to_vec(&json!({"version":1,"installation":installation,"epoch":epoch,"sources":sources})).map_err(storage)?;
+        let raw = serde_json::to_vec(
+            &json!({"version":1,"installation":installation,"epoch":epoch,"sources":sources}),
+        )
+        .map_err(storage)?;
         remote_protocol::CatalogSnapshot::decode(&raw).map_err(|error| match error {
             remote_protocol::CatalogWireError::Size => CatalogError::Ledger(LedgerError::Capacity),
             _ => CatalogError::Corrupt,
