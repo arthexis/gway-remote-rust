@@ -43,24 +43,39 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options, &'static
             _ => return Err("provider_usage"),
         }
     }
-    Ok(Options { manifest: manifest.ok_or("provider_usage")?, json })
+    Ok(Options {
+        manifest: manifest.ok_or("provider_usage")?,
+        json,
+    })
 }
 
 fn bounded_read(source: impl Read) -> Result<Vec<u8>, &'static str> {
     let mut raw = Vec::new();
-    source.take(MAX_MANIFEST_BYTES as u64 + 1).read_to_end(&mut raw)
+    source
+        .take(MAX_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
         .map_err(|_| "provider_manifest_read")?;
-    if raw.len() > MAX_MANIFEST_BYTES { return Err("provider_manifest_size"); }
+    if raw.len() > MAX_MANIFEST_BYTES {
+        return Err("provider_manifest_size");
+    }
     Ok(raw)
 }
 
 fn read_manifest(name: &OsString) -> Result<Vec<u8>, &'static str> {
-    if name == "-" { return bounded_read(io::stdin().lock()); }
+    if name == "-" {
+        return bounded_read(io::stdin().lock());
+    }
     let path = Path::new(name);
     let declared = fs::symlink_metadata(path).map_err(|_| "provider_manifest_read")?;
-    if !declared.is_file() { return Err("provider_manifest_read"); }
+    if !declared.is_file() {
+        return Err("provider_manifest_read");
+    }
     let input = open_manifest(path).map_err(|_| "provider_manifest_read")?;
-    if !input.metadata().map_err(|_| "provider_manifest_read")?.is_file() {
+    if !input
+        .metadata()
+        .map_err(|_| "provider_manifest_read")?
+        .is_file()
+    {
         return Err("provider_manifest_read");
     }
     bounded_read(input)
@@ -69,8 +84,11 @@ fn read_manifest(name: &OsString) -> Result<Vec<u8>, &'static str> {
 #[cfg(target_os = "linux")]
 fn open_manifest(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, open};
-    Ok(File::from(open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty())?))
+    Ok(File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -100,7 +118,11 @@ fn validate(options: &Options) -> Result<Value, &'static str> {
     let raw = read_manifest(&options.manifest)?;
     let manifest = ProviderManifest::decode(&raw).map_err(|error| error.code())?;
     let digest = evidence(&manifest)?;
-    let read = manifest.tools().iter().filter(|tool| tool.required_scope() == ProviderScope::Read).count();
+    let read = manifest
+        .tools()
+        .iter()
+        .filter(|tool| tool.required_scope() == ProviderScope::Read)
+        .count();
     Ok(json!({
         "status": "validated",
         "source_id": manifest.source_id(),
@@ -117,14 +139,20 @@ fn output(value: &Value, machine: bool, mut sink: impl Write) -> io::Result<()> 
     if machine {
         writeln!(sink, "{value}")
     } else {
-        writeln!(sink, "Validated provider {} ({} tools).",
-                 value["source_id"].as_str().unwrap_or_default(), value["tools"])
+        writeln!(
+            sink,
+            "Validated provider {} ({} tools).",
+            value["source_id"].as_str().unwrap_or_default(),
+            value["tools"]
+        )
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.is_empty() || args == ["--help"] || args == ["provider", "--help"]
+    if args.is_empty()
+        || args == ["--help"]
+        || args == ["provider", "--help"]
         || args == ["provider", "validate", "--help"]
     {
         println!("{HELP}");

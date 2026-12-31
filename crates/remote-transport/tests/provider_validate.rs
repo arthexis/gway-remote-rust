@@ -7,9 +7,20 @@ use std::{
 const CLI: &str = env!("CARGO_BIN_EXE_gway-remote");
 
 fn invoke(payload: &str, flags: &[&str]) -> Output {
-    let mut child = Command::new(CLI).args(["provider","validate"]).args(flags)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
+    let mut child = Command::new(CLI)
+        .args(["provider", "validate"])
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -19,7 +30,8 @@ fn declaration(path: &str, checksum: &str) -> String {
         "transport":{"type":"stdio","executable":path,"argv":[path],"executable_sha256":checksum},
         "tools":[{"name":"status","description":"Example status","inputSchema":{"type":"object"},
                   "annotations":{"readOnlyHint":true}}]
-    }).to_string()
+    })
+    .to_string()
 }
 
 #[cfg(target_os = "linux")]
@@ -28,8 +40,13 @@ fn provider_validate_checks_installed_bytes_without_running_provider() {
     use sha2::{Digest, Sha256};
     let artifact = "/usr/bin/false";
     let bytes = std::fs::read(artifact).unwrap();
-    let output = invoke(&declaration(artifact, &remote_protocol::Sha256Digest::from_bytes(Sha256::digest(bytes).into()).to_string()),
-                        &["--manifest","-","-j","-M"]);
+    let output = invoke(
+        &declaration(
+            artifact,
+            &remote_protocol::Sha256Digest::from_bytes(Sha256::digest(bytes).into()).to_string(),
+        ),
+        &["--manifest", "-", "-j", "-M"],
+    );
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stderr.is_empty());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -56,8 +73,16 @@ fn provider_validate_refusals_are_bounded_and_keep_stdout_clean() {
         assert_eq!(diagnostic["code"], "provider_artifact_platform");
     }
     let trace = Command::new(CLI)
-        .args(["provider","validate","-","--json","--traceparent","private-bad-trace"])
-        .output().unwrap();
+        .args([
+            "provider",
+            "validate",
+            "-",
+            "--json",
+            "--traceparent",
+            "private-bad-trace",
+        ])
+        .output()
+        .unwrap();
     assert!(!trace.status.success());
     assert!(trace.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&trace.stderr).contains("private-bad-trace"));
