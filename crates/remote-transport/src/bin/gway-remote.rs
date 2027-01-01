@@ -1,4 +1,5 @@
 //! Local provider validation and explicit offline catalog administration.
+use clap::{CommandFactory, Parser};
 use remote_protocol::{MAX_MANIFEST_BYTES, ProviderManifest, ProviderScope, ProviderTraceContext};
 use serde_json::{Value, json};
 use std::{
@@ -16,7 +17,8 @@ mod provider_artifact;
 #[path = "gway-remote/provider_registry.rs"]
 mod provider_registry;
 
-const HELP: &str = "gway-remote provider validate <manifest|-> [-j|--json] [-M|--no-mutate]\ngway-remote provider validate --manifest <manifest|-> [--traceparent <context>]\ngway-remote provider init|register|unregister|list|status --ledger <absolute-path>\ngway-remote provider upgrade --ledger <absolute-path> --backup <absolute-path> --source-schema <10|11|13> --ledger-id <id> --backup-sha256 <digest>";
+#[path = "gway-remote/cli.rs"]
+mod cli;
 
 struct Options {
     manifest: OsString,
@@ -162,6 +164,18 @@ fn run(args: Vec<OsString>, machine: bool) -> Result<(), &'static str> {
         let report = provider_registry::run(args.into_iter())?;
         if machine {
             writeln!(io::stdout().lock(), "{report}").map_err(|_| "provider_output")
+        } else if let Some(providers) = report["providers"].as_array() {
+            let mut table = comfy_table::Table::new();
+            table.load_preset(comfy_table::presets::ASCII_MARKDOWN);
+            table.set_header(["Provider", "Generation", "Tools"]);
+            for item in providers {
+                table.add_row([
+                    item["source_id"].as_str().unwrap_or_default().to_owned(),
+                    item["generation"].to_string(),
+                    item["tools"].as_array().map_or(0, Vec::len).to_string(),
+                ]);
+            }
+            writeln!(io::stdout().lock(), "{table}").map_err(|_| "provider_output")
         } else {
             writeln!(io::stdout().lock(), "Provider catalog {}", report["status"])
                 .map_err(|_| "provider_output")
@@ -175,26 +189,58 @@ fn run(args: Vec<OsString>, machine: bool) -> Result<(), &'static str> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.is_empty()
-        || args == ["--help"]
-        || args == ["provider", "--help"]
-        || args == ["provider", "validate", "--help"]
-    {
-        println!("{HELP}");
+    let args: Vec<_> = std::env::args_os().collect();
+    let machine = args.iter().any(|arg| arg == "--json" || arg == "-j");
+    if args.len() == 1 {
+        let _ = cli::Cli::command().print_help();
+        println!();
         return ExitCode::SUCCESS;
     }
-    let machine = args.iter().any(|arg| arg == "--json" || arg == "-j");
-    let result = run(args, machine);
+    let parsed = match cli::Cli::try_parse_from(&args) {
+        Ok(parsed) => parsed,
+        Err(error) if !error.use_stderr() => {
+            let _ = error.print();
+            return ExitCode::SUCCESS;
+        }
+        // Keep diagnostics bounded; clap's detailed parse errors can echo
+        // untrusted inputs including paths and trace values.
+        Err(_) => return refuse(machine, "provider_usage"),
+    };
+    let start = std::time::Instant::now();
+    let (name, result) = match parsed.command {
+        cli::Command::Provider { operation } => {
+            let args = operation.legacy_args(parsed.json, parsed.no_mutate);
+            let name = format!("provider {}", args[1].to_string_lossy());
+            let result = run(args, parsed.json);
+            (name, result)
+        }
+        cli::Command::Completions { shell } => {
+            if parsed.json {
+                return refuse(true, "completion_requires_text");
+            }
+            clap_complete::generate(
+                shell,
+                &mut cli::Cli::command(),
+                "gway-remote",
+                &mut io::stdout().lock(),
+            );
+            ("completions".to_owned(), Ok(()))
+        }
+    };
+    if parsed.timed {
+        eprintln!("{}: {} ms", name, start.elapsed().as_millis());
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(code) => {
-            if machine {
-                eprintln!("{}", json!({"status":"refused","code":code}));
-            } else {
-                eprintln!("Provider validation refused ({code}).");
-            }
-            ExitCode::FAILURE
-        }
+        Err(code) => refuse(parsed.json, code),
     }
+}
+
+fn refuse(machine: bool, code: &str) -> ExitCode {
+    if machine {
+        eprintln!("{}", json!({"status":"refused","code":code}));
+    } else {
+        eprintln!("Operation refused ({code}). See --help for supported arguments.");
+    }
+    ExitCode::FAILURE
 }

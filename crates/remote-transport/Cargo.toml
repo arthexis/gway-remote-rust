@@ -10,6 +10,9 @@ publish = false
 workspace = true
 
 [dependencies]
+clap = { version = "4.5", features = ["derive"] }
+clap_complete = { version = "4.5", default-features = false }
+comfy-table = { version = "7.1", default-features = false }
 remote-auth = { path = "../remote-auth" }
 remote-ledger = { path = "../remote-ledger" }
 remote-protocol = { path = "../remote-protocol" }
