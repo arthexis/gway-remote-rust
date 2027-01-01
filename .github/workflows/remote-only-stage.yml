@@ -170,7 +170,8 @@ jobs:
           WORKDIR /lab
           RUN test ! -e .git && ! command -v ansibler && ! command -v ansible-playbook
           DOCKER
-          docker run --rm --network none --cap-drop ALL remote-only-stage-fixture /lab/deploy.sh lab
+          docker run --rm --network none --cap-drop ALL remote-only-stage-fixture /lab/deploy.sh lab | tee "$RUNNER_TEMP/fallback.log"
+          grep -F 'GWAY_STAGE_RECEIPT ' "$RUNNER_TEMP/fallback.log" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read().split("GWAY_STAGE_RECEIPT ",1)[1]); assert r["controller"]["source"]=="bundled" and r["installer_uid"]==10001 and r["stage_verified"] and r["repeat_noop"]'
       - name: Reuse compatible local controller without reinstalling it
         shell: bash
         run: |
@@ -179,6 +180,7 @@ jobs:
             "$RUNNER_TEMP/remote-stage-export/deploy.sh" lab 2>&1 | tee "$RUNNER_TEMP/reuse.log"
           grep -F 'Ansible controller: compatible installed environment' "$RUNNER_TEMP/reuse.log"
           ! grep -F 'using bundled wheels temporarily' "$RUNNER_TEMP/reuse.log"
+          grep -F 'GWAY_STAGE_RECEIPT ' "$RUNNER_TEMP/reuse.log" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read().split("GWAY_STAGE_RECEIPT ",1)[1]); assert r["controller"]["source"]=="installed" and r["installer_uid"]>0 and r["stage_verified"] and r["repeat_noop"]'
 
       - name: Package exact lab input for the guest lifecycle
         shell: bash

@@ -68,7 +68,8 @@ receipt, verified recovery and unchanged existing connectivity.
 
 The shared controller bootstrap is vendored byte-for-byte from the reviewed
 Ansibler source commit specified by `.ansibler-revision` (maintained controller lock and native profiles). It prefers a compatible installed Ansible
-core and its locked active dependency closure, without modifying the system.
+core with supported Python and working native CLI imports, without requiring
+identical OS-managed dependency versions or modifying the system.
 If absent or incompatible, it creates the same temporary offline controller
 and emits one local journal warning recommending a compatible installed
 Ansible, with reason and exact required profile; no warning on reuse. CI exercises both choices.
@@ -126,3 +127,29 @@ check gates all shards and publishes the original verified artifact only
 after all succeed. No tests are removed or converted to advisory checks.
 
 The full offline controller bundle and both historical/owned provider consumer fixtures are revalidated against the same maintained, pinned controller. Existing production and pilot activation remain separate.
+
+
+## B1d: shared autonomous launcher and measured controller evidence
+
+The single source pin now references the Ansibler revision validated by the
+Arthexis production migration. The controller helpers are exact vendored
+bytes, including native installed-controller compatibility and source/core
+selection. The existing two staged runs each retain the selected controller,
+package revision/digest, effective local UID and no-op verification in their
+existing CI output. Both the installed and offline-fallback routes are checked
+by the existing workflow, without adding another CI job.
+
+The disconnected service fixture also invokes the committed `deploy.sh
+lab-broker` directly, instead of a second controller bootstrap script. This
+mode requires the same synthetic guest marker, canonical fixture path, root
+only inside that guest, and no network interface other than loopback. The
+actual Ansible service and rollback plays remain unchanged. The two-boot
+fixture records the exact selected controller and effective local installer
+UID in its existing durable synthetic receipt. No SSH listener, real node
+identity or field deployment is added.
+
+The temporary quality-deploy route on 004 is unchanged. Its host-specific
+legacy installer is not a production Ansible contract. B2 issuance and an
+actual remote-only admission remain disabled, pending the separately
+reviewed local installation/rollback qualification and explicit pilot
+approval. No live node or Watchtower changes are implied by this increment.
