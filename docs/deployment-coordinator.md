@@ -157,3 +157,18 @@ path, command, environment or force flag is accepted. `DeployReceiptRef`
 correlates the same request ID and optional terminal receipt digest; it does
 not duplicate Ansibler's lifecycle model. D1 is I/O-free, not a deploy command
 implementation and not proof of a live installation.
+
+## Owner clarification (2027-01-01)
+
+Remote Rust itself is a consumer of the autonomous native Ansible bundle. Its
+committed `deploy.sh` is prepared with the exact package and controller wheels;
+it does not require an installed Ansibler CLI or Python Remote. Other product
+repositories are supported only when they ship an existing `deploy.sh`; no
+other installer model or fallback is implemented for now. Local source execution
+requires no GitHub, Git metadata, checkout preflight or Watchtower. Remote's
+separate acquisition operation may resolve an explicit commit, branch, tag or
+default branch HEAD under its existing authorized GitHub access. The product
+launcher must own lifecycle and result; do not invent a second orchestrator.
+Remote Rust owns the versioned MCP provider registration module and typed effect
+descriptor. Ansibler validates and bundles that independently reviewed contract;
+it does not own the Remote registration API or loosen its authority checks.

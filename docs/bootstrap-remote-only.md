@@ -52,3 +52,16 @@ Still required: an independently reviewed standalone installation lifecycle
 with a disposable guest proof, verified custody, recovery and existing
 connectivity preservation. Do not use the pilot package as a live Rust
 remote-only installer or enable issuance based on this evidence.
+
+## B1b: native self-deployment stage
+
+Remote Rust owns its committed `deploy.sh`; CI prepares reviewed controller
+wheels and the exact package. This increment accepts only `lab` on the
+launcher and runs the actual native Ansible play in a disposable private
+root, with no installed Ansibler CLI, Python Remote, network or Git metadata
+at runtime. The owner-independent archive evidence is checked before staging,
+and each staged file's digest and mode, repeated-stage result and an untouched
+prior receiver fixture are independently compared. No listener, provider, host
+service, or real ledger is opened. The stage is not activation accreditation.
+The next increment requires actual isolated service/ledger lifecycle, durable
+receipt, verified recovery and unchanged existing connectivity.
