@@ -91,17 +91,25 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
+      - name: Read the single Ansibler source pin
+        id: ansibler_pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(cat .ansibler-revision)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/ansibler
-          ref: a007e9e77606c93a2cde8971df4b53dc13efe0e4
+          ref: ${{ steps.ansibler_pin.outputs.revision }}
           persist-credentials: false
           path: stage-checker
       - name: Check the staging play against the pinned analyzer
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stage-checker rev-parse HEAD)" = a007e9e77606c93a2cde8971df4b53dc13efe0e4
+          test "$(git -C stage-checker rev-parse HEAD)" = "$(cat .ansibler-revision)"
           cmp bootstrap/controller.sh stage-checker/bootstrap/controller.sh
           cmp bootstrap/controller_probe.py stage-checker/bootstrap/controller_probe.py
           python3.12 -m venv "$RUNNER_TEMP/checker"

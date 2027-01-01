@@ -51,7 +51,7 @@ unchanged. A generic reviewed typed-argument and explicit migration
 adapter is a separate dependency. The approved real artifact, rollback
 evidence and authorization in #66 remain pending.
 
-The PR-only static job pins Ansibler at `a007e9e77606c93a2cde8971df4b53dc13efe0e4` and runs the analyzer
+The PR-only static job pins Ansibler at the revision in `.ansibler-revision` and runs the analyzer
 without networking. This fixture uses a separate installation from the
 existing A5 runtime rehearsal. Its tests reject wrong destination, wrong
 order, changed digest, stale versions, injected arguments and dynamic

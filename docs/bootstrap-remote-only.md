@@ -67,7 +67,7 @@ The next increment requires actual isolated service/ledger lifecycle, durable
 receipt, verified recovery and unchanged existing connectivity.
 
 The shared controller bootstrap is vendored byte-for-byte from the reviewed
-Ansibler source commit a007e9e (issues #37 and #39: maintained Core 2.21.7 / Lint 26.11.1). It prefers a compatible installed Ansible
+Ansibler source commit specified by `.ansibler-revision` (maintained controller lock and native profiles). It prefers a compatible installed Ansible
 core and its locked active dependency closure, without modifying the system.
 If absent or incompatible, it creates the same temporary offline controller
 and emits one local journal warning recommending a compatible installed
