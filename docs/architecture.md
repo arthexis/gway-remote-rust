@@ -57,6 +57,12 @@ capability and ownership. The core does not carry imports, hardcoded
 application choices, installation recipes or signing/publication workflows for
 Android, Box, OCPP, Odoo, Repo, Arthexis, or other providers.
 
+## Deployment coordinator
+
+See [the generic deployment coordinator ADR](deployment-coordinator.md) for
+repository-owned Ansibler contracts and the staged replacement of dedicated
+installers. No fleet change is implied.
+
 ## Versions
 
 Preserve public MCP/HTTP and existing internal wire protocol first. Legacy
