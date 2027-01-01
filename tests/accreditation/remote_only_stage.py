@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -50,7 +51,11 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--playbook", type=Path, required=True)
     parser.add_argument("--controller-python", type=Path, required=True)
+    parser.add_argument("--controller-source", choices=("installed", "bundled"), required=True)
+    parser.add_argument("--controller-core", required=True)
     args = parser.parse_args()
+    if not re.fullmatch(r"[0-9]+[.][0-9]+([.][0-9]+)?", args.controller_core):
+        raise EvidenceError("Invalid controller evidence")
     if os.geteuid() == 0:
         raise EvidenceError("Disposable stage must not run as root")
     package = args.bundle / "remote-only.tar.gz"
@@ -76,6 +81,7 @@ def main() -> None:
     if expected_fingerprint(package, manifest) != expected:
         raise EvidenceError("Source package changed during staging")
     print("remote-only B1b: independent package read-back, repeated stage unchanged, prior fixture unchanged")
+    print("GWAY_STAGE_RECEIPT " + json.dumps({"controller": {"source": args.controller_source, "core": args.controller_core}, "revision": manifest["revision"], "package_sha256": manifest["package_sha256"], "installer_uid": os.geteuid(), "stage_verified": True, "repeat_noop": True}, sort_keys=True))
 
 
 if __name__ == "__main__":

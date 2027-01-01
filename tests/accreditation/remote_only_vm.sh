@@ -37,7 +37,7 @@ OnFailure=poweroff.target
 [Service]
 Type=oneshot
 TimeoutStartSec=360
-ExecStart=/bin/sh /var/lib/gway-native-fixture/export/tests/accreditation/remote_only_vm_controller.sh
+ExecStart=/var/lib/gway-native-fixture/export/deploy.sh lab-broker
 StandardOutput=journal+console
 StandardError=journal+console
 [Install]

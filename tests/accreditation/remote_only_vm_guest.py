@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import subprocess
@@ -108,8 +109,12 @@ def verify_broker():
     assert not Path("/usr/lib/systemd/system/gway-remote-rust-pilot-ssh.service").exists()
 
 
-def main(controller):
+def main(controller, controller_source, controller_core):
     assert os.geteuid() == 0
+    assert controller_source in ("installed", "bundled")
+    assert re.fullmatch(r"[0-9]+[.][0-9]+([.][0-9]+)?", controller_core)
+    assert set(Path("/sys/class/net").iterdir()) == {Path("/sys/class/net/lo")}
+    controller_evidence = {"source": controller_source, "core": controller_core}
     assert "gway.fixture=remote-only-broker" in Path("/proc/cmdline").read_text().split()
     assert Path("/etc/gway-remote-rust-ci-only").read_text().strip() == "remote-only-broker"
     # Wait briefly for the independently started prerequisite fixture.
@@ -151,13 +156,15 @@ def main(controller):
         ready()
         run("systemctl", "stop", UNIT)
         assert ledger_identity() == identity and baseline == prior()
-        save_receipt({"boot": boot, "ledger": identity, "package": manifest, "prior": baseline[1]})
+        save_receipt({"boot": boot, "ledger": identity, "package": manifest, "prior": baseline[1],
+                      "controller": controller_evidence, "installer_uid": os.geteuid()})
         print("GWAY_NATIVE_BROKER_BOOT_1: verified package, repeat, SIGKILL recovery, prior fixture", flush=True)
         run("systemctl", "reboot", "--no-block")
     else:
         receipt = json.loads(RECEIPT.read_text())
         assert receipt["boot"] != boot and receipt["package"] == manifest
         assert receipt["prior"] == baseline[1]
+        assert receipt["controller"] == controller_evidence and receipt["installer_uid"] == os.geteuid()
         native(controller, "service-install.yml")
         ready()
         verify_broker()
@@ -174,4 +181,4 @@ def main(controller):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

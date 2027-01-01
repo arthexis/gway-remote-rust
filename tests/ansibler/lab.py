@@ -3,11 +3,13 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -93,6 +95,31 @@ def run_task(task, variables, check=False, changed=1):
     assert f"changed={changed}" in out
 
 
+def install_local_collection(source, namespace, name):
+    """Trust the pinned source's Galaxy version, never a stale archive name."""
+    import yaml
+
+    metadata = yaml.safe_load((source / "galaxy.yml").read_text())
+    assert metadata["namespace"] == namespace and metadata["name"] == name
+    version = metadata["version"]
+    assert isinstance(version, str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)
+    with tempfile.TemporaryDirectory(dir=HOME) as temporary:
+        directory = Path(temporary)
+        subprocess.run(
+            ["ansible-galaxy", "collection", "build", str(source),
+             "--output-path", str(directory)],
+            check=True,
+        )
+        artifact = directory / f"{namespace}-{name}-{version}.tar.gz"
+        assert list(directory.iterdir()) == [artifact]
+        assert artifact.is_file() and not artifact.is_symlink()
+        subprocess.run(
+            ["ansible-galaxy", "collection", "install", str(artifact),
+             "--offline", "-p", HOME], check=True,
+        )
+        print(f"Verified local collection {namespace}.{name} {version}", flush=True)
+
+
 def prepare(connected, owned=False):
     Path("seed-project").mkdir()
     subprocess.run(
@@ -133,31 +160,10 @@ def prepare(connected, owned=False):
     }
     assert report.returncode == 1 and errors == expected, (report.returncode, errors)
     print("A5 static deployment refused", sorted(errors), flush=True)
-    subprocess.run(
-        ["ansible-galaxy", "collection", "build", "/lab/engine/extensions/gway"],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "ansible-galaxy",
-            "collection",
-            "install",
-            "./ansibler-gway-0.3.0.tar.gz",
-            "--offline",
-            "-p",
-            HOME,
-        ],
-        check=True,
-    )
+    install_local_collection(LAB / "engine/extensions/gway", "ansibler", "gway")
     if owned:
         source = LAB / "remote-owned-provider"
-        subprocess.run(
-            ["ansible-galaxy", "collection", "build", str(source)], check=True
-        )
-        subprocess.run(
-            ["ansible-galaxy", "collection", "install",
-             "./gway-remote-0.1.0.tar.gz", "--offline", "-p", HOME], check=True
-        )
+        install_local_collection(source, "gway", "remote")
         installed = HOME / "ansible_collections/gway/remote/plugins/modules/provider_register.py"
         assert sha(installed) == sha(source / "plugins/modules/provider_register.py")
     fresh = HOME / "fresh"
