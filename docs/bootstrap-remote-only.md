@@ -104,3 +104,23 @@ and on the next boot. This proves only the broker package boundary and
 synthetic continuity, not actual field connectivity or production
 qualification. B1c1's separate provider-owned SQLite proof remains distinct;
 final integration with a real typed binding and rollout contract is pending.
+
+## Parallel CI accreditation
+
+The PR-native stage and offline ledger checks now share a single verified
+Ubuntu Noble amd64 root template. Its preparation runs independently of
+both Rust package jobs; the exact tested revision, package inventory,
+kernel and compressed archive are recorded with SHA-256. Each accreditation
+materializes its own new root and disk from the identical unbooted template,
+verifies the inventory and empty machine identity, and injects only its
+own fixtures. The original three ledger boots and two broker boots,
+isolated network and rollback assertions are unchanged. The old standalone
+ledger workflow remains available by manual dispatch, without duplicating
+each pull request. Both previous PR job names remain fail-closed.
+
+On ARM64 the ordinary tests and workspace release build run independently
+of the two clean, uncached package builds, now on separate hosted ARM64
+runners. Their exact archives and digests must match before the existing
+broker and quality installer tests run. The original `test (linux-arm64)`
+check gates all shards and publishes the original verified artifact only
+after all succeed. No tests are removed or converted to advisory checks.

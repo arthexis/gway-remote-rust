@@ -56,8 +56,6 @@ jobs:
         include:
           - target: linux-x86_64
             runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
           - target: windows-x86_64
             runner: windows-2022
     runs-on: ${{ matrix.runner }}
@@ -127,14 +125,75 @@ jobs:
             bash tests/pilot-broker-vm.sh "$PWD/target/release/gway-remote-rust-pilot" \
               packaging/linux/gway-remote-rust-pilot.service packaging/linux/sshd_config.example \
               "$client_test" "$RUNNER_TEMP/pinned-openssh/ssh"
-      - name: Build and compare two ARM64 pilot packages
-        if: matrix.target == 'linux-arm64'
+  arm64-core:
+    name: ARM64 general tests and release build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: rustup show
+      - run: cargo test --workspace --locked
+      - name: Test the opt-in demand audit
+        run: cargo test --locked -p remote-ledger --features demand-audit demand_audit
+      - run: cargo build --workspace --locked --release
+
+  arm64-package-build:
+    name: ARM64 clean package (${{ matrix.build }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [a, b]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: rustup show
+      - name: Build one independently clean package
+        shell: bash
+        env:
+          BUILD_LABEL: ${{ matrix.build }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test ! -e "$RUNNER_TEMP/pilot-target-$BUILD_LABEL"
+          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-$BUILD_LABEL" "$RUNNER_TEMP/pilot-target-$BUILD_LABEL"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gway-arm64-repro-${{ matrix.build }}
+          path: ${{ runner.temp }}/pilot-${{ matrix.build }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  arm64-package:
+    name: ARM64 reproducibility and installer accreditation
+    needs: arm64-package-build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: gway-arm64-repro-a
+          path: ${{ runner.temp }}/pilot-a
+      - uses: actions/download-artifact@v4
+        with:
+          name: gway-arm64-repro-b
+          path: ${{ runner.temp }}/pilot-b
+      - name: Compare two independently built ARM64 pilot packages
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
-          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-a" "$RUNNER_TEMP/pilot-target-a"
-          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-b" "$RUNNER_TEMP/pilot-target-b"
+          archive=gway-remote-rust-pilot-linux-aarch64.tar.gz
+          (cd "$RUNNER_TEMP/pilot-a" && sha256sum -c "$archive.sha256")
+          (cd "$RUNNER_TEMP/pilot-b" && sha256sum -c "$archive.sha256")
           cmp "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" "$RUNNER_TEMP/pilot-b/gway-remote-rust-pilot-linux-aarch64.tar.gz"
           package="$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz"
           digest=$(sha256sum "$RUNNER_TEMP/pilot-b/gway-remote-rust-pilot-linux-aarch64.tar.gz" | cut -d " " -f1)
@@ -149,7 +208,6 @@ jobs:
               "$installed/lib/systemd/system/gway-remote-rust-pilot.service" \
               "$installed/share/gway-remote-rust-pilot/sshd_config.example"
       - name: Verify the official quality installer and rollback on ARM64
-        if: matrix.target == 'linux-arm64'
         shell: bash
         run: |
           sudo apt-get update
@@ -158,10 +216,43 @@ jobs:
           test -n "$bpftool" && "$bpftool" version
           sudo env CI=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" PILOT_FIXTURE_BPFTOOL="$bpftool" \
             bash tests/pilot-quality-vm.sh "$RUNNER_TEMP/pilot-a/gway-remote-rust-pilot-linux-aarch64.tar.gz" "$(git rev-parse HEAD)"
-      - name: Upload verified ARM64 pilot package
-        if: matrix.target == 'linux-arm64'
+      - name: Upload candidate after both native installer checks
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: gway-remote-rust-pilot-linux-aarch64
+          name: gway-arm64-qualified-candidate
           path: ${{ runner.temp }}/pilot-a/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # Preserve the pre-existing required check and all of its old conditions.
+  arm64-gate:
+    name: test (linux-arm64)
+    needs: [arm64-core, arm64-package-build, arm64-package]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all ARM64 checks
+        env:
+          CORE: ${{ needs.arm64-core.result }}
+          BUILD: ${{ needs.arm64-package-build.result }}
+          PACKAGE: ${{ needs.arm64-package.result }}
+        run: |
+          set -euo pipefail
+          test "$CORE" = success
+          test "$BUILD" = success
+          test "$PACKAGE" = success
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: gway-arm64-qualified-candidate
+          path: ${{ runner.temp }}/qualified
+      - name: Verify the exact package before final artifact upload
+        working-directory: ${{ runner.temp }}/qualified
+        run: sha256sum -c gway-remote-rust-pilot-linux-aarch64.tar.gz.sha256
+      - name: Upload verified ARM64 pilot package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gway-remote-rust-pilot-linux-aarch64
+          path: ${{ runner.temp }}/qualified/
           if-no-files-found: error

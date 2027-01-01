@@ -1,24 +1,23 @@
 name: Offline ledger accreditation
 on:
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   package-and-reboot:
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
       - name: Build two clean packages for the offline owner CLI
         run: bash tests/accreditation/package.sh "$RUNNER_TEMP/accreditation"
       - name: Install the disposable VM tooling
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring
+          sudo apt-get install -y --no-install-recommends debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring zstd
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/prepare_guest.sh "$RUNNER_TEMP/guest-template" "$(git rev-parse HEAD)"
       - name: Verify attempt fence, SQLite restoration and real guest reboot
-        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/reboot-vm.sh "$RUNNER_TEMP/accreditation"
+        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/reboot-vm.sh "$RUNNER_TEMP/accreditation" "$RUNNER_TEMP/guest-template" "$(git rev-parse HEAD)"
