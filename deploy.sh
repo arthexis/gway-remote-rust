@@ -16,15 +16,13 @@ mkdir -m 0700 "$work/home"
 export HOME="$work/home"
 # Controller wheels and the package are prepared in CI. No Git, network,
 # Watchtower, installed Ansibler CLI, or Python Remote package is required.
-python3.12 -I -m venv "$work/controller"
-controller="$work/controller/bin/python"
-PIP_CONFIG_FILE=/dev/null "$controller" -I -m pip install --disable-pip-version-check \
-    --isolated --no-index --require-hashes --only-binary=:all: \
-    --find-links "$root/bundle/controller" -r "$root/bundle/controller/requirements-runtime.txt"
 cd "$work"
 printf '[defaults]\n' > ansible.cfg
 export ANSIBLE_CONFIG="$work/ansible.cfg" ANSIBLE_LOCAL_TEMP="$work/local-tmp" ANSIBLE_REMOTE_TEMP="$work/remote-tmp"
-"$controller" "$root/tests/accreditation/remote_only_stage.py" \
+export ANSIBLE_COLLECTIONS_PATH="$work/collections" ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=false
+. "$root/bootstrap/controller.sh"
+prepare_ansible_controller "$root" "$root/bundle/controller" "$work"
+"$controller" -E -s -B "$root/tests/accreditation/remote_only_stage.py" \
     --bundle "$root/bundle" --workspace "$work" \
     --playbook "$root/deployment-labs/remote-only/stage.yml" \
-    --ansible "$work/controller/bin/ansible-playbook"
+    --controller-python "$controller"

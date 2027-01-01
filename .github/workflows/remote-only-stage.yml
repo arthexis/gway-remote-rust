@@ -15,14 +15,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/ansibler
-          ref: 1e1a99463839781cfdf138de1a10544678b8c267
+          ref: a3aac7bcb23f0a7431cab6c8e46c6f78289b886b
           persist-credentials: false
           path: stage-checker
       - name: Check the staging play against the pinned analyzer
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stage-checker rev-parse HEAD)" = 1e1a99463839781cfdf138de1a10544678b8c267
+          test "$(git -C stage-checker rev-parse HEAD)" = a3aac7bcb23f0a7431cab6c8e46c6f78289b886b
+          cmp bootstrap/controller.sh stage-checker/bootstrap/controller.sh
+          cmp bootstrap/controller_probe.py stage-checker/bootstrap/controller_probe.py
           python3.12 -m venv "$RUNNER_TEMP/checker"
           python="$RUNNER_TEMP/checker/bin/python"
           "$python" -m pip install --require-hashes --only-binary=:all: -r stage-checker/requirements-runtime.txt
@@ -41,7 +43,7 @@ jobs:
           bundle="$RUNNER_TEMP/remote-stage-export"
           mkdir -p "$bundle/bundle/controller"
           cp deploy.sh "$bundle/"
-          cp -r deployment-labs tests "$bundle/"
+          cp -r bootstrap deployment-labs tests "$bundle/"
           cp "$a" "$bundle/bundle/remote-only.tar.gz"
           python3 -B tests/accreditation/remote_only_package.py "$a" \
             --revision "$(git rev-parse HEAD)" --digest "$(sha256sum "$b" | cut -d ' ' -f1)" --architecture x86_64 \
@@ -63,3 +65,11 @@ jobs:
           RUN test ! -e .git && ! command -v ansibler && ! command -v ansible-playbook
           DOCKER
           docker run --rm --network none --cap-drop ALL remote-only-stage-fixture /lab/deploy.sh lab
+      - name: Reuse compatible local controller without reinstalling it
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANSIBLER_CONTROLLER_PYTHON="$RUNNER_TEMP/checker/bin/python" \
+            "$RUNNER_TEMP/remote-stage-export/deploy.sh" lab 2>&1 | tee "$RUNNER_TEMP/reuse.log"
+          grep -F 'Ansible controller: compatible installed environment' "$RUNNER_TEMP/reuse.log"
+          ! grep -F 'using bundled wheels temporarily' "$RUNNER_TEMP/reuse.log"

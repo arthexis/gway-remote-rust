@@ -49,7 +49,7 @@ def main() -> None:
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--playbook", type=Path, required=True)
-    parser.add_argument("--ansible", type=Path, required=True)
+    parser.add_argument("--controller-python", type=Path, required=True)
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise EvidenceError("Disposable stage must not run as root")
@@ -62,7 +62,8 @@ def main() -> None:
     before = fingerprint(baseline)
     release = args.workspace / "release"
     variables = json.dumps({"lab_release_root": str(release), "lab_package_file": str(package)})
-    command = [str(args.ansible), "-i", "localhost,", str(args.playbook), "-e", variables]
+    command = [str(args.controller_python), "-I", "-B", "-m", "ansible.cli.playbook",
+               "-i", "localhost,", str(args.playbook), "-e", variables]
     for run in range(2):
         completed = subprocess.run(command, check=True, timeout=180, text=True, stdout=subprocess.PIPE)
         print(completed.stdout, end="")

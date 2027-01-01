@@ -65,3 +65,10 @@ prior receiver fixture are independently compared. No listener, provider, host
 service, or real ledger is opened. The stage is not activation accreditation.
 The next increment requires actual isolated service/ledger lifecycle, durable
 receipt, verified recovery and unchanged existing connectivity.
+
+The shared controller bootstrap is vendored byte-for-byte from the reviewed
+Ansibler source commit a3aac7b. It prefers a compatible installed Ansible
+core and its locked active dependency closure, without modifying the system.
+If absent or incompatible, it creates the same temporary offline controller
+and emits one local journal warning recommending a compatible installed
+Ansible; no warning on reuse. CI exercises both choices.
