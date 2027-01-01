@@ -85,8 +85,17 @@ without mutating the host; keep the already accepted release in service.
 ## Receipts and evidence
 
 The one authoritative Ansibler deployment receipt is durable on the node.
-Bind the stable request/attempt, revision, artifact digest, contract/version
-and local installation identity before mutation. The existing Remote transport
+Track the stable request/attempt, revision, artifact digest, contract/version
+and local installation identity before mutation: what was installed and where.
+Record the actual effective OS execution account (Unix username and numeric
+UID on Linux) observed by the local engine. Include it in the persistent local
+installation record and the immutable attempt receipt; never accept it as a
+caller-supplied identity. The product contract may declare a required service
+account or role, not the observed executing account.
+Do not persist an authority/authorization reference, MCP principal, OAuth token
+or Watchtower pointer in the deployment contract or receipt. Authentication and
+authorization belong to the transport at delivery; local OS permissions and
+installation integrity checks remain effective. The existing Remote transport
 receipt only correlates a remote request to that local deployment receipt.
 Record the actual release and independent active process/revision, health,
 provider catalog generation if applicable, backup/restore outcome and cleanup.
@@ -133,3 +142,18 @@ assertions that merely duplicate generic static checks. Keep product runtime,
 framework migration, recovery and security tests: passing static checks does
 not prove successful real execution. Keep tests against unsupported legacy
 contracts until their entrypoints are retired.
+
+### D1 native wire scope
+
+The `LocalDeployRequest` contains only schema version, request ID and a
+closed operation. `plan` / `apply` supply a canonical GitHub coordinate and
+`main` or an exact SHA; `main` is resolved once at the node. `status` uses the
+existing request ID and must not launch a process. `recover` / `rollback`
+are new explicit requests with a different ID, referencing a prior receipt.
+The optional remote envelope adds only a canonical target node and is stripped
+after authenticating delivery and verifying the independently observed endpoint.
+No `principal`, authority reference, execution user, token, custom installer
+path, command, environment or force flag is accepted. `DeployReceiptRef`
+correlates the same request ID and optional terminal receipt digest; it does
+not duplicate Ansibler's lifecycle model. D1 is I/O-free, not a deploy command
+implementation and not proof of a live installation.

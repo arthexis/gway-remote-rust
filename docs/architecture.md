@@ -57,6 +57,11 @@ capability and ownership. The core does not carry imports, hardcoded
 application choices, installation recipes or signing/publication workflows for
 Android, Box, OCPP, Odoo, Repo, Arthexis, or other providers.
 
+## Public CLI
+
+See [CLI v1 proposal](cli-v1.md) for the retained Python-compatible operations,
+consolidation plan, and shared formatting/mutation conventions.
+
 ## Local deployment
 
 See [the local deployment ADR](deployment-coordinator.md) for
