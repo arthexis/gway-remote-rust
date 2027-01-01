@@ -1,0 +1,67 @@
+name: Offline Ansibler consumer
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ansibler
+          ref: dab0aeb820d68a021abc88a3eeec0dc1edc39774
+          persist-credentials: false
+          path: engine
+      - name: Build the local CLI and existing synthetic schema fixture
+        run: |
+          test "$(git -C engine rev-parse HEAD)" = dab0aeb820d68a021abc88a3eeec0dc1edc39774
+          mkdir fixture
+          cargo build --locked --bin gway-remote
+          cargo test --locked -p remote-ledger --test provider_catalog --no-run --message-format=json |
+            python3 -c 'import json,sys,shutil; (binary,) = [x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable") and x["target"]["name"]=="provider_catalog"]; shutil.copy(binary,"fixture/seed")'
+          cp target/debug/gway-remote fixture/
+          cp -r tests/ansibler engine fixture/
+          sha256sum fixture/gway-remote | cut -d' ' -f1 > fixture/cli.sha256
+          cat fixture/cli.sha256
+      - name: Exercise installed controller and collection without networking
+        run: |
+          docker build -t local-consumer -f - fixture <<'DOCKER'
+          FROM python:3.12-trixie
+          COPY . /lab/
+          RUN useradd -u 10001 -d /lab/owner -M fixture
+          RUN pip install --only-binary=:all: --require-hashes -r /lab/engine/requirements-runtime.txt && pip install --no-deps /lab/engine
+          RUN python -c 'import hashlib,json,pathlib; root=pathlib.Path("/lab"); base=root/"engine/extensions/gway"; files={"release":base/"galaxy.yml","register":base/"plugins/modules/provider_register.py","migration":root/"ansibler/effects/owner_migration.py"}; (root/"controller-artifacts.json").write_text(json.dumps({k:hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()}))'
+          DOCKER
+          docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py
+      - name: Bind and exercise the typed A5 owner operations
+        run: docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py --typed-lab
+
+  static-effects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ansibler
+          ref: 5a7a43db53163640b0ae9c60fc3cb3ceff36432b
+          persist-credentials: false
+          path: effects-engine
+      - name: Compare offline effect contracts with the pinned analyzer
+        run: |
+          test "$(git -C effects-engine rev-parse HEAD)" = 5a7a43db53163640b0ae9c60fc3cb3ceff36432b
+          mkdir effect-fixture
+          cp -r effects-engine tests/ansibler/effects effect-fixture/
+          docker build -t static-effects -f - effect-fixture <<'DOCKER'
+          FROM python:3.12-trixie
+          COPY . /lab/
+          RUN pip install --only-binary=:all: --require-hashes -r /lab/effects-engine/requirements-runtime.txt && pip install --no-deps /lab/effects-engine
+          DOCKER
+          docker run --rm --network none static-effects python -B -m unittest discover -s /lab/effects -p test_effects.py -v

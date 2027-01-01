@@ -12,6 +12,7 @@ mod gateway;
 mod gateway_receipt;
 mod ids;
 mod legacy;
+mod provider;
 mod receipt;
 mod unified_budget;
 
@@ -36,6 +37,11 @@ pub use legacy::{
     ShellCommand,
 };
 
+pub use provider::{
+    CatalogSnapshot, CatalogWireError, InvocationError, MAX_CATALOG_BYTES, MAX_MANIFEST_BYTES,
+    ManifestError, ProviderInvocation, ProviderManifest, ProviderSchema, ProviderScope,
+    ProviderTool, ProviderTraceContext, SchemaType, StdioTransport, decode_invocation_result,
+};
 pub use unified_budget::{
     LegacyBudgetBinding, UNIFIED_BUDGET_POLICY_VERSION, UnifiedBudget, UnifiedBudgetRequest,
     UnifiedProfile,

@@ -1,0 +1,352 @@
+"""A5 offline acceptance only. No inventory, provider invocation or daemon."""
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+LAB = Path("/lab")
+CLI = LAB / "gway-remote"
+HOME = LAB / "owner"
+DB = HOME / "legacy/ledger.sqlite"
+BACKUP = HOME / "snapshot/ledger.sqlite"
+ENTRY = LAB / "current/bin/example"
+PROJECT = LAB / "ansibler"
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save(path, data):
+    with path.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync(path.parent)
+
+
+def claim(name, facts):
+    directory = HOME / name
+    directory.mkdir(0o700)
+    sync(HOME)
+    save(directory / "pending", json.dumps(facts, sort_keys=True).encode())
+    return directory
+
+
+def inspect(path, version):
+    for suffix in ("-wal", "-shm", "-journal"):
+        assert not os.path.lexists(str(path) + suffix)
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
+    ) as db:
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("PRAGMA user_version").fetchone() == (version,)
+        return tuple(
+            db.execute(f"SELECT * FROM {table} ORDER BY 1,2").fetchall()
+            for table in (
+                "ledger_identity",
+                "requests",
+                "request_events",
+                "linux_private_output",
+            )
+        )
+
+
+def play(relative, variables, check=False):
+    task = {"ansible.builtin.import_tasks": str(PROJECT / "ansible" / relative)}
+    run_task(task, variables, check)
+
+
+def run_task(task, variables, check=False):
+    config = dict(
+        hosts="localhost",
+        connection="local",
+        gather_facts=False,
+        vars=variables,
+        tasks=[task],
+    )
+    Path("test.json").write_text(json.dumps([config]))
+    cmd = ["ansible-playbook", "-i", "localhost,", "test.json"]
+    if check:
+        cmd.append("--check")
+    result = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, timeout=80)
+    out = result.stdout
+    if result.returncode:
+        print(out[-1200:], flush=True)
+        result.check_returncode()
+    assert "changed=1" in out
+
+
+def prepare(connected):
+    Path("seed-project").mkdir()
+    subprocess.run(
+        [
+            "ansibler",
+            "init",
+            "seed-project",
+            "--template",
+            "consumer-v1",
+            "--provider",
+            "remote_rust",
+            "--write",
+            "-j",
+        ],
+        check=True,
+    )
+    assert (
+        Path("seed-project/deploy.sh").read_bytes()
+        == (PROJECT / "deploy.sh").read_bytes()
+    )
+    subprocess.run(["ansibler", "check", "seed-project/ansible", "--json"], check=True)
+    report = subprocess.run(
+        ["ansibler", "check", PROJECT / "ansible", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    errors = {
+        (d["rule"], d["span"]["path"], d["span"]["line"])
+        for d in json.loads(report.stdout)["diagnostics"]
+        if d["level"] == "error"
+    }
+    migration = "migrations/r9c/ledger/main.yml"
+    expected = {
+        ("PHASE002", "hooks/cut/tasks/main.yml", 3),
+        ("PHASE002", migration, 3),
+        ("PHASE003", migration, 21),
+        ("PHASE003", migration, 22),
+    }
+    assert report.returncode == 1 and errors == expected, (report.returncode, errors)
+    print("A5 static deployment refused", sorted(errors), flush=True)
+    subprocess.run(
+        ["ansible-galaxy", "collection", "build", "/lab/engine/extensions/gway"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ansible-galaxy",
+            "collection",
+            "install",
+            "./ansibler-gway-0.1.0.tar.gz",
+            "--offline",
+            "-p",
+            HOME,
+        ],
+        check=True,
+    )
+    fresh = HOME / "fresh"
+    fresh.mkdir(0o700)
+    assert (
+        json.loads(
+            subprocess.check_output(
+                [CLI, "provider", "init", "--ledger", fresh / "db", "-j"]
+            )
+        )["changed"]
+        is True
+    )
+    inspect(fresh / "db", 14)
+    subprocess.run(
+        [LAB / "seed", "--ignored", "--exact", "seed_ansibler_ledger"], check=True
+    )
+    rows = inspect(DB, 11)
+    assert all(rows) and len(rows[2]) == 2
+    BACKUP.parent.mkdir(0o700)
+    sync(HOME)
+    save(BACKUP, DB.read_bytes())
+    assert BACKUP.stat().st_mode & 0o7777 == 0o600
+    assert inspect(BACKUP, 11) == rows
+    baseline = dict(baseline_id=rows[0][0][1], baseline_digest=sha(DB))
+    cut = claim("upgrade", baseline)
+    if connected:
+        from bound import compare
+        from owner_migration import apply
+
+        _, observed = facts(0)
+        before = sha(DB)
+        compare("a5_initial", baseline["baseline_id"], baseline["baseline_digest"], 0, observed["manifest"])
+        assert sha(DB) == sha(BACKUP) == before
+        assert inspect(DB, 11) == inspect(BACKUP, 11) == rows
+        save(cut / "binding", json.dumps(observed, sort_keys=True).encode())
+        apply(baseline["baseline_id"], baseline["baseline_digest"])
+    else:
+        play("migrations/r9c/ledger/main.yml", baseline)
+    assert inspect(DB, 14) == rows and sha(BACKUP) == baseline["baseline_digest"]
+    sync(DB)
+    sync(DB.parent)
+    save(cut / "verified", sha(DB).encode())
+    print("A5 fresh 14 and 11 -> 14, receipt and output retained", flush=True)
+
+
+def cli(*args, data=b""):
+    return json.loads(
+        subprocess.check_output([CLI, "provider", *args, "-j"], input=data, timeout=20)
+    )
+
+
+def facts(generation):
+    manifest = dict(
+        schema_version=1,
+        source_id="example",
+        transport=dict(
+            type="stdio",
+            executable=str(ENTRY),
+            argv=[str(ENTRY)],
+            executable_sha256=sha(ENTRY),
+        ),
+        tools=[
+            dict(name="status", description="Synthetic", inputSchema={"type": "object"})
+        ],
+    )
+    checked = cli("validate", "-", "-M", data=json.dumps(manifest).encode())
+    assert checked["artifact_verified"] is True
+    info = ENTRY.stat()
+    evidence = dict(
+        generation=generation + 1,
+        manifest=checked["manifest_sha256"],
+        cli=sha(CLI),
+        inode=info.st_ino,
+        device=info.st_dev,
+        ctime=info.st_ctime_ns,
+        alias=os.readlink(LAB / "current"),
+        store=DB.stat().st_ino,
+        backup=sha(BACKUP),
+    )
+    return manifest, evidence
+
+
+def register(generation, connected=False):
+    manifest, evidence = facts(generation)
+    params = dict(generation=generation, declaration=manifest, cli_digest=sha(CLI))
+    task = "hooks/cut/main.yml"
+    before = sha(DB)
+    if connected:
+        assert generation == 0 and (HOME / "upgrade/verified").is_file()
+        assert evidence == json.loads((HOME / "upgrade/binding").read_bytes())
+        assert inspect(DB, 14) == inspect(BACKUP, 11)
+        task = {
+            "ansibler.gway.provider_register": {
+                "binary": str(CLI), "binary_sha256": evidence["cli"],
+                "ledger": str(DB), "source_id": "example", "state": "present",
+                "generation": generation, "manifest": manifest,
+            },
+            "no_log": True,
+        }
+        run_task(task, {}, True)
+        assert before == sha(DB)
+        claim("attempt-0", evidence)
+        run_task(task, {})
+    else:
+        play(task, params, True)
+        assert before == sha(DB)
+        claim(f"attempt-{generation}", evidence)
+        play(task, params)
+    if generation == 1:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def recover(generation):
+    state = HOME / f"attempt-{generation}"
+    expected = json.loads((state / "pending").read_bytes())
+    assert facts(generation)[1] == expected
+    head = cli("status", "example", "--ledger", DB, "-M")
+    assert head == dict(
+        status="status",
+        source_id="example",
+        active=True,
+        changed=False,
+        generation=generation + 1,
+        manifest_sha256=expected["manifest"],
+    )
+    assert inspect(DB, 14) == inspect(BACKUP, 11)
+    assert (
+        sha(BACKUP)
+        == json.loads((HOME / "upgrade/pending").read_bytes())["baseline_digest"]
+    )
+    save(state / "verified", json.dumps(head, sort_keys=True).encode())
+    print("A5 verified generation", generation + 1, flush=True)
+
+
+def owner(step, connected):
+    os.umask(0o077)
+    os.setgroups([])
+    os.setgid(10001)
+    os.setuid(10001)
+    os.chdir(HOME)
+    os.environ.update(HOME=str(HOME), ANSIBLE_COLLECTIONS_PATH=str(HOME))
+    assert sha(CLI) == (LAB / "cli.sha256").read_text().strip()
+    if step == 0:
+        prepare(connected)
+    if step == 2:
+        before = sha(DB)
+        assert not Path("attempt-1/verified").exists()
+        try:
+            claim("attempt-1", {})
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError
+        recover(1)
+        assert before == sha(DB)
+        print("A5 recovered after SIGKILL without mutation", flush=True)
+        return
+    generation = (0, 1, None, 2)[step]
+    register(generation, connected)
+    recover(generation)
+
+
+def main(connected):
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    assert Path("/.dockerenv").exists() and os.geteuid() == 0 and not HOME.exists()
+    HOME.mkdir(0o700)
+    os.chown(HOME, 10001, 10001)
+    for label, artifact in (("A", "false"), ("B", "true")):
+        folder = LAB / label / "bin"
+        folder.mkdir(parents=True)
+        shutil.copy("/usr/bin/" + artifact, folder / "example")
+    stages = ("A",) if connected else ("A", "B", None, "A")
+    for step, label in enumerate(stages):
+        if label:
+            if step:
+                assert (HOME / f"attempt-{0 if step == 1 else 1}/verified").is_file()
+                if step == 3:
+                    assert os.readlink(LAB / "previous") == label
+                (LAB / "prior").symlink_to(os.readlink(LAB / "current"))
+                os.replace(LAB / "prior", LAB / "previous")
+            (LAB / "next").symlink_to(label)
+            os.replace(LAB / "next", LAB / "current")
+            sync(LAB)
+        child = os.fork()
+        if child == 0:
+            owner(step, connected)
+            os._exit(0)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == (
+            -signal.SIGKILL if step == 1 else 0
+        )
+    if connected:
+        print("A5 typed laboratory passed: verified migration before registration and independent readback")
+    else:
+        print("A5 PASS rollback by new generation without ledger rewind")
+
+
+if __name__ == "__main__":
+    assert sys.argv[1:] in ([], ["--typed-lab"])
+    connected = sys.argv[1:] == ["--typed-lab"]
+    if connected:
+        sys.path.insert(0, str(PROJECT / "effects"))
+    main(connected)

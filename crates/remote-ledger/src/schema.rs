@@ -37,6 +37,7 @@ pub(super) fn validate(
     db: &Connection,
     native_output: bool,
     native_resources: bool,
+    native_catalog: bool,
 ) -> Result<(), LedgerError> {
     let reference = Connection::open_in_memory().map_err(storage)?;
     reference
@@ -49,6 +50,9 @@ pub(super) fn validate(
     }
     if native_resources {
         initialize_resources(&reference)?;
+    }
+    if native_catalog {
+        super::catalog::initialize(&reference)?;
     }
     for query in [
         "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_' ORDER BY type,name",
@@ -106,6 +110,9 @@ pub(super) fn validate(
         [], |row| row.get(0)).map_err(|_| LedgerError::InvalidSchema)?;
     if invalid {
         return Err(LedgerError::InvalidSchema);
+    }
+    if native_catalog {
+        super::catalog::validate_events(db)?;
     }
     if native_output {
         let invalid: bool = db

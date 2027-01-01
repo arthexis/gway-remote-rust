@@ -1,0 +1,11 @@
+---
+- name: Register the local inert provider
+  ansibler.gway.provider_register:
+    binary: /lab/gway-remote
+    binary_sha256: "{{ cli_digest }}"
+    ledger: /lab/owner/legacy/ledger.sqlite
+    state: present
+    source_id: example
+    generation: "{{ generation }}"
+    manifest: "{{ declaration }}"
+  no_log: true
