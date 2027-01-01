@@ -1,0 +1,30 @@
+---
+# Fixed release staging in a controller-owned temporary root. No service start,
+# network setup, provider invocation, privileged account or real ledger writes.
+- name: Stage a verified local Remote Rust package
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Prepare the private staging directory
+      ansible.builtin.file:
+        path: "{{ lab_release_root }}"
+        state: directory
+        mode: '0700'
+    - name: Stage the already verified package
+      ansible.builtin.unarchive:
+        src: "{{ lab_package_file }}"
+        dest: "{{ lab_release_root }}"
+        remote_src: true
+        extra_opts: [--same-permissions]
+    - name: Read back the staged entrypoint
+      ansible.builtin.stat:
+        path: "{{ lab_release_root }}/usr/libexec/gway-remote-rust-pilot"
+        follow: false
+      register: staged_binary
+    - name: Require a regular package entrypoint
+      ansible.builtin.assert:
+        that: staged_binary.stat.isreg | default(false)

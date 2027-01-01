@@ -1,0 +1,75 @@
+name: Native Remote Rust offline stage
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ansibler
+          ref: a3aac7bcb23f0a7431cab6c8e46c6f78289b886b
+          persist-credentials: false
+          path: stage-checker
+      - name: Check the staging play against the pinned analyzer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C stage-checker rev-parse HEAD)" = a3aac7bcb23f0a7431cab6c8e46c6f78289b886b
+          cmp bootstrap/controller.sh stage-checker/bootstrap/controller.sh
+          cmp bootstrap/controller_probe.py stage-checker/bootstrap/controller_probe.py
+          python3.12 -m venv "$RUNNER_TEMP/checker"
+          python="$RUNNER_TEMP/checker/bin/python"
+          "$python" -m pip install --require-hashes --only-binary=:all: -r stage-checker/requirements-runtime.txt
+          "$python" -m pip install --no-deps ./stage-checker
+          "$RUNNER_TEMP/checker/bin/ansibler" check deployment-labs/remote-only --json
+          sh -n deploy.sh
+      - name: Build exact package and prepare the offline bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packaging/linux/package.sh "$RUNNER_TEMP/remote-a" "$RUNNER_TEMP/target-a"
+          bash packaging/linux/package.sh "$RUNNER_TEMP/remote-b" "$RUNNER_TEMP/target-b"
+          a="$RUNNER_TEMP/remote-a/gway-remote-rust-pilot-linux-x86_64.tar.gz"
+          b="$RUNNER_TEMP/remote-b/gway-remote-rust-pilot-linux-x86_64.tar.gz"
+          cmp "$a" "$b"
+          bundle="$RUNNER_TEMP/remote-stage-export"
+          mkdir -p "$bundle/bundle/controller"
+          cp deploy.sh "$bundle/"
+          cp -r bootstrap deployment-labs tests "$bundle/"
+          cp "$a" "$bundle/bundle/remote-only.tar.gz"
+          python3 -B tests/accreditation/remote_only_package.py "$a" \
+            --revision "$(git rev-parse HEAD)" --digest "$(sha256sum "$b" | cut -d ' ' -f1)" --architecture x86_64 \
+            > "$bundle/bundle/remote-only.json"
+          cp stage-checker/requirements-runtime.txt "$bundle/bundle/controller/"
+          "$RUNNER_TEMP/checker/bin/python" -m pip download --require-hashes --only-binary=:all: \
+            -r "$bundle/bundle/controller/requirements-runtime.txt" -d "$bundle/bundle/controller"
+          test ! -e "$bundle/.git"
+      - name: Exercise the actual launcher twice-staged inside an offline container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -t remote-only-stage-fixture -f - "$RUNNER_TEMP/remote-stage-export" <<'DOCKER'
+          FROM python:3.12-trixie
+          RUN useradd --uid 10001 --home-dir /lab --no-create-home fixture
+          COPY --chown=10001:10001 . /lab/
+          USER fixture
+          WORKDIR /lab
+          RUN test ! -e .git && ! command -v ansibler && ! command -v ansible-playbook
+          DOCKER
+          docker run --rm --network none --cap-drop ALL remote-only-stage-fixture /lab/deploy.sh lab
+      - name: Reuse compatible local controller without reinstalling it
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANSIBLER_CONTROLLER_PYTHON="$RUNNER_TEMP/checker/bin/python" \
+            "$RUNNER_TEMP/remote-stage-export/deploy.sh" lab 2>&1 | tee "$RUNNER_TEMP/reuse.log"
+          grep -F 'Ansible controller: compatible installed environment' "$RUNNER_TEMP/reuse.log"
+          ! grep -F 'using bundled wheels temporarily' "$RUNNER_TEMP/reuse.log"
