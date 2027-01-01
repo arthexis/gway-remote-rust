@@ -67,7 +67,7 @@ The next increment requires actual isolated service/ledger lifecycle, durable
 receipt, verified recovery and unchanged existing connectivity.
 
 The shared controller bootstrap is vendored byte-for-byte from the reviewed
-Ansibler source commit 1629e73 (follow-up #37). It prefers a compatible installed Ansible
+Ansibler source commit a007e9e (issues #37 and #39: maintained Core 2.21.7 / Lint 26.11.1). It prefers a compatible installed Ansible
 core and its locked active dependency closure, without modifying the system.
 If absent or incompatible, it creates the same temporary offline controller
 and emits one local journal warning recommending a compatible installed
@@ -124,3 +124,5 @@ runners. Their exact archives and digests must match before the existing
 broker and quality installer tests run. The original `test (linux-arm64)`
 check gates all shards and publishes the original verified artifact only
 after all succeed. No tests are removed or converted to advisory checks.
+
+The full offline controller bundle and both historical/owned provider consumer fixtures are revalidated against the same maintained, pinned controller. Existing production and pilot activation remain separate.

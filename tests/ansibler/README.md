@@ -2,7 +2,7 @@
 
 The PR-only job builds the current Remote Rust CLI and a test-only ledger seed from
 the checked out source. It pins Ansibler at
-574af61f672311f259b8875f87ae0d51da038d84. The container runs with networking
+a007e9e77606c93a2cde8971df4b53dc13efe0e4. The container runs with networking
 disabled. The image owner holds the artifact directory and switches aliases
 between stages. A separate unprivileged owner runs local Ansible and the
 ledger writer. No provider is invoked. The two inert files are only hashed.

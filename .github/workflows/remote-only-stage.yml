@@ -94,14 +94,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/ansibler
-          ref: 1629e73e8af98340c1311e6989ca0cd5e3e88e56
+          ref: a007e9e77606c93a2cde8971df4b53dc13efe0e4
           persist-credentials: false
           path: stage-checker
       - name: Check the staging play against the pinned analyzer
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C stage-checker rev-parse HEAD)" = 1629e73e8af98340c1311e6989ca0cd5e3e88e56
+          test "$(git -C stage-checker rev-parse HEAD)" = a007e9e77606c93a2cde8971df4b53dc13efe0e4
           cmp bootstrap/controller.sh stage-checker/bootstrap/controller.sh
           cmp bootstrap/controller_probe.py stage-checker/bootstrap/controller_probe.py
           python3.12 -m venv "$RUNNER_TEMP/checker"
