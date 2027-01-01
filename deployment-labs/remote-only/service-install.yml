@@ -1,0 +1,48 @@
+---
+# Disposable guest accreditation, not a production installation entrypoint.
+- name: Activate only the packaged broker in the disconnected CI fixture
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Require the disposable guest marker
+      ansible.builtin.assert:
+        that:
+          - "'gway.fixture=remote-only-broker' in lookup('file', '/proc/cmdline').split()"
+          - "lookup('file', '/etc/gway-remote-rust-ci-only') == 'remote-only-broker'"
+    - name: Create broker configuration directory
+      ansible.builtin.file:
+        path: /etc/gway-remote-rust-pilot
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Copy only the verified native broker
+      ansible.builtin.copy:
+        src: /var/lib/gway-native-fixture/staged/usr/libexec/gway-remote-rust-pilot
+        dest: /usr/libexec/gway-remote-rust-pilot
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Copy the unchanged packaged broker unit
+      ansible.builtin.copy:
+        src: /var/lib/gway-native-fixture/staged/usr/lib/systemd/system/gway-remote-rust-pilot.service
+        dest: /usr/lib/systemd/system/gway-remote-rust-pilot.service
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Copy synthetic broker identity
+      ansible.builtin.copy:
+        src: /var/lib/gway-native-fixture/broker.json
+        dest: /etc/gway-remote-rust-pilot/broker.json
+        owner: root
+        group: root
+        mode: '0600'
+    - name: Start the broker with its packaged confinement
+      ansible.builtin.systemd_service:
+        name: gway-remote-rust-pilot.service
+        daemon_reload: true
+        state: started
