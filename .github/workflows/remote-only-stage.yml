@@ -133,6 +133,6 @@ jobs:
       - name: Prepare disposable guest tooling
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring
+          sudo apt-get install -y --no-install-recommends debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring
       - name: Run packaged broker in disconnected native two-boot fixture
         run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/remote_only_vm.sh "$RUNNER_TEMP/native-lab"

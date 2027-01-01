@@ -10,7 +10,7 @@ test ! -e "$exported/.git"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 guest="$scratch/root"
-debootstrap --arch=amd64 --variant=minbase \
+debootstrap --arch=amd64 --variant=minbase --components=main,universe \
     --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
     --include=systemd-sysv,python3,python3.12-venv,linux-image-generic,initramfs-tools \
     noble "$guest" http://archive.ubuntu.com/ubuntu
