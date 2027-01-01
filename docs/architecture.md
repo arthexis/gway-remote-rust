@@ -57,11 +57,12 @@ capability and ownership. The core does not carry imports, hardcoded
 application choices, installation recipes or signing/publication workflows for
 Android, Box, OCPP, Odoo, Repo, Arthexis, or other providers.
 
-## Deployment coordinator
+## Local deployment
 
-See [the generic deployment coordinator ADR](deployment-coordinator.md) for
-repository-owned Ansibler contracts and the staged replacement of dedicated
-installers. No fleet change is implied.
+See [the local deployment ADR](deployment-coordinator.md) for
+repository-owned, pre-existing Ansibler launchers and replacement of dedicated
+installers. No independent coordinator or required Watchtower callback. No fleet
+change is implied.
 
 ## Versions
 

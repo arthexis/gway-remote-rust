@@ -1,8 +1,8 @@
-# ADR: Remote as deployment coordinator, Ansibler as lifecycle engine
+# ADR: Local deployment through the existing Ansibler launcher
 
 Status: proposed for implementation, [#79](https://github.com/arthexis/gway-remote-rust/issues/79).
-Supersedes no installed recipe yet. This is an elaboration of the existing
-architecture/provider boundary, not a new permission or deployment trigger.
+Revised after operator review: no Deploy Coordinator component or mandatory
+Watchtower connection. Supersedes no installed recipe yet.
 
 ## Why the current shape is unreliable
 
@@ -19,9 +19,10 @@ field executor. Do not transfer the app-specific code into Rust.
 
 | Owner | Owns | Does not own |
 | --- | --- | --- |
-| Product repository | Versioned generated `deploy.sh`, Ansible release declaration and assets, domain hooks, migration lineage and app readiness | Node address, identity, credentials, gateway catalog, generic fencing/recovery logic |
-| Ansibler | Generated launcher, structural and typed effect checks, release staging/publication, service/timer fencing, backup/recovery primitives, typed adapter interface and evidence | GitHub credentials, fleet enrollment, app-specific rules, arbitrary command effects |
-| Remote Rust coordinator | Authentication, canonical target, existing permissions, immutable request/attempt, dispatch/reconciliation, resource conflicts, execution progress and durable receipt | Product-specific scripts, database migrations, systemd layouts, repository-specific permission lists, deployment-specific secrets |
+| Product repository | Committed `deploy.sh` generated before deployment, release declaration, assets, typed domain hooks, migration lineage and app readiness | Node address, identity, credentials, gateway catalog, generic fencing/recovery logic |
+| Ansibler | Launcher generator during development, structural and typed effect checks, local plan/admission, resource locks, release staging/publication, service/timer fencing, backup/recovery, typed adapters, independent evidence and authoritative deployment receipt | GitHub credentials, fleet enrollment, app-specific rules, arbitrary command effects |
+| Remote Rust CLI / node handler | Thin local adapter: canonical repo/revision, resolve GitHub using existing credential, invoke the existing deploy.sh, project local result and request identity | Separate coordinator, duplicated plan/locks/attempt history, product-specific scripts, deployment-specific secrets |
+| Watchtower | Optional authenticated ingress and routing for a remote MCP/API request; queries the same node-local receipt later | Local deployment admission, initiating or supervising a local lifecycle, mandatory callback or connectivity during/after delivery |
 | Node authority/supervisor | Effective identity, inventory and paths from protected node state, platform/capacity, approved engine, exact admitted artifact, process containment, independent readback | Permissive fallback, ad hoc shell routes or duplicate control-plane installs |
 | GWay Repo/GitHub | Repository/ref/artifact access through existing credential and GitHub protection; CI evidence | Host admission or field mutation |
 
@@ -34,24 +35,42 @@ solely from repository access, source declarations or an unreviewed module.
 
 ## One explicit deployment operation
 
-The existing deployment request/receipt is the public compatibility surface;
-use a typed native contract underneath, not a new workflow per repository.
-The request identifies canonical repository/product, exact revision, enrolled
-node and explicit operation (`plan`, `apply`, `status`, `recover`, `rollback`).
-Use the existing request identity and distinguish a new explicit operation from
-polling the same accepted one. A `main` convenience selector resolves once to
-an immutable revision under the current authorized GitHub route. A plan is
-informational, not authorization; no automatic enqueue on merge or push.
+The command `gway-remote deploy` is a thin convenience interface, not a new
+component. A local invocation needs the current authorized local operator,
+GitHub access and the already-installed trusted Ansibler engine, not
+Watchtower. A remote invocation uses Watchtower only to deliver an authenticated
+request to the node. Once delivered, the exact same node-local implementation
+runs independently. It never calls Watchtower for a second decision, plan,
+checkout, lease, progress, completion or recovery. If the ingress disappears,
+the accepted local operation continues; after reconnection the gateway reads
+the same existing receipt. No speculative redispatch.
 
-The controller obtains an immutable artifact and reviewed release declaration,
-checks its provenance and exact revision, platform/architecture compatibility,
-controller engine version and approved typed effects. Repository metadata
-selects the contract it supports; it cannot supply arbitrary root commands,
-URLs, options, paths, credentials or new effect definitions. Inventory and
-resource identity come from trusted node authority; do not infer a node from
-repo name, host label in source or a hardcoded installer branch. Only one
-admitted mutating attempt may own conflicting resources, while unrelated
-health and read operations remain available.
+For new deployments the local request identifies canonical repository, exact
+revision and operation. A human-facing `main` selector is resolved once using
+the existing authorized GitHub route. The product repository MUST contain its
+generated executable `deploy.sh` and reviewed release declaration **at the
+selected commit**. The generator runs during product development and updates;
+CI validates the committed launcher and contract before publication. Deployment
+never constructs, rewrites or repairs the launcher, and never downloads a
+second installer based on repository name. If the committed launcher is
+missing/incompatible, refuse before mutation.
+
+The local adapter retrieves the pinned repository/artefact, hands the existing
+launcher and request to Ansibler under the installed authority/supervisor, and
+returns the engine's result. Ansibler owns the plan, attempt, lifecycle resource
+conflicts and durable receipt; Remote does not implement another coordinator,
+plan model, lock manager, state machine or release-history database. The
+handler may validate typed references and correlate its existing generic
+request/transport receipt with the local Ansibler receipt; it does not replace
+the latter. No new work on merge or push.
+
+Local authority checks exact artifact provenance, platform/architecture,
+engine and typed effect compatibility and effective resource/rights. Repo
+metadata cannot supply arbitrary root commands, URLs, options, paths,
+credentials or new effect definitions. Protected node configuration is the
+source of inventory and resource identity; no hardcoded node-specific branches.
+Only conflicting mutating attempts serialize. A GitHub credential is not
+a host privilege grant.
 
 Before activation, verify exact staged revision, complete dependencies,
 writer/timer scope and coherent backup. Execute only the reviewed shared
@@ -65,9 +84,10 @@ without mutating the host; keep the already accepted release in service.
 
 ## Receipts and evidence
 
-One request ID remains stable across dispatch, node acceptance, progress and
-terminal result. Bind the planned and admitted revision, artifact digest,
-contract/version, target installation identity and attempt before mutation.
+The one authoritative Ansibler deployment receipt is durable on the node.
+Bind the stable request/attempt, revision, artifact digest, contract/version
+and local installation identity before mutation. The existing Remote transport
+receipt only correlates a remote request to that local deployment receipt.
 Record the actual release and independent active process/revision, health,
 provider catalog generation if applicable, backup/restore outcome and cleanup.
 The receipt separates admission, staging, fencing, migration, publication,
@@ -83,9 +103,12 @@ Use OTEL only as diagnostics, not authorization or receipt evidence.
 
 ## Sequencing and tests
 
-1. **D1**: versioned typed request/plan/receipt and compatibility projection in
-   `remote-protocol`, durable binding in existing ledger; no process launches.
-2. **D2**: generic supervised adapter to an accredited Ansibler contract. Fake
+1. **D1**: thin versioned typed invocation and receipt reference in
+   `remote-protocol`; use the existing Remote request correlation for remote
+   delivery, and leave lifecycle plan/attempt/evidence to Ansibler. No process launches.
+2. **D2**: local supervised adapter to an accredited Ansibler launcher. A pre-existing
+   committed launcher is mandatory. Both direct CLI and delivered MCP use the
+   same node-local entry; demonstrate no Watchtower connection in the runner. Fake
    engine and disposable Linux VM prove resource serialization, exact artifact
    and active revision, stale plan/target, cross-node and wrong identity rejection,
    cancellation and uncertain interruption, no replay, recovery and rollback.
@@ -100,7 +123,7 @@ Use OTEL only as diagnostics, not authorization or receipt evidence.
    Remote installer as the production execution engine behind a different name.
 5. **D5**: only after independent evidence and a specific operator publication
    request, switch a single existing product deployment entrypoint to this
-   coordinator. Retire obsolete product-specific Python Remote recipes and
+   local adapter and shared engine. Retire obsolete product-specific Python Remote recipes and
    redundant static tests after the matching coverage is demonstrated. No dual
    production route, surprise migration or automatic deployment.
 
