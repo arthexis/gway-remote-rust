@@ -1,0 +1,27 @@
+name: Disposable fresh generation cutover lab
+
+on:
+  pull_request:
+    paths:
+      - 'tests/fresh-generation-cutover-vm.sh'
+      - '.github/workflows/fresh-generation-cutover.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cutover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install disposable VM dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends openssh-server socat sqlite3
+          sudo install -d -m 0755 /run/sshd
+      - name: Exercise isolated cutover
+        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/fresh-generation-cutover-vm.sh
