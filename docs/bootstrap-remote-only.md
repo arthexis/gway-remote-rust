@@ -67,8 +67,23 @@ The next increment requires actual isolated service/ledger lifecycle, durable
 receipt, verified recovery and unchanged existing connectivity.
 
 The shared controller bootstrap is vendored byte-for-byte from the reviewed
-Ansibler source commit a3aac7b. It prefers a compatible installed Ansible
+Ansibler source commit 1629e73 (follow-up #37). It prefers a compatible installed Ansible
 core and its locked active dependency closure, without modifying the system.
 If absent or incompatible, it creates the same temporary offline controller
 and emits one local journal warning recommending a compatible installed
-Ansible; no warning on reuse. CI exercises both choices.
+Ansible, with reason and exact required profile; no warning on reuse. CI exercises both choices.
+
+## B1c1: real provider module and ledger evidence
+
+The isolated A5 fixture retains its original compatibility and typed-binding
+tests. A separate run uses Remote's own bundled Galaxy collection
+`gway.remote.provider_register`, verifies installed module bytes, and
+executes the module against the actual built Rust owner CLI and a synthetic
+legacy SQLite ledger. It exercises migration, check mode read-only behavior,
+register, exact retry, a killed owner after registration, independent
+readback on restart, republishing the previous synthetic provider as a new
+generation, and withdrawal. No provider is invoked; the fake executable is
+inert and all identity and receipt data are synthetic. No external network,
+node service or host installation occurs. The subsequent B1c service
+lifecycle, recovery and connectivity fixture remains required. The static
+typed binding for the new FQCN is separate from this runtime proof.

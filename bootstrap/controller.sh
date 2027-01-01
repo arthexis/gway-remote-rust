@@ -9,7 +9,8 @@ prepare_ansible_controller() {
         printf '%s\n' 'Ansible controller: compatible installed environment' >&2
     else
         printf '%s\n' 'Ansible controller: isolated offline environment' >&2
-        warning='No compatible local Ansible controller; using bundled wheels temporarily. Install a compatible local Ansible to avoid repeated controller setup.'
+        detail=${controller:-'controller probe failed. Consult the bundle controller lock.'}
+        warning="No compatible local Ansible controller; using bundled wheels temporarily. $detail Install a compatible local Ansible to avoid repeated controller setup."
         printf 'WARNING: %s\n' "$warning" >&2
         if command -v logger >/dev/null 2>&1; then
             logger -p user.warning -t ansibler -- "$warning" >/dev/null 2>&1 || :

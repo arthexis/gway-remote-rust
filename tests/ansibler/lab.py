@@ -73,7 +73,7 @@ def play(relative, variables, check=False):
     run_task(task, variables, check)
 
 
-def run_task(task, variables, check=False):
+def run_task(task, variables, check=False, changed=1):
     config = dict(
         hosts="localhost",
         connection="local",
@@ -90,10 +90,10 @@ def run_task(task, variables, check=False):
     if result.returncode:
         print(out[-1200:], flush=True)
         result.check_returncode()
-    assert "changed=1" in out
+    assert f"changed={changed}" in out
 
 
-def prepare(connected):
+def prepare(connected, owned=False):
     Path("seed-project").mkdir()
     subprocess.run(
         [
@@ -149,6 +149,17 @@ def prepare(connected):
         ],
         check=True,
     )
+    if owned:
+        source = LAB / "remote-owned-provider"
+        subprocess.run(
+            ["ansible-galaxy", "collection", "build", str(source)], check=True
+        )
+        subprocess.run(
+            ["ansible-galaxy", "collection", "install",
+             "./gway-remote-0.1.0.tar.gz", "--offline", "-p", HOME], check=True
+        )
+        installed = HOME / "ansible_collections/gway/remote/plugins/modules/provider_register.py"
+        assert sha(installed) == sha(source / "plugins/modules/provider_register.py")
     fresh = HOME / "fresh"
     fresh.mkdir(0o700)
     assert (
@@ -229,12 +240,18 @@ def facts(generation):
     return manifest, evidence
 
 
-def register(generation, connected=False):
+def register(generation, connected=False, owned=False):
     manifest, evidence = facts(generation)
     params = dict(generation=generation, declaration=manifest, cli_digest=sha(CLI))
     task = "hooks/cut/main.yml"
     before = sha(DB)
-    if connected:
+    if owned:
+        task = owned_task(generation, manifest, evidence["cli"])
+        run_task(task, {}, True)
+        assert before == sha(DB)
+        claim(f"attempt-{generation}", evidence)
+        run_task(task, {})
+    elif connected:
         assert generation == 0 and (HOME / "upgrade/verified").is_file()
         assert evidence == json.loads((HOME / "upgrade/binding").read_bytes())
         assert inspect(DB, 14) == inspect(BACKUP, 11)
@@ -259,6 +276,40 @@ def register(generation, connected=False):
         os.kill(os.getpid(), signal.SIGKILL)
 
 
+def owned_task(generation, manifest, cli_digest, state="present"):
+    params = dict(
+        binary=str(CLI), binary_sha256=cli_digest, ledger=str(DB),
+        source_id="example", state=state, generation=generation,
+    )
+    if manifest is not None:
+        params["manifest"] = manifest
+    return {"gway.remote.provider_register": params, "no_log": True}
+
+
+def verify_owned_retry(generation):
+    manifest, evidence = facts(generation)
+    before = sha(DB)
+    task = owned_task(generation, manifest, evidence["cli"])
+    run_task(task, {}, True, changed=0)
+    run_task(task, {}, changed=0)
+    assert before == sha(DB)
+
+
+def verify_owned_withdrawal(generation):
+    before = sha(DB)
+    task = owned_task(generation, None, sha(CLI), "absent")
+    run_task(task, {}, True)
+    assert before == sha(DB)
+    run_task(task, {})
+    head = cli("status", "example", "--ledger", DB, "-M")
+    assert head["generation"] == generation + 1 and not head["active"]
+    assert inspect(DB, 14) == inspect(BACKUP, 11)
+    after = sha(DB)
+    run_task(task, {}, changed=0)
+    assert sha(DB) == after
+    print("Remote-owned collection: withdrawal and repeat verified", flush=True)
+
+
 def recover(generation):
     state = HOME / f"attempt-{generation}"
     expected = json.loads((state / "pending").read_bytes())
@@ -281,7 +332,7 @@ def recover(generation):
     print("A5 verified generation", generation + 1, flush=True)
 
 
-def owner(step, connected):
+def owner(step, connected, owned=False):
     os.umask(0o077)
     os.setgroups([])
     os.setgid(10001)
@@ -290,7 +341,7 @@ def owner(step, connected):
     os.environ.update(HOME=str(HOME), ANSIBLE_COLLECTIONS_PATH=str(HOME))
     assert sha(CLI) == (LAB / "cli.sha256").read_text().strip()
     if step == 0:
-        prepare(connected)
+        prepare(connected, owned)
     if step == 2:
         before = sha(DB)
         assert not Path("attempt-1/verified").exists()
@@ -302,14 +353,20 @@ def owner(step, connected):
             raise AssertionError
         recover(1)
         assert before == sha(DB)
+        if owned:
+            verify_owned_retry(1)
         print("A5 recovered after SIGKILL without mutation", flush=True)
         return
     generation = (0, 1, None, 2)[step]
-    register(generation, connected)
+    register(generation, connected, owned)
     recover(generation)
+    if owned:
+        verify_owned_retry(generation)
+        if step == 3:
+            verify_owned_withdrawal(generation + 1)
 
 
-def main(connected):
+def main(connected, owned=False):
     if not __debug__:
         raise RuntimeError("Assertions required")
     assert Path("/.dockerenv").exists() and os.geteuid() == 0 and not HOME.exists()
@@ -333,20 +390,23 @@ def main(connected):
             sync(LAB)
         child = os.fork()
         if child == 0:
-            owner(step, connected)
+            owner(step, connected, owned)
             os._exit(0)
         assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == (
             -signal.SIGKILL if step == 1 else 0
         )
-    if connected:
+    if owned:
+        print("B1c1 Remote-owned collection: real Rust CLI, migration, retry and recovery passed")
+    elif connected:
         print("A5 typed laboratory passed: verified migration before registration and independent readback")
     else:
         print("A5 PASS rollback by new generation without ledger rewind")
 
 
 if __name__ == "__main__":
-    assert sys.argv[1:] in ([], ["--typed-lab"])
+    assert sys.argv[1:] in ([], ["--typed-lab"], ["--owned-provider-lab"])
     connected = sys.argv[1:] == ["--typed-lab"]
+    owned = sys.argv[1:] == ["--owned-provider-lab"]
     if connected:
         sys.path.insert(0, str(PROJECT / "effects"))
-    main(connected)
+    main(connected, owned)
