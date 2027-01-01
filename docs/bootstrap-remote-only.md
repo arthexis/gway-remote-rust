@@ -34,3 +34,21 @@ B3 is a separately approved 004 field test via the real bootstrap URL,
 without touching WireGuard or replacing the Python receiver. B4 completes
 compatibility and controlled cutover. Never retry a consumed or uncertain
 session automatically, and no production rollout is implied by CI.
+
+## B1a: package evidence in the offline lab
+
+Before proceeding to standalone installation, the existing ARM64 reproducible
+package test compares independent builds, then reads the exact archived bytes
+with `tests/accreditation/remote_only_package.py`. The bounded reader checks the
+reviewed digest, closed member inventory and metadata, pinned commit, and ELF
+architecture. It emits B0-compatible manifest JSON, not installation or
+qualification authority; no extraction, subprocess, network, service, or node
+operation occurs in the reader. The second build is a CI fixture oracle, not
+external production provenance. Synthetic tests cover wrong revision/hash,
+architecture, missing, duplicate or unexpected members, incorrect mode, and
+trailing/truncated content.
+
+Still required: an independently reviewed standalone installation lifecycle
+with a disposable guest proof, verified custody, recovery and existing
+connectivity preservation. Do not use the pilot package as a live Rust
+remote-only installer or enable issuance based on this evidence.
