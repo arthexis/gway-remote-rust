@@ -7,6 +7,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -69,6 +70,10 @@ def inspect(path, version):
 
 def play(relative, variables, check=False):
     task = {"ansible.builtin.import_tasks": str(PROJECT / "ansible" / relative)}
+    run_task(task, variables, check)
+
+
+def run_task(task, variables, check=False):
     config = dict(
         hosts="localhost",
         connection="local",
@@ -88,7 +93,7 @@ def play(relative, variables, check=False):
     assert "changed=1" in out
 
 
-def prepare():
+def prepare(connected):
     Path("seed-project").mkdir()
     subprocess.run(
         [
@@ -167,7 +172,19 @@ def prepare():
     assert inspect(BACKUP, 11) == rows
     baseline = dict(baseline_id=rows[0][0][1], baseline_digest=sha(DB))
     cut = claim("upgrade", baseline)
-    play("migrations/r9c/ledger/main.yml", baseline)
+    if connected:
+        from bound import compare
+        from owner_migration import apply
+
+        _, observed = facts(0)
+        before = sha(DB)
+        compare("a5_initial", baseline["baseline_id"], baseline["baseline_digest"], 0, observed["manifest"])
+        assert sha(DB) == sha(BACKUP) == before
+        assert inspect(DB, 11) == inspect(BACKUP, 11) == rows
+        save(cut / "binding", json.dumps(observed, sort_keys=True).encode())
+        apply(baseline["baseline_id"], baseline["baseline_digest"])
+    else:
+        play("migrations/r9c/ledger/main.yml", baseline)
     assert inspect(DB, 14) == rows and sha(BACKUP) == baseline["baseline_digest"]
     sync(DB)
     sync(DB.parent)
@@ -212,15 +229,32 @@ def facts(generation):
     return manifest, evidence
 
 
-def register(generation):
+def register(generation, connected=False):
     manifest, evidence = facts(generation)
     params = dict(generation=generation, declaration=manifest, cli_digest=sha(CLI))
     task = "hooks/cut/main.yml"
     before = sha(DB)
-    play(task, params, True)
-    assert before == sha(DB)
-    claim(f"attempt-{generation}", evidence)
-    play(task, params)
+    if connected:
+        assert generation == 0 and (HOME / "upgrade/verified").is_file()
+        assert evidence == json.loads((HOME / "upgrade/binding").read_bytes())
+        assert inspect(DB, 14) == inspect(BACKUP, 11)
+        task = {
+            "ansibler.gway.provider_register": {
+                "binary": str(CLI), "binary_sha256": evidence["cli"],
+                "ledger": str(DB), "source_id": "example", "state": "present",
+                "generation": generation, "manifest": manifest,
+            },
+            "no_log": True,
+        }
+        run_task(task, {}, True)
+        assert before == sha(DB)
+        claim("attempt-0", evidence)
+        run_task(task, {})
+    else:
+        play(task, params, True)
+        assert before == sha(DB)
+        claim(f"attempt-{generation}", evidence)
+        play(task, params)
     if generation == 1:
         os.kill(os.getpid(), signal.SIGKILL)
 
@@ -247,7 +281,7 @@ def recover(generation):
     print("A5 verified generation", generation + 1, flush=True)
 
 
-def owner(step):
+def owner(step, connected):
     os.umask(0o077)
     os.setgroups([])
     os.setgid(10001)
@@ -256,7 +290,7 @@ def owner(step):
     os.environ.update(HOME=str(HOME), ANSIBLE_COLLECTIONS_PATH=str(HOME))
     assert sha(CLI) == (LAB / "cli.sha256").read_text().strip()
     if step == 0:
-        prepare()
+        prepare(connected)
     if step == 2:
         before = sha(DB)
         assert not Path("attempt-1/verified").exists()
@@ -271,11 +305,11 @@ def owner(step):
         print("A5 recovered after SIGKILL without mutation", flush=True)
         return
     generation = (0, 1, None, 2)[step]
-    register(generation)
+    register(generation, connected)
     recover(generation)
 
 
-def main():
+def main(connected):
     if not __debug__:
         raise RuntimeError("Assertions required")
     assert Path("/.dockerenv").exists() and os.geteuid() == 0 and not HOME.exists()
@@ -285,7 +319,8 @@ def main():
         folder = LAB / label / "bin"
         folder.mkdir(parents=True)
         shutil.copy("/usr/bin/" + artifact, folder / "example")
-    for step, label in enumerate(("A", "B", None, "A")):
+    stages = ("A",) if connected else ("A", "B", None, "A")
+    for step, label in enumerate(stages):
         if label:
             if step:
                 assert (HOME / f"attempt-{0 if step == 1 else 1}/verified").is_file()
@@ -298,13 +333,20 @@ def main():
             sync(LAB)
         child = os.fork()
         if child == 0:
-            owner(step)
+            owner(step, connected)
             os._exit(0)
         assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == (
             -signal.SIGKILL if step == 1 else 0
         )
-    print("A5 PASS rollback by new generation without ledger rewind")
+    if connected:
+        print("A5 typed laboratory passed: verified migration before registration and independent readback")
+    else:
+        print("A5 PASS rollback by new generation without ledger rewind")
 
 
 if __name__ == "__main__":
-    main()
+    assert sys.argv[1:] in ([], ["--typed-lab"])
+    connected = sys.argv[1:] == ["--typed-lab"]
+    if connected:
+        sys.path.insert(0, str(PROJECT / "effects"))
+    main(connected)

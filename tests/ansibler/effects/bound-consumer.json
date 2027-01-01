@@ -1,0 +1,135 @@
+{
+  "release.yml": {
+    "version": 2,
+    "provider": "remote_rust",
+    "revision": "a5_effects",
+    "authority": {
+      "profile": "remote_rust",
+      "paths": {
+        "ledger": "local",
+        "secondary": "other"
+      }
+    },
+    "services": {
+      "installer": {
+        "needs": []
+      }
+    },
+    "timers": {
+      "tick": {
+        "service": "installer"
+      }
+    },
+    "stores": {
+      "ledger": {
+        "owner": "installer",
+        "writers": [
+          "installer"
+        ]
+      },
+      "secondary": {
+        "owner": "installer",
+        "writers": [
+          "installer"
+        ]
+      }
+    },
+    "migrations": {
+      "ledger": {
+        "source": 11,
+        "target": 14,
+        "gates": [
+          "fence",
+          "quiesce",
+          "backup",
+          "verify",
+          "rollback_ready"
+        ]
+      }
+    },
+    "entrypoints": [],
+    "hooks": {
+      "pre_cut": [
+        "hooks/pre_cut.yml"
+      ],
+      "cut": [
+        "hooks/cut.yml"
+      ],
+      "post_cut": [
+        "hooks/post_cut.yml"
+      ]
+    }
+  },
+  "hooks/pre_cut.yml": [
+    {
+      "fixture.gway.ledger_transition": {
+        "operation": "observe_ledger",
+        "resource": "ledger"
+      }
+    },
+    {
+      "fixture.gway.provider_catalog": {
+        "operation": "observe_catalog",
+        "resource": "ledger"
+      }
+    }
+  ],
+  "hooks/cut.yml": [
+    {
+      "fixture.gway.provider_catalog": {
+        "operation": "observe_catalog",
+        "resource": "ledger"
+      }
+    },
+    {
+      "fixture.gway.provider_catalog": {
+        "operation": "register_provider",
+        "resource": "ledger",
+        "provider_id": "example",
+        "state": "present",
+        "generation": {
+          "ref": "generation"
+        },
+        "manifest_sha256": {
+          "ref": "manifest"
+        }
+      }
+    }
+  ],
+  "hooks/post_cut.yml": [
+    {
+      "fixture.gway.ledger_transition": {
+        "operation": "observe_ledger",
+        "resource": "ledger"
+      }
+    },
+    {
+      "fixture.gway.provider_catalog": {
+        "operation": "observe_catalog",
+        "resource": "ledger"
+      }
+    }
+  ],
+  "migrations/a5_effects/ledger/main.yml": [
+    {
+      "fixture.gway.ledger_transition": {
+        "operation": "observe_ledger",
+        "resource": "ledger"
+      }
+    },
+    {
+      "fixture.gway.ledger_transition": {
+        "operation": "upgrade_ledger",
+        "resource": "ledger",
+        "source": 11,
+        "target": 14,
+        "ledger_id": {
+          "ref": "ledger_id"
+        },
+        "backup_sha256": {
+          "ref": "snapshot"
+        }
+      }
+    }
+  ]
+}

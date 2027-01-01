@@ -14,12 +14,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/ansibler
-          ref: 574af61f672311f259b8875f87ae0d51da038d84
+          ref: dab0aeb820d68a021abc88a3eeec0dc1edc39774
           persist-credentials: false
           path: engine
       - name: Build the local CLI and existing synthetic schema fixture
         run: |
-          test "$(git -C engine rev-parse HEAD)" = 574af61f672311f259b8875f87ae0d51da038d84
+          test "$(git -C engine rev-parse HEAD)" = dab0aeb820d68a021abc88a3eeec0dc1edc39774
           mkdir fixture
           cargo build --locked --bin gway-remote
           cargo test --locked -p remote-ledger --test provider_catalog --no-run --message-format=json |
@@ -35,8 +35,11 @@ jobs:
           COPY . /lab/
           RUN useradd -u 10001 -d /lab/owner -M fixture
           RUN pip install --only-binary=:all: --require-hashes -r /lab/engine/requirements-runtime.txt && pip install --no-deps /lab/engine
+          RUN python -c 'import hashlib,json,pathlib; root=pathlib.Path("/lab"); base=root/"engine/extensions/gway"; files={"release":base/"galaxy.yml","register":base/"plugins/modules/provider_register.py","migration":root/"ansibler/effects/owner_migration.py"}; (root/"controller-artifacts.json").write_text(json.dumps({k:hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()}))'
           DOCKER
           docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py
+      - name: Bind and exercise the typed A5 owner operations
+        run: docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py --typed-lab
 
   static-effects:
     runs-on: ubuntu-24.04
