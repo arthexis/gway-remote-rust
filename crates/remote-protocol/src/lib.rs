@@ -6,6 +6,7 @@
 
 mod budget;
 mod capabilities;
+mod deployment;
 mod error;
 mod execution_context;
 mod gateway;
@@ -22,6 +23,10 @@ pub use budget::{
 };
 pub use capabilities::{
     CapabilityObservation, CapabilityReply, MemoryProfileOffers, ProfileOffer, SlotCosts,
+};
+pub use deployment::{
+    DEPLOYMENT_SCHEMA_VERSION, DeployOperation, DeployReceiptRef, DeployRevision,
+    LocalDeployRequest, MAX_DEPLOYMENT_REQUEST_BYTES, RepositoryId, RoutedDeployRequest,
 };
 pub use error::ProtocolError;
 pub use execution_context::{ExecutionContext, WorkingDirectory, WorkingDirectoryStyle};
