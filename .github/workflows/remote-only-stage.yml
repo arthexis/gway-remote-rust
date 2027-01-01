@@ -4,6 +4,85 @@ on:
 permissions:
   contents: read
 jobs:
+  guest-base:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Prepare the common unbooted Ubuntu guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends debootstrap ubuntu-keyring zstd
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/prepare_guest.sh "$RUNNER_TEMP/guest-template" "$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-ubuntu-guest-template
+          path: ${{ runner.temp }}/guest-template/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  ledger-package:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Build and compare two clean packages for the offline owner CLI
+        run: bash tests/accreditation/package.sh "$RUNNER_TEMP/accreditation"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-ledger-owner-package
+          path: |
+            ${{ runner.temp }}/accreditation/owner-a.tar.gz
+            ${{ runner.temp }}/accreditation/owner-a.sha256
+            ${{ runner.temp }}/accreditation/seed
+            ${{ runner.temp }}/accreditation/seed.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # Retain the existing ledger check name, but share the pristine guest
+  # artifact prepared independently from both native Rust package jobs.
+  package-and-reboot:
+    needs: [guest-base, ledger-package]
+    if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require successful independent inputs
+        env:
+          INPUT_A: ${{ needs.guest-base.result }}
+          INPUT_B: ${{ needs.ledger-package.result }}
+        run: test "$INPUT_A" = success && test "$INPUT_B" = success
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-ubuntu-guest-template
+          path: ${{ runner.temp }}/guest-template
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-ledger-owner-package
+          path: ${{ runner.temp }}/accreditation
+      - name: Prepare disposable VM tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs zstd
+      - name: Verify fence, SQLite restoration and the three actual guest boots
+        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/reboot-vm.sh "$RUNNER_TEMP/accreditation" "$RUNNER_TEMP/guest-template" "$(git rev-parse HEAD)"
+
   stage:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -109,11 +188,16 @@ jobs:
           retention-days: 1
 
   native-service-lifecycle:
-    needs: stage
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    needs: [stage, guest-base]
+    if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Require successful independent inputs
+        env:
+          INPUT_A: ${{ needs.stage.result }}
+          INPUT_B: ${{ needs.guest-base.result }}
+        run: test "$INPUT_A" = success && test "$INPUT_B" = success
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -122,6 +206,10 @@ jobs:
         with:
           name: remote-native-lab-input
           path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-ubuntu-guest-template
+          path: ${{ runner.temp }}/guest-template
       - name: Verify the tested standalone bundle
         shell: bash
         run: |
@@ -133,6 +221,6 @@ jobs:
       - name: Prepare disposable guest tooling
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs zstd
       - name: Run packaged broker in disconnected native two-boot fixture
-        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/remote_only_vm.sh "$RUNNER_TEMP/native-lab"
+        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/remote_only_vm.sh "$RUNNER_TEMP/native-lab" "$RUNNER_TEMP/guest-template" "$(git rev-parse HEAD)"

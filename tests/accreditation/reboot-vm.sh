@@ -9,17 +9,15 @@ artifacts=$(realpath -- "${1:?fixture artifacts}")
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 guest="$scratch/root"
-debootstrap --arch=amd64 --variant=minbase \
-    --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
-    --include=systemd-sysv,python3,linux-image-generic,initramfs-tools \
-    noble "$guest" http://archive.ubuntu.com/ubuntu
-test -z "$(findmnt -rn -o TARGET | awk -v dir="$guest" 'index($0,dir"/")==1')"
+template=$(realpath -- "${2:?verified guest template}")
+revision=${3:?tested revision}
+bash tests/accreditation/materialize_guest.sh "$template" "$guest" "$revision"
 lab="$guest/var/lib/gway-accreditation"
 install -d -m0700 "$lab" "$lab/owner"
 install -m0644 "$artifacts/owner-a.tar.gz" "$artifacts/owner-a.sha256" "$artifacts/seed.sha256" "$lab/"
 install -m0755 "$artifacts/seed" "$lab/seed"
 tar -xzf "$lab/owner-a.tar.gz" --no-same-owner -C "$lab/owner"
-cmp "$lab/owner/commit" <(git rev-parse HEAD)
+cmp "$lab/owner/commit" <(printf '%s\n' "$revision")
 (cd "$lab/owner" && sha256sum gway-remote > "$lab/cli.sha256")
 install -Dm0644 tests/accreditation/guest.py "$guest/usr/local/libexec/gway-accreditation.py"
 
@@ -58,17 +56,9 @@ install -d "$guest/etc/systemd/system/multi-user.target.wants" "$guest/etc/syste
 ln -s ../gway-accreditation.service "$guest/etc/systemd/system/multi-user.target.wants/"
 # Starts are tested by the harness after the fixture ledger exists. The
 # persistent enablement below exercises boot-time behavior under the fence.
-kernel=$(find "$guest/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)
-test -n "$kernel"
+kernel="$guest/boot/vmlinuz-$(cat "$template/guest.kernel")"
 initrd="$guest/boot/initrd.img-${kernel##*/vmlinuz-}"
-printf "COMPRESS=gzip\n" > "$guest/etc/initramfs-tools/conf.d/accreditation"
-printf '%s\n' virtio_pci virtio_blk ext4 >> "$guest/etc/initramfs-tools/modules"
-if test -f "$initrd"; then
-    chroot "$guest" update-initramfs -u -k "${kernel##*/vmlinuz-}"
-else
-    chroot "$guest" update-initramfs -c -k "${kernel##*/vmlinuz-}"
-fi
-test -f "$initrd"
+test -s "$kernel" && test -s "$initrd"
 truncate -s 4G "$scratch/guest.img"
 mkfs.ext4 -q -d "$guest" "$scratch/guest.img"
 accel=(-accel tcg,thread=multi -cpu max)

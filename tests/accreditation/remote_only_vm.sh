@@ -10,11 +10,9 @@ test ! -e "$exported/.git"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 guest="$scratch/root"
-debootstrap --arch=amd64 --variant=minbase --components=main,universe \
-    --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
-    --include=systemd-sysv,python3,python3.12-venv,linux-image-generic,initramfs-tools \
-    noble "$guest" http://archive.ubuntu.com/ubuntu
-test -z "$(findmnt -rn -o TARGET | awk -v dir="$guest" 'index($0,dir"/")==1')"
+template=$(realpath -- "${2:?verified guest template}")
+revision=${3:?tested revision}
+bash tests/accreditation/materialize_guest.sh "$template" "$guest" "$revision"
 lab="$guest/var/lib/gway-native-fixture"
 install -d -m0700 "$lab"
 cp -a "$exported" "$lab/export"
@@ -47,17 +45,9 @@ WantedBy=multi-user.target
 UNIT
 install -d "$guest/etc/systemd/system/multi-user.target.wants"
 ln -s ../gway-native-fixture.service "$guest/etc/systemd/system/multi-user.target.wants/"
-kernel=$(find "$guest/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)
-test -n "$kernel"
+kernel="$guest/boot/vmlinuz-$(cat "$template/guest.kernel")"
 initrd="$guest/boot/initrd.img-${kernel##*/vmlinuz-}"
-printf 'COMPRESS=gzip\n' > "$guest/etc/initramfs-tools/conf.d/native-fixture"
-printf '%s\n' virtio_pci virtio_blk ext4 >> "$guest/etc/initramfs-tools/modules"
-if test -f "$initrd"; then
-    chroot "$guest" update-initramfs -u -k "${kernel##*/vmlinuz-}"
-else
-    chroot "$guest" update-initramfs -c -k "${kernel##*/vmlinuz-}"
-fi
-test -f "$initrd"
+test -s "$kernel" && test -s "$initrd"
 truncate -s 4G "$scratch/guest.img"
 mkfs.ext4 -q -d "$guest" "$scratch/guest.img"
 accel=(-accel tcg,thread=multi -cpu max)
