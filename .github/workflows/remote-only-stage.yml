@@ -31,6 +31,22 @@ jobs:
           "$python" -m pip install --no-deps ./stage-checker
           "$RUNNER_TEMP/checker/bin/ansibler" check deployment-labs/remote-only --json
           sh -n deploy.sh
+      - name: Test the Remote-owned provider module in a synthetic offline fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/checker/bin:$PATH"
+          python -B -m unittest discover -s tests/ansibler -p test_owned_provider_register.py -v
+          python -B - <<'PYTHON'
+          from pathlib import Path
+          from ansibler.effects import Pin, reviewed, Effect, Resource
+          raw=Path("collections/gway_remote/effects/provider_register.v1.json").read_bytes()
+          contracts=reviewed(Pin("gway.remote.provider_register", "0.1.0", "6af3fc40cc176c9017b28ac5858e4a93d9f285990a895aaa6beda2cc2b453cb5"), raw)
+          assert len(contracts) == 3
+          assert all(c.resource == Resource.STORE for c in contracts)
+          assert contracts[0].effect == Effect.OBSERVE
+          assert all(c.effect == Effect.WRITE and c.phases == ("cut",) for c in contracts[1:])
+          PYTHON
       - name: Build exact package and prepare the offline bundle
         shell: bash
         run: |
