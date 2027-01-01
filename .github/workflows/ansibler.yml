@@ -11,15 +11,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Read the single Ansibler source pin
+        id: ansibler_pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(cat .ansibler-revision)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/ansibler
-          ref: dab0aeb820d68a021abc88a3eeec0dc1edc39774
+          ref: ${{ steps.ansibler_pin.outputs.revision }}
           persist-credentials: false
           path: engine
       - name: Build the local CLI and existing synthetic schema fixture
         run: |
-          test "$(git -C engine rev-parse HEAD)" = dab0aeb820d68a021abc88a3eeec0dc1edc39774
+          test "$(git -C engine rev-parse HEAD)" = "$(cat .ansibler-revision)"
           mkdir fixture
           cargo build --locked --bin gway-remote
           cargo test --locked -p remote-ledger --test provider_catalog --no-run --message-format=json |
@@ -52,15 +60,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Read the single Ansibler source pin
+        id: ansibler_pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(cat .ansibler-revision)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/ansibler
-          ref: 5a7a43db53163640b0ae9c60fc3cb3ceff36432b
+          ref: ${{ steps.ansibler_pin.outputs.revision }}
           persist-credentials: false
           path: effects-engine
       - name: Compare offline effect contracts with the pinned analyzer
         run: |
-          test "$(git -C effects-engine rev-parse HEAD)" = 5a7a43db53163640b0ae9c60fc3cb3ceff36432b
+          test "$(git -C effects-engine rev-parse HEAD)" = "$(cat .ansibler-revision)"
           mkdir effect-fixture
           cp -r effects-engine tests/ansibler/effects effect-fixture/
           docker build -t static-effects -f - effect-fixture <<'DOCKER'
