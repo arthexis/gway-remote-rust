@@ -1,0 +1,40 @@
+name: Rust broker systemd continuity rehearsal
+
+on:
+  pull_request:
+    paths:
+      - 'tests/pilot-systemd-continuity-vm.sh'
+      - '.github/workflows/pilot-systemd-continuity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-broker:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build and verify the exact packaged broker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends openssh-server jq
+          bash packaging/linux/package.sh "$RUNNER_TEMP/pilot-package" "$RUNNER_TEMP/pilot-target"
+          (cd "$RUNNER_TEMP/pilot-package" && sha256sum -c ./*.sha256)
+      - name: Exercise packaged broker and relay under systemd and SSH
+        run: >-
+          sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash
+          tests/pilot-systemd-continuity-vm.sh
+          "$RUNNER_TEMP/pilot-package/gway-remote-rust-pilot-linux-x86_64.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rehearsal-package
+          path: ${{ runner.temp }}/pilot-package/
+          if-no-files-found: error
