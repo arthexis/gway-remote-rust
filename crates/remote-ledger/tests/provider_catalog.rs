@@ -11,18 +11,23 @@ use std::{
     fs,
     num::{NonZeroU32, NonZeroU64},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 struct Workspace(PathBuf);
 impl Workspace {
     fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("gway-provider-{}-{time}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "gway-provider-{}-{time}-{sequence}",
+            std::process::id()
+        ));
         let mut dir = fs::DirBuilder::new();
         #[cfg(unix)]
         {
