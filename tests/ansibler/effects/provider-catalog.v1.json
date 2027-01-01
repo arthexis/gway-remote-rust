@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "fqcn": "fixture.gway.provider_catalog",
+  "version": "0.1.0",
+  "operations": [
+    {
+      "name": "observe_catalog",
+      "resource": "store",
+      "effect": "observe",
+      "phases": [
+        "pre_cut",
+        "cut",
+        "post_cut"
+      ],
+      "requires": [],
+      "after": []
+    },
+    {
+      "name": "register_provider",
+      "resource": "store",
+      "effect": "write",
+      "phases": [
+        "cut"
+      ],
+      "requires": [
+        "fenced",
+        "quiesced",
+        "backup"
+      ],
+      "after": [
+        "observe_catalog"
+      ]
+    }
+  ]
+}

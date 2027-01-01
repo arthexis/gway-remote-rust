@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "fqcn": "fixture.gway.ledger_transition",
+  "version": "0.1.0",
+  "operations": [
+    {
+      "name": "observe_ledger",
+      "resource": "store",
+      "effect": "observe",
+      "phases": [
+        "pre_cut",
+        "cut",
+        "post_cut"
+      ],
+      "requires": [],
+      "after": []
+    },
+    {
+      "name": "upgrade_ledger",
+      "resource": "store",
+      "effect": "write",
+      "phases": [
+        "cut"
+      ],
+      "requires": [
+        "fenced",
+        "quiesced",
+        "backup"
+      ],
+      "after": [
+        "observe_ledger"
+      ]
+    }
+  ]
+}
