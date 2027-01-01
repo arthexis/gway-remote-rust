@@ -142,7 +142,7 @@ def prepare(connected, owned=False):
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-gway-0.1.0.tar.gz",
+            "./ansibler-gway-0.3.0.tar.gz",
             "--offline",
             "-p",
             HOME,
