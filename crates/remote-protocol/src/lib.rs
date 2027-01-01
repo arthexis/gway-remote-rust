@@ -4,6 +4,7 @@
 //! shell, job ledger or provider logic is part of this crate.
 #![forbid(unsafe_code)]
 
+mod bootstrap;
 mod budget;
 mod capabilities;
 mod deployment;
@@ -17,6 +18,11 @@ mod provider;
 mod receipt;
 mod unified_budget;
 
+pub use bootstrap::{
+    BootstrapArchitecture, BootstrapManifest, BootstrapObservation, BootstrapRefusal,
+    BootstrapTarget, MAX_BOOTSTRAP_MANIFEST_BYTES, RUST_REMOTE_ONLY_RECIPE,
+    RemoteOnlyLabQualification, qualify_remote_only,
+};
 pub use budget::{
     Bytes, ExecutionProfile, LEGACY_MEMORY_BYTES, LEGACY_RUNTIME_SECONDS, Mebibytes,
     ProfileBinding, ProfileWireVersion, Seconds,
