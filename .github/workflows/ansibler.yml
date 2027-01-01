@@ -6,7 +6,7 @@ permissions:
 jobs:
   consumer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -26,6 +26,7 @@ jobs:
             python3 -c 'import json,sys,shutil; (binary,) = [x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable") and x["target"]["name"]=="provider_catalog"]; shutil.copy(binary,"fixture/seed")'
           cp target/debug/gway-remote fixture/
           cp -r tests/ansibler engine fixture/
+          cp -r collections/gway_remote fixture/remote-owned-provider
           sha256sum fixture/gway-remote | cut -d' ' -f1 > fixture/cli.sha256
           cat fixture/cli.sha256
       - name: Exercise installed controller and collection without networking
@@ -40,6 +41,9 @@ jobs:
           docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py
       - name: Bind and exercise the typed A5 owner operations
         run: docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py --typed-lab
+
+      - name: Exercise Remote-owned collection with real Rust and durable SQLite
+        run: docker run --rm --network none local-consumer python -u /lab/ansibler/lab.py --owned-provider-lab
 
   static-effects:
     runs-on: ubuntu-24.04
