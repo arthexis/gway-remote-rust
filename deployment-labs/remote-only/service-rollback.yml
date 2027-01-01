@@ -1,0 +1,36 @@
+---
+- name: Remove candidate executable and service while retaining its ledger
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Require the disposable guest marker
+      ansible.builtin.assert:
+        that:
+          - "'gway.fixture=remote-only-broker' in lookup('file', '/proc/cmdline').split()"
+          - "lookup('file', '/etc/gway-remote-rust-ci-only') == 'remote-only-broker'"
+    - name: Inspect the candidate unit
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/system/gway-remote-rust-pilot.service
+        follow: false
+      register: candidate
+    - name: Stop the candidate before removing its code
+      ansible.builtin.systemd_service:
+        name: gway-remote-rust-pilot.service
+        state: stopped
+      when: candidate.stat.isreg | default(false)
+    - name: Remove only the candidate receipt-bound resources
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/libexec/gway-remote-rust-pilot
+        - /usr/lib/systemd/system/gway-remote-rust-pilot.service
+        - /etc/gway-remote-rust-pilot/broker.json
+        - /etc/gway-remote-rust-pilot
+    - name: Reload systemd without touching unrelated service
+      ansible.builtin.systemd_service:
+        daemon_reload: true

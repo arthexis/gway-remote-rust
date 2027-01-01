@@ -87,3 +87,20 @@ inert and all identity and receipt data are synthetic. No external network,
 node service or host installation occurs. The subsequent B1c service
 lifecycle, recovery and connectivity fixture remains required. The static
 typed binding for the new FQCN is separate from this runtime proof.
+
+## B1c2: packaged broker lifecycle in a disconnected guest
+
+A separate guest accreditation job consumes the exact archive and controller
+bundle already exercised in B1b, validates its manifest again and starts only
+the packaged broker with the unchanged systemd confinement. Both native
+activation and scoped rollback are restricted to the fixed guest marker;
+`deploy.sh lab` remains unprivileged and production activation remains
+unimplemented. No SSH unit, remote request, real enrollment, provider
+invocation or external NIC is present. The guest tests first installation,
+repeat, stop/start, SIGKILL, two distinct boots, retained SQLite identity and
+integrity and scoped rollback. An independent loopback HTTP fixture and its
+unit digest must remain healthy and unchanged throughout activation/recovery
+and on the next boot. This proves only the broker package boundary and
+synthetic continuity, not actual field connectivity or production
+qualification. B1c1's separate provider-owned SQLite proof remains distinct;
+final integration with a real typed binding and rollout contract is pending.

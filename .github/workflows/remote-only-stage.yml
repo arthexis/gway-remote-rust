@@ -31,6 +31,9 @@ jobs:
           "$python" -m pip install --no-deps ./stage-checker
           "$RUNNER_TEMP/checker/bin/ansibler" check deployment-labs/remote-only --json
           sh -n deploy.sh
+          for play in deployment-labs/remote-only/*.yml; do
+            "$python" -I -B -m ansible.cli.playbook -i localhost, --syntax-check "$play"
+          done
       - name: Test the Remote-owned provider module in a synthetic offline fixture
         shell: bash
         run: |
@@ -89,3 +92,47 @@ jobs:
             "$RUNNER_TEMP/remote-stage-export/deploy.sh" lab 2>&1 | tee "$RUNNER_TEMP/reuse.log"
           grep -F 'Ansible controller: compatible installed environment' "$RUNNER_TEMP/reuse.log"
           ! grep -F 'using bundled wheels temporarily' "$RUNNER_TEMP/reuse.log"
+
+      - name: Package exact lab input for the guest lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/remote-native-lab.tar.gz" -C "$RUNNER_TEMP/remote-stage-export" .
+          (cd "$RUNNER_TEMP" && sha256sum remote-native-lab.tar.gz > remote-native-lab.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-native-lab-input
+          path: |
+            ${{ runner.temp }}/remote-native-lab.tar.gz
+            ${{ runner.temp }}/remote-native-lab.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  native-service-lifecycle:
+    needs: stage
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-native-lab-input
+          path: ${{ runner.temp }}
+      - name: Verify the tested standalone bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP" && sha256sum -c remote-native-lab.tar.gz.sha256)
+          mkdir "$RUNNER_TEMP/native-lab"
+          tar -xzf "$RUNNER_TEMP/remote-native-lab.tar.gz" -C "$RUNNER_TEMP/native-lab"
+          test ! -e "$RUNNER_TEMP/native-lab/.git"
+      - name: Prepare disposable guest tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y debootstrap qemu-system-x86 e2fsprogs ubuntu-keyring
+      - name: Run packaged broker in disconnected native two-boot fixture
+        run: sudo env CI=true RUNNER_ENVIRONMENT=github-hosted bash tests/accreditation/remote_only_vm.sh "$RUNNER_TEMP/native-lab"
