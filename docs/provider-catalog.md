@@ -106,3 +106,15 @@ diagnostic codes report refusal without manifest fields, paths or raw
 SQLite errors. This increment emits no spans and adds no secret storage.
 Node publication, invocation, immutable execution handles, the full
 portable ACL contract and appliance rollout are separate increments.
+
+### Command-line interface
+
+The public CLI uses Clap's declarative command tree. The installed provider
+operations retain their existing local validation and ownership boundaries.
+Use `gway-remote provider --help` or a specific operation's `--help`.
+Global `-j/--json` selects the same machine-readable results, `-t/--timed`
+writes elapsed operation time to stderr, and `-M/--no-mutate` retains the
+existing refusal before catalog writes. The default provider list is a readable
+table. Generate (but do not install) completion scripts with
+`gway-remote completions bash` (also zsh, fish, powershell and elvish).
+The pilot receiver's protocol entry point and authorization are unchanged.
