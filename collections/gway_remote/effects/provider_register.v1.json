@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "fqcn": "gway.remote.provider_register",
+  "version": "0.1.0",
+  "operations": [
+    {"name": "observe_catalog", "resource": "store", "effect": "observe", "phases": ["pre_cut", "cut", "post_cut"], "requires": [], "after": []},
+    {"name": "register_provider", "resource": "store", "effect": "write", "phases": ["cut"], "requires": ["fenced", "quiesced", "backup"], "after": ["observe_catalog"]},
+    {"name": "withdraw_provider", "resource": "store", "effect": "write", "phases": ["cut"], "requires": ["fenced", "quiesced", "backup"], "after": ["observe_catalog"]}
+  ]
+}

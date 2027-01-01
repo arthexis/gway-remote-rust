@@ -1,0 +1,9 @@
+---
+namespace: gway
+name: remote
+version: 0.1.0
+authors:
+  - GWay Remote Rust contributors
+readme: README.md
+description: Local Remote Rust provider registration adapter
+repository: https://github.com/arthexis/gway-remote-rust
