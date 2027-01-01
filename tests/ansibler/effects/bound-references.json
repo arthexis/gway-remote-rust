@@ -1,0 +1,70 @@
+{
+  "hooks/pre_cut.yml": {
+    "schema": 1,
+    "references": [
+      {
+        "fqcn": "fixture.gway.ledger_transition",
+        "version": "0.1.0",
+        "sha256": "2694a14646cf5dd4b2b771c288ba4d25c730b6c9145ca97388bd89aabe5f26a4",
+        "operation": "observe_ledger"
+      },
+      {
+        "fqcn": "fixture.gway.provider_catalog",
+        "version": "0.1.0",
+        "sha256": "d483a1188dea1d5c3fdaa4f03a8fb84065c66986ecba312966b3ef8c86420093",
+        "operation": "observe_catalog"
+      }
+    ]
+  },
+  "hooks/cut.yml": {
+    "schema": 1,
+    "references": [
+      {
+        "fqcn": "fixture.gway.provider_catalog",
+        "version": "0.1.0",
+        "sha256": "d483a1188dea1d5c3fdaa4f03a8fb84065c66986ecba312966b3ef8c86420093",
+        "operation": "observe_catalog"
+      },
+      {
+        "fqcn": "fixture.gway.provider_catalog",
+        "version": "0.1.0",
+        "sha256": "d483a1188dea1d5c3fdaa4f03a8fb84065c66986ecba312966b3ef8c86420093",
+        "operation": "register_provider"
+      }
+    ]
+  },
+  "hooks/post_cut.yml": {
+    "schema": 1,
+    "references": [
+      {
+        "fqcn": "fixture.gway.ledger_transition",
+        "version": "0.1.0",
+        "sha256": "2694a14646cf5dd4b2b771c288ba4d25c730b6c9145ca97388bd89aabe5f26a4",
+        "operation": "observe_ledger"
+      },
+      {
+        "fqcn": "fixture.gway.provider_catalog",
+        "version": "0.1.0",
+        "sha256": "d483a1188dea1d5c3fdaa4f03a8fb84065c66986ecba312966b3ef8c86420093",
+        "operation": "observe_catalog"
+      }
+    ]
+  },
+  "migrations/a5_effects/ledger/main.yml": {
+    "schema": 1,
+    "references": [
+      {
+        "fqcn": "fixture.gway.ledger_transition",
+        "version": "0.1.0",
+        "sha256": "2694a14646cf5dd4b2b771c288ba4d25c730b6c9145ca97388bd89aabe5f26a4",
+        "operation": "observe_ledger"
+      },
+      {
+        "fqcn": "fixture.gway.ledger_transition",
+        "version": "0.1.0",
+        "sha256": "2694a14646cf5dd4b2b771c288ba4d25c730b6c9145ca97388bd89aabe5f26a4",
+        "operation": "upgrade_ledger"
+      }
+    ]
+  }
+}
