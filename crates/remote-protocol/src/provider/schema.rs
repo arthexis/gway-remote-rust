@@ -11,6 +11,9 @@ const MAX_BOUND: u32 = 65_536;
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const REPO_PATTERN: &str = r"^arthexis/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$";
 const DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
+const KEY_PATTERN: &str = "^[0-9a-f]{32}$";
+const TASK_CURSOR: &str = r"^v1\.[0-9a-f]{16}\.[0-9a-f]{32}$";
+const BOUNDED_CURSOR: &str = "^[A-Za-z0-9_-]+$";
 
 fn annotation<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
@@ -317,7 +320,7 @@ impl SchemaFields {
             || self
                 .pattern
                 .as_deref()
-                .is_some_and(|p| !matches!(p, REPO_PATTERN | DIGEST_PATTERN))
+                .is_some_and(|p| !valid_pattern(p, self.min_length, self.max_length))
             || self.format.as_deref().is_some_and(|f| f != "uuid")
             || !valid_numeric_bounds(self.kind, self.minimum.as_ref(), self.maximum.as_ref())
             || !valid_bounds(self.min_items, self.max_items)
@@ -394,6 +397,23 @@ fn valid_numeric_bounds(
     }
 }
 
+fn valid_pattern(pattern: &str, min: Option<u32>, max: Option<u32>) -> bool {
+    match pattern {
+        BOUNDED_CURSOR => {
+            matches!((min, max), (Some(a), Some(b)) if a >= 1 && a <= b && b <= 768)
+        }
+        REPO_PATTERN | DIGEST_PATTERN | KEY_PATTERN | TASK_CURSOR => true,
+        _ => false,
+    }
+}
+
+fn lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn matches_pattern(pattern: &str, value: &str) -> bool {
     match pattern {
         REPO_PATTERN => value.strip_prefix("arthexis/").is_some_and(|name| {
@@ -403,11 +423,17 @@ fn matches_pattern(pattern: &str, value: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
         }),
-        DIGEST_PATTERN => {
-            value.len() == 64
+        DIGEST_PATTERN => lower_hex(value, 64),
+        KEY_PATTERN => lower_hex(value, 32),
+        TASK_CURSOR => value
+            .strip_prefix("v1.")
+            .and_then(|suffix| suffix.split_once('.'))
+            .is_some_and(|(left, right)| lower_hex(left, 16) && lower_hex(right, 32)),
+        BOUNDED_CURSOR => {
+            (1..=768).contains(&value.len())
                 && value
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         }
         _ => false,
     }
@@ -549,6 +575,39 @@ mod invocation_tests {
             json!({"type":"object","additionalProperties":{"type":"string","pattern":"."}}),
             json!({"type":"object","additionalProperties":{"type":"string"},
                 "properties":{"a":{"type":"string"}}}),
+        ] {
+            assert!(check_wire(&json!({"type":"object","properties":{"x":rule}})).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_cursor_and_key_patterns_and_bounds() {
+        let declaration = json!({"type":"object","properties":{
+            "key":{"type":"string","pattern":KEY_PATTERN},
+            "task":{"type":"string","pattern":TASK_CURSOR},
+            "page":{"type":"string","pattern":BOUNDED_CURSOR,"minLength":1,"maxLength":768}
+        }});
+        check_wire(&declaration).unwrap();
+        let schema: ProviderSchema = serde_json::from_value(declaration).unwrap();
+        let valid = json!({"key":"a".repeat(32),
+            "task":format!("v1.{}.{}", "0".repeat(16), "b".repeat(32)),
+            "page":"a_b-1"});
+        assert!(schema.accepts(&valid));
+        for value in [
+            json!({"key":"a".repeat(31)}),
+            json!({"key":"A".repeat(32)}),
+            json!({"task":format!("v2.{}.{}", "0".repeat(16), "b".repeat(32))}),
+            json!({"page":"a".repeat(769)}),
+            json!({"page":""}),
+            json!({"page":"abc/def"}),
+        ] {
+            assert!(!schema.accepts(&value));
+        }
+        for rule in [
+            json!({"type":"string","pattern":BOUNDED_CURSOR}),
+            json!({"type":"string","pattern":BOUNDED_CURSOR,"minLength":0,"maxLength":768}),
+            json!({"type":"string","pattern":BOUNDED_CURSOR,"minLength":1,"maxLength":769}),
+            json!({"type":"string","pattern":"^[0-9a-f]+$"}),
         ] {
             assert!(check_wire(&json!({"type":"object","properties":{"x":rule}})).is_err());
         }
