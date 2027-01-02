@@ -50,8 +50,9 @@ additionalProperties, homogeneous array items, string and item count
 bounds, bounded scalar enum and bounded title or description. Both MCP
 schema roots are objects. The output schema is optional. Unknown and
 type-incompatible keywords fail validation. All references fail, including
-local references. Numeric bounds, uniqueItems, default annotations, the two reviewed ASCII
-repository/digest patterns and the UUID format are supported. Defaults are
+local references. Numeric bounds, uniqueItems, default annotations, the reviewed ASCII
+repository/digest and fixed key/cursor patterns and the UUID format are supported. The
+opaque ASCII cursor requires an explicit 1–768 character bound. Defaults are
 never inserted. Other regexes, formats, definitions and combinators remain
 outside this subset. Integer bounds are retained exactly as signed 64-bit
 declarations, including GitHub ID ceilings; the existing interoperable
