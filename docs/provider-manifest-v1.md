@@ -94,3 +94,14 @@ This increment emits no spans, contacts no exporter and adds no backend
 dependency. Registration and later invocation can use bounded, redacted
 diagnostic origin, request correlation and provider revision under
 [#69](https://github.com/arthexis/gway-remote-rust/issues/69).
+
+### Bounded string maps
+
+A homogeneous object with exactly `additionalProperties: {"type":"string"}`
+and no named properties or required keys is recognized for the existing
+workflow-input shape. It is not unconstrained additional properties: at
+most ten entries, ASCII input names (letter/underscore followed by letters,
+digits, underscore or hyphen, up to 64 bytes) and string values up to 200
+characters. Other schema-valued maps remain refused. This constraint does not
+authorize dispatch, select repositories, change review policy or suppress
+provider-side authorization, ref and application-specific input checks.

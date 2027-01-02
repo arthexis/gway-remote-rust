@@ -29,6 +29,45 @@ pub enum SchemaType {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum AdditionalProperties {
+    Boolean(bool),
+    StringMap(#[serde(deserialize_with = "super::object")] StringMap),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StringMap {
+    #[serde(rename = "type", deserialize_with = "string_enum")]
+    kind: SchemaType,
+}
+
+impl AdditionalProperties {
+    fn allows_unknown(&self) -> bool {
+        matches!(self, Self::Boolean(true))
+    }
+}
+
+fn valid_input_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    (1..=64).contains(&name.len())
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn string_map(object: &serde_json::Map<String, Value>) -> bool {
+    object.len() <= 10
+        && object.iter().all(|(name, value)| {
+            valid_input_name(name)
+                && value
+                    .as_str()
+                    .is_some_and(|text| text.chars().count() <= 200)
+        })
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct ProviderSchema(#[serde(deserialize_with = "super::object")] SchemaFields);
 
@@ -66,7 +105,7 @@ struct SchemaFields {
         deserialize_with = "optional",
         skip_serializing_if = "Option::is_none"
     )]
-    additional_properties: Option<bool>,
+    additional_properties: Option<AdditionalProperties>,
     #[serde(
         default,
         deserialize_with = "optional",
@@ -184,6 +223,12 @@ impl ProviderSchema {
         }
         match schema.kind {
             SchemaType::Object => value.as_object().is_some_and(|object| {
+                if matches!(
+                    schema.additional_properties.as_ref(),
+                    Some(AdditionalProperties::StringMap(_))
+                ) {
+                    return string_map(object);
+                }
                 schema
                     .required
                     .as_ref()
@@ -194,7 +239,12 @@ impl ProviderSchema {
                             .as_ref()
                             .and_then(|props| props.get(name))
                             .map_or_else(
-                                || schema.additional_properties.unwrap_or(true),
+                                || {
+                                    schema
+                                        .additional_properties
+                                        .as_ref()
+                                        .is_none_or(AdditionalProperties::allows_unknown)
+                                },
                                 |property| property.accepts(value),
                             )
                     })
@@ -288,6 +338,11 @@ impl SchemaFields {
     }
 
     fn valid_object(&self) -> bool {
+        if let Some(AdditionalProperties::StringMap(rule)) = &self.additional_properties {
+            return rule.kind == SchemaType::String
+                && self.properties.as_ref().is_none_or(BTreeMap::is_empty)
+                && self.required.as_ref().is_none_or(Vec::is_empty);
+        }
         if self.properties.as_ref().is_some_and(|properties| {
             properties.len() > MAX_PROPERTIES
                 || properties.iter().any(|(name, schema)| {
@@ -463,6 +518,39 @@ mod invocation_tests {
             json!({"repo":"other/repo"}),
         ] {
             assert!(!schema.accepts(&bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reviewed_string_map_retains_workflow_input_bounds() {
+        let declaration = json!({
+            "type":"object","properties":{"inputs":{"type":"object",
+                "additionalProperties":{"type":"string"}}}
+        });
+        check_wire(&declaration).unwrap();
+        let schema: ProviderSchema = serde_json::from_value(declaration.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&schema).unwrap(), declaration);
+        assert!(schema.accepts(&json!({"inputs":{"a":"b","x-1":"text"}})));
+        assert!(schema.accepts(&json!({"inputs":{}})));
+        let many: serde_json::Map<String, Value> = (0..11)
+            .map(|index| (format!("key{index}"), json!("value")))
+            .collect();
+        for rejected in [
+            json!({"inputs":{"bad name":"x"}}),
+            json!({"inputs":{"a":false}}),
+            json!({"inputs":{"a":"x".repeat(201)}}),
+            json!({"inputs":many}),
+        ] {
+            assert!(!schema.accepts(&rejected));
+        }
+        for rule in [
+            json!({"type":"object","additionalProperties":{"type":"object"}}),
+            json!({"type":"object","additionalProperties":["string"]}),
+            json!({"type":"object","additionalProperties":{"type":"string","pattern":"."}}),
+            json!({"type":"object","additionalProperties":{"type":"string"},
+                "properties":{"a":{"type":"string"}}}),
+        ] {
+            assert!(check_wire(&json!({"type":"object","properties":{"x":rule}})).is_err());
         }
     }
 
