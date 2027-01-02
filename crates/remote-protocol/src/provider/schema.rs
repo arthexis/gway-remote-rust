@@ -61,7 +61,9 @@ fn string_map(object: &serde_json::Map<String, Value>) -> bool {
     object.len() <= 10
         && object.iter().all(|(name, value)| {
             valid_input_name(name)
-                && value.as_str().is_some_and(|text| text.chars().count() <= 200)
+                && value
+                    .as_str()
+                    .is_some_and(|text| text.chars().count() <= 200)
         })
 }
 
