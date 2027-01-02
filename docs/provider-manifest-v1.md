@@ -50,8 +50,13 @@ additionalProperties, homogeneous array items, string and item count
 bounds, bounded scalar enum and bounded title or description. Both MCP
 schema roots are objects. The output schema is optional. Unknown and
 type-incompatible keywords fail validation. All references fail, including
-local references. Definitions, combinators, regex and format evaluation are
-outside this subset. This phase compiles declarations. Checking invocation
+local references. Numeric bounds, uniqueItems, default annotations, the two reviewed ASCII
+repository/digest patterns and the UUID format are supported. Defaults are
+never inserted. Other regexes, formats, definitions and combinators remain
+outside this subset. Integer bounds are retained exactly as signed 64-bit
+declarations, including GitHub ID ceilings; the existing interoperable
+invocation limit of 2^53−1 is unchanged. Number bounds stay within that
+interoperable range. This phase compiles declarations. Checking invocation
 values and result structured content against a bound declaration is R9d.
 
 Tools require `execute` unless `readOnlyHint` is explicitly true and
