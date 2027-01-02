@@ -262,7 +262,8 @@ impl SchemaFields {
             || (self.kind != SchemaType::String
                 && (self.min_length.is_some() || self.max_length.is_some()))
             || (self.kind != SchemaType::Array && self.unique_items.is_some())
-            || (self.kind != SchemaType::String && (self.pattern.is_some() || self.format.is_some()))
+            || (self.kind != SchemaType::String
+                && (self.pattern.is_some() || self.format.is_some()))
             || self
                 .pattern
                 .as_deref()
@@ -444,15 +445,22 @@ mod invocation_tests {
         check_wire(&declaration).unwrap();
         let schema: ProviderSchema = serde_json::from_value(declaration.clone()).unwrap();
         assert_eq!(serde_json::to_value(&schema).unwrap(), declaration);
-        assert!(schema.accepts(&json!({"id":42,"seconds":300,"sections":[1,2.5],
+        assert!(
+            schema.accepts(&json!({"id":42,"seconds":300,"sections":[1,2.5],
             "request":"01234567-89ab-cdef-0123-456789abcdef",
-            "digest":"a".repeat(64),"repo":"arthexis/repo"})));
+            "digest":"a".repeat(64),"repo":"arthexis/repo"}))
+        );
         assert!(schema.accepts(&json!({}))); // default does not insert a field
         for bad in [
-            json!({"id":0}), json!({"id":1.0}), json!({"id":SAFE_INTEGER + 1}),
-            json!({"seconds":301}), json!({"sections":[1,1.0]}),
-            json!({"request":"not-a-uuid"}), json!({"digest":"A".repeat(64)}),
-            json!({"repo":"arthexis/.."}), json!({"repo":"other/repo"}),
+            json!({"id":0}),
+            json!({"id":1.0}),
+            json!({"id":SAFE_INTEGER + 1}),
+            json!({"seconds":301}),
+            json!({"sections":[1,1.0]}),
+            json!({"request":"not-a-uuid"}),
+            json!({"digest":"A".repeat(64)}),
+            json!({"repo":"arthexis/.."}),
+            json!({"repo":"other/repo"}),
         ] {
             assert!(!schema.accepts(&bad), "{bad}");
         }
