@@ -7,6 +7,9 @@ jobs:
   consumer:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      LCD_DESCRIPTOR_REVISION: 3d6197f3174c7e1888e8342224a8a8bea99e00b5
+      REPO_DESCRIPTOR_REVISION: 682b3fa962fd5c49db32961fac79d79a3e5ee9ff
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,6 +28,18 @@ jobs:
           ref: ${{ steps.ansibler_pin.outputs.revision }}
           persist-credentials: false
           path: engine
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-lcd-sound
+          ref: ${{ env.LCD_DESCRIPTOR_REVISION }}
+          persist-credentials: false
+          path: provider-products/lcd
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-repo
+          ref: ${{ env.REPO_DESCRIPTOR_REVISION }}
+          persist-credentials: false
+          path: provider-products/repo
       - name: Build the local CLI and existing synthetic schema fixture
         run: |
           test "$(git -C engine rev-parse HEAD)" = "$(cat .ansibler-revision)"
@@ -35,6 +50,11 @@ jobs:
           cp target/debug/gway-remote fixture/
           cp -r tests/ansibler engine fixture/
           cp -r collections/gway_remote fixture/remote-owned-provider
+          test "$(git -C provider-products/lcd rev-parse HEAD)" = "$LCD_DESCRIPTOR_REVISION"
+          test "$(git -C provider-products/repo rev-parse HEAD)" = "$REPO_DESCRIPTOR_REVISION"
+          mkdir -p fixture/products/lcd fixture/products/repo
+          cp -r provider-products/lcd/scripts/gway fixture/products/lcd/
+          cp -r provider-products/repo/src/gway_repo fixture/products/repo/
           sha256sum fixture/gway-remote | cut -d' ' -f1 > fixture/cli.sha256
           cat fixture/cli.sha256
       - name: Exercise installed controller and collection without networking

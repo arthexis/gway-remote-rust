@@ -54,3 +54,11 @@ Each recovered generation must return the exact tool schema and annotations
 through the local catalog readback, without modifying the SQLite image;
 withdrawal must remove the active declaration while preserving history.
 The real provider and external services are never invoked.
+
+The same offline container checks the exact merged LCD Sound and Repo
+metadata exporters from the two workflow pins. It binds their declarations
+to the inert lab artifact, checks tool and scope counts, and runs the
+Remote-owned collection only in Ansible check mode. No product executable
+or service is launched, no product provider is registered, and the catalog
+and ledger digest must remain unchanged. This validates the planned consumer
+interface before any actual product publication changes.

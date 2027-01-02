@@ -331,6 +331,42 @@ def verify_owned_withdrawal(generation):
     print("Remote-owned collection: withdrawal and repeat verified", flush=True)
 
 
+def verify_product_descriptors():
+    """Qualify exact product metadata in check mode only using an inert artifact."""
+    products = LAB / "products"
+    expected = [
+        ("lcd_sound", [sys.executable, "-B", str(products / "lcd/gway/provider_descriptor.py")],
+         {}, 2, 0, 2),
+        ("repo", [sys.executable, "-B", "-m", "gway_repo.provider_descriptor"],
+         {"PYTHONPATH": str(products / "repo")}, 29, 24, 5),
+    ]
+    before = sha(DB)
+    catalog = cli("list", "--ledger", DB, "-M")
+    assert catalog["providers"] == []
+    for source, command, env, count, reads, executes in expected:
+        raw = subprocess.check_output(command, env={**os.environ, **env}, timeout=15)
+        declaration = json.loads(raw)
+        assert declaration.pop("kind") == "provider_tool_descriptor"
+        assert declaration["source_id"] == source
+        assert len(declaration["tools"]) == count
+        # Deliberately use the laboratory's inert entrypoint, not a product executable.
+        declaration["transport"] = {
+            "type": "stdio", "executable": str(ENTRY), "argv": [str(ENTRY)],
+            "executable_sha256": sha(ENTRY),
+        }
+        checked = cli("validate", "-", "-M", data=json.dumps(declaration).encode())
+        assert checked["artifact_verified"] and not checked["changed"]
+        assert (checked["tools"], checked["read_tools"], checked["execute_tools"]) == (
+            count, reads, executes
+        )
+        task = owned_task(0, declaration, sha(CLI))
+        task["gway.remote.provider_register"]["source_id"] = source
+        run_task(task, {}, True)
+        assert sha(DB) == before
+        assert cli("list", "--ledger", DB, "-M") == catalog
+        print(f"Product metadata check only: {source} {count} tools; ledger unchanged", flush=True)
+
+
 def recover(generation):
     state = HOME / f"attempt-{generation}"
     expected = json.loads((state / "pending").read_bytes())
@@ -394,6 +430,7 @@ def owner(step, connected, owned=False):
         verify_owned_retry(generation)
         if step == 3:
             verify_owned_withdrawal(generation + 1)
+            verify_product_descriptors()
 
 
 def main(connected, owned=False):
