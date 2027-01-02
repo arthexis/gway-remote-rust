@@ -140,6 +140,25 @@
               "null"
             ]
           }
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "uniqueItems": {
+          "type": "boolean"
+        },
+        "default": {},
+        "pattern": {
+          "enum": [
+            "^arthexis/(?!\\.{1,2}$)[A-Za-z0-9_.-]{1,100}$",
+            "^[0-9a-f]{64}$"
+          ]
+        },
+        "format": {
+          "const": "uuid"
         }
       },
       "required": [
