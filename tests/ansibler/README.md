@@ -47,3 +47,10 @@ new writes, durable reboot reconciliation, and forward repair after writes.
 Integrate the A4b controller with an approved adapter and phase contracts
 before a real cut. This lab excludes provider invocation, forwarding and
 all rollout or pilot actions.
+
+The Remote-owned collection also exercises the expanded bounded schema using
+the inert example artifact and a synthetic read-only metadata declaration.
+Each recovered generation must return the exact tool schema and annotations
+through the local catalog readback, without modifying the SQLite image;
+withdrawal must remove the active declaration while preserving history.
+The real provider and external services are never invoked.

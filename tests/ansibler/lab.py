@@ -226,7 +226,19 @@ def facts(generation):
             executable_sha256=sha(ENTRY),
         ),
         tools=[
-            dict(name="status", description="Synthetic", inputSchema={"type": "object"})
+            dict(
+                name="status",
+                description="Synthetic metadata; never invoked",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+                        "count": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1},
+                    },
+                    "additionalProperties": False,
+                },
+                annotations={"readOnlyHint": True},
+            )
         ],
     )
     checked = cli("validate", "-", "-M", data=json.dumps(manifest).encode())
@@ -309,6 +321,9 @@ def verify_owned_withdrawal(generation):
     run_task(task, {})
     head = cli("status", "example", "--ledger", DB, "-M")
     assert head["generation"] == generation + 1 and not head["active"]
+    assert cli("list", "--ledger", DB, "-M") == {
+        "status": "listed", "providers": [], "changed": False
+    }
     assert inspect(DB, 14) == inspect(BACKUP, 11)
     after = sha(DB)
     run_task(task, {}, changed=0)
@@ -329,6 +344,15 @@ def recover(generation):
         generation=generation + 1,
         manifest_sha256=expected["manifest"],
     )
+    before = sha(DB)
+    manifest, _ = facts(generation)
+    assert cli("list", "--ledger", DB, "-M") == {
+        "status": "listed",
+        "providers": [{"source_id": "example", "generation": generation + 1,
+                       "tools": manifest["tools"]}],
+        "changed": False,
+    }
+    assert sha(DB) == before
     assert inspect(DB, 14) == inspect(BACKUP, 11)
     assert (
         sha(BACKUP)
